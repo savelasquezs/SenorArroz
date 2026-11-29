@@ -1,4 +1,6 @@
+using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Moq;
@@ -21,8 +23,9 @@ public sealed class RoutingPlanPublicationPostgreSqlTests
     {
         await using var postgres = new PostgreSqlBuilder("postgres:16-alpine").Build();
         await postgres.StartAsync();
+        var reads = new ReadCommands();
         await using var db = new ApplicationDbContext(new DbContextOptionsBuilder<ApplicationDbContext>()
-            .UseNpgsql(postgres.GetConnectionString()).Options,
+            .UseNpgsql(postgres.GetConnectionString()).AddInterceptors(reads).Options,
             currentTenant: TestTenantContext.Default, tenantExecutionContext: TestTenantContext.Default);
         await db.Database.EnsureCreatedAsync();
         var now = DateTime.UtcNow;
@@ -54,7 +57,8 @@ public sealed class RoutingPlanPublicationPostgreSqlTests
         var notifications = new Mock<IOrderNotificationService>();
         notifications.Setup(n => n.NotifyDeliveryRoutingPlanChanged(1, It.IsAny<int>(), It.IsAny<long>()))
             .Returns(Task.CompletedTask);
-        var service = new DeliveryRoutingPlanService(db, new FakeClock(now), new ApproximateRoutingCostMatrixProvider(options),
+        var clock = new FakeClock(now);
+        var service = new DeliveryRoutingPlanService(db, clock, new ApproximateRoutingCostMatrixProvider(options),
             optimizer.Object, estimator.Object, availability.Object, google.Object, notifications.Object,
             options, Mock.Of<ILogger<DeliveryRoutingPlanService>>());
         var plan = await service.GetOrCreateActivePlanAsync(1);
@@ -79,5 +83,34 @@ public sealed class RoutingPlanPublicationPostgreSqlTests
         Assert.Single(await db.DeliveryRoutingPlans.AsNoTracking().ToListAsync());
         notifications.Verify(n => n.NotifyDeliveryRoutingPlanChanged(1, plan.Id, plan.Version), Times.Once);
         google.Verify(g => g.ComputeRouteAsync(It.IsAny<IReadOnlyList<(double Latitude, double Longitude)>>(), It.IsAny<CancellationToken>()), Times.Once);
+
+        // The old plan is now expired. Before optimization starts, no SELECT
+        // may materialize its proposal/stop graph. Publication still loads the new graph.
+        reads.Sql.Clear();
+        clock.UtcNow = now.AddSeconds(options.Value.PlanMaxAgeSeconds + 1);
+        optimizer.Setup(o => o.Optimize(It.IsAny<DeliveryRouteOptimizationRequest>()))
+            .Returns(() =>
+            {
+                Assert.DoesNotContain(reads.Sql, sql => sql.Contains("delivery_route_proposal", StringComparison.OrdinalIgnoreCase));
+                return new DeliveryRouteOptimizationResult([new OptimizedRoute(0, [0], 100, 100, 1)], [], 1, []);
+            });
+        var refreshed = await service.GetOrCreateActivePlanAsync(1);
+        Assert.Equal(plan.Version + 1, refreshed.Version);
+        Assert.Single(refreshed.Proposals);
+        optimizer.Verify(o => o.Optimize(It.IsAny<DeliveryRouteOptimizationRequest>()), Times.Exactly(2));
+        Assert.Equal(DeliveryRoutingPlanStatus.Superseded,
+            await db.DeliveryRoutingPlans.Where(p => p.Id == plan.Id).Select(p => p.Status).SingleAsync());
+    }
+
+    private sealed class ReadCommands : DbCommandInterceptor
+    {
+        public List<string> Sql { get; } = [];
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            Sql.Add(command.CommandText);
+            return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+        }
     }
 }
