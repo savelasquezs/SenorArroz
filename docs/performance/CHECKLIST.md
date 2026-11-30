@@ -81,7 +81,7 @@ Versión inicial: 2026-10-12. [Inventario y normas](README.md) · [Plantilla de 
 | M15-F03 | Tablero y filtro de asignados | Pendiente | — | — | — | — |
 | M15-F04 | Seguimiento de entrega | Pendiente | — | — | — | — |
 | M16-F01 | Solicitar plan de rutas | Pendiente | — | — | — | — |
-| M16-F02 | Previsualizar propuestas | Pendiente | — | — | — | — |
+| M16-F02 | Previsualizar propuestas | Bloqueado | 2026-11-30 | [Informe](reviews/2026-11-30-M16-F02.md) | [API #188](https://github.com/savelasquezs/SenorArroz/pull/188) | Omitir historial de cocina en selección Ready; 2→1 lecturas del estimador por inspección, CI PostgreSQL y QA pendientes; sin SQL. |
 | M16-F03 | Recalcular y reclamar rutas | Pendiente | — | — | — | — |
 | M16-F04 | Google Routes y OR-Tools | Pendiente | — | — | — | — |
 | M17-F01 | Cargar disponibles Flutter | Pendiente | — | — | — | — |
