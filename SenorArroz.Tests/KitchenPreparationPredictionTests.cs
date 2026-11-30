@@ -1,3 +1,6 @@
+using System.Data.Common;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Testcontainers.PostgreSql;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using SenorArroz.Application.Common.Services;
@@ -110,6 +113,70 @@ public sealed class KitchenPreparationPredictionTests
         Assert.True(result[1].EstimatedReadyAtUtc > reservation.PrepareAt);
         Assert.Equal(1, result[2].ReadyWithinWindowProbability);
         Assert.Equal("confirmed", result[2].Confidence);
+    }
+
+    [PostgreSqlIntegrationFact]
+    public async Task ConfirmedSelectionsSkipHistoryButMixedSelectionsStillPredict()
+    {
+        await using var postgres = new PostgreSqlBuilder("postgres:16-alpine").Build();
+        await postgres.StartAsync();
+        var reads = new ReadCounter();
+        await using var db = new ApplicationDbContext(new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseNpgsql(postgres.GetConnectionString()).AddInterceptors(reads).Options,
+            currentTenant: TestTenantContext.Default, tenantExecutionContext: TestTenantContext.Default);
+        await db.Database.EnsureCreatedAsync();
+        db.Tenants.Add(new Tenant { Id = 1, Name = "Test", Slug = "test" });
+        db.Branches.Add(new Branch { Id = 1, Name = "Test", Address = "Store", Phone1 = "3000000000" });
+        db.Users.Add(new User { Id = 1, BranchId = 1, Name = "Test", Email = "test@test.local",
+            PasswordHash = "test", Role = UserRole.Cashier, Active = true });
+        var ready = Order(1, Now.AddMinutes(-20));
+        ready.Status = OrderStatus.Ready;
+        var pending = Order(2, Now.AddMinutes(-5));
+        var historical = Order(3, Now.AddDays(-1));
+        historical.Status = OrderStatus.Delivered;
+        historical.AddStatusTime(OrderStatus.InPreparation, historical.CreatedAt);
+        historical.AddStatusTime(OrderStatus.Ready, historical.CreatedAt.AddMinutes(10));
+        db.Orders.AddRange(ready, pending, historical);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var service = Service(db);
+        reads.Count = 0;
+        var confirmed = await service.EstimateAsync(1, [1], Now);
+        Assert.Equal(1, reads.Count);
+        Assert.Equal(Now, confirmed[1].EstimatedReadyAtUtc);
+        Assert.Equal("confirmed", confirmed[1].Confidence);
+        Assert.Equal(1, confirmed[1].ReadyWithinWindowProbability);
+        Assert.Null(confirmed[1].ConservativeReadyAtUtc);
+        Assert.Equal(0, confirmed[1].SampleSize);
+
+        reads.Count = 0;
+        var mixed = await service.EstimateAsync(1, [1, 2], Now);
+        Assert.Equal(2, reads.Count);
+        Assert.Equal(confirmed[1], mixed[1]);
+        Assert.Equal(1, mixed[2].SampleSize);
+        Assert.True(mixed[2].EstimatedReadyAtUtc > Now);
+
+        reads.Count = 0;
+        Assert.Empty(await service.EstimateAsync(1, [999], Now));
+        Assert.Equal(1, reads.Count);
+        reads.Count = 0;
+        Assert.Empty(await service.EstimateAsync(1, [], Now));
+        Assert.Equal(0, reads.Count);
+    }
+
+    private sealed class ReadCounter : DbCommandInterceptor
+    {
+        public int Count { get; set; }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.TrimStart().StartsWith("SELECT", StringComparison.OrdinalIgnoreCase))
+                Count++;
+            return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+        }
     }
 
     private static Order Order(int id, DateTime created) => new()
