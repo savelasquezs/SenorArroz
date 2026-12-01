@@ -36,6 +36,31 @@ public sealed class DeliveryRoutingPlanServiceTests
     }
 
     [Fact]
+    public async Task GetPlan_ReplacesSupersededPlan_ThenReusesReplacement()
+    {
+        await using var db = CreateContext();
+        db.Branches.Add(CreateBranch());
+        await db.SaveChangesAsync();
+        var clock = new FakeClock(Now);
+        var notifications = new Mock<IOrderNotificationService>();
+        var service = CreateService(db, clock, notifications);
+        var original = await service.GetOrCreateActivePlanAsync(1);
+        var originalEntity = await db.DeliveryRoutingPlans.SingleAsync();
+        originalEntity.Status = DeliveryRoutingPlanStatus.Superseded;
+        await db.SaveChangesAsync();
+
+        var replacement = await service.GetOrCreateActivePlanAsync(1);
+        var postClaimRefresh = await service.GetOrCreateActivePlanAsync(1);
+
+        Assert.Equal(original.Version + 1, replacement.Version);
+        Assert.Equal(replacement.Id, postClaimRefresh.Id);
+        Assert.Equal(replacement.Version, postClaimRefresh.Version);
+        Assert.Equal(2, await db.DeliveryRoutingPlans.CountAsync());
+        Assert.Single(await db.DeliveryRoutingPlans.Where(x => x.Status == DeliveryRoutingPlanStatus.Active).ToListAsync());
+        notifications.Verify(x => x.NotifyDeliveryRoutingPlanChanged(1, It.IsAny<int>(), It.IsAny<long>()), Times.Exactly(2));
+    }
+
+    [Fact]
     public async Task GetPlan_ReusesActivePlan_WhenReadyEstimateMovesWithCurrentTime()
     {
         await using var db = CreateContext();
