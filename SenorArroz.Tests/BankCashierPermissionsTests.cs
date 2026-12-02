@@ -48,8 +48,10 @@ public sealed class BankCashierPermissionsTests
         Assert.Contains("Superadmin", unverifyRoles ?? string.Empty);
     }
 
-    [Fact]
-    public async Task Cashier_CanUnverifyTodayPaymentsFromAssignedBranch()
+    [Theory]
+    [InlineData(null, 7)]
+    [InlineData(3, 3)]
+    public async Task Cashier_CanUnverifyPaymentsForTheRequestedColombianDay(int? requestedDay, int expectedDay)
     {
         var bank = new Bank { Id = 4, BranchId = 7, Name = "Banco" };
         var banks = new Mock<IBankRepository>();
@@ -60,8 +62,8 @@ public sealed class BankCashierPermissionsTests
         payments
             .Setup(x => x.UnverifyPaymentsForBankInPeriodAsync(
                 4,
-                new DateTime(2026, 8, 7, 5, 0, 0, DateTimeKind.Utc),
-                new DateTime(2026, 8, 8, 5, 0, 0, DateTimeKind.Utc).AddTicks(-1),
+                new DateTime(2026, 8, expectedDay, 5, 0, 0, DateTimeKind.Utc),
+                new DateTime(2026, 8, expectedDay + 1, 5, 0, 0, DateTimeKind.Utc).AddTicks(-1),
                 7,
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(3);
@@ -73,7 +75,11 @@ public sealed class BankCashierPermissionsTests
             clock);
 
         var result = await handler.Handle(
-            new UnverifyTodayBankPaymentsCommand { BankId = 4 },
+            new UnverifyTodayBankPaymentsCommand
+            {
+                BankId = 4,
+                Date = requestedDay is int day ? new DateOnly(2026, 8, day) : null
+            },
             CancellationToken.None);
 
         Assert.Equal(3, result);

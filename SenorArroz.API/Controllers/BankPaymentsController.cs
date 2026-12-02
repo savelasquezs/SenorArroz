@@ -159,10 +159,21 @@ public class BankPaymentsController : ControllerBase
     [Authorize(Roles = "Admin,Superadmin,Cashier")]
     public async Task<ActionResult> UnverifyTodayBankPayments(
         [FromBody] UnverifyTodayBankPaymentsDto dto)
+        => await UnverifyBankPayments(dto.BankId, null);
+
+    [HttpPost("unverify-by-date/{date}")]
+    [Authorize(Roles = "Admin,Superadmin,Cashier")]
+    public async Task<ActionResult> UnverifyBankPaymentsByDate(
+        [FromRoute] DateOnly date,
+        [FromBody] UnverifyTodayBankPaymentsDto dto)
+        => await UnverifyBankPayments(dto.BankId, date);
+
+    private async Task<ActionResult> UnverifyBankPayments(int bankId, DateOnly? date)
     {
         var result = await _mediator.Send(new UnverifyTodayBankPaymentsCommand
         {
-            BankId = dto.BankId,
+            BankId = bankId,
+            Date = date,
         });
 
         return Ok(new

@@ -35,10 +35,13 @@ public sealed class UnverifyTodayBankPaymentsHandler : IRequestHandler<UnverifyT
 
         _branchContext.EnsureAccess(bank.BranchId);
 
-        var todayColombia = ColombiaTimeHelper.GetNowInColombiaFromUtc(_clock.UtcNow).Date;
-        var (fromUtc, toUtc) = ColombiaTimeHelper.GetColombiaCalendarDateRangeUtc(
-            todayColombia,
-            todayColombia);
+        var today = ColombiaTimeHelper.GetTodayDateOnlyColombiaFromUtc(_clock.UtcNow);
+        var date = request.Date ?? today;
+        if (date > today)
+            throw new BusinessException("La fecha de las transferencias no puede ser futura.");
+
+        var calendarDay = date.ToDateTime(TimeOnly.MinValue);
+        var (fromUtc, toUtc) = ColombiaTimeHelper.GetColombiaCalendarDateRangeUtc(calendarDay, calendarDay);
 
         return await _bankPaymentRepository.UnverifyPaymentsForBankInPeriodAsync(
             request.BankId,
