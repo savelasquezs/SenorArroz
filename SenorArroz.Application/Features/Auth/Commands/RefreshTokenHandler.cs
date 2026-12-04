@@ -89,7 +89,7 @@ namespace SenorArroz.Application.Features.Auth.Commands
 
             DateTime? mfaEnd = null;
             if (_staffMfa?.Required(tenantId, userId) == true)
-                mfaEnd = await _staffMfa.ValidateSessionAsync(tenantId, userId, sessionId, cancellationToken)
+                mfaEnd = await _staffMfa.ValidateSessionAsync(tenantId, userId, sessionId, cancellationToken, recordActivity: false)
                     ?? throw new BusinessException("La sesión de verificación venció. Inicia sesión nuevamente.");
 
             // Revocar el refresh token usado

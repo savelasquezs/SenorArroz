@@ -162,7 +162,8 @@ public sealed class StaffMfaService(
         return now.AddHours(8);
     }
 
-    public async Task<DateTime?> ValidateSessionAsync(int tenantId, int userId, Guid? sessionId, CancellationToken ct)
+    public async Task<DateTime?> ValidateSessionAsync(int tenantId, int userId, Guid? sessionId, CancellationToken ct,
+        bool recordActivity = true)
     {
         if (!Required(tenantId, userId)) return DateTime.MaxValue;
         if (sessionId is null) return null;
@@ -184,7 +185,7 @@ public sealed class StaffMfaService(
         var now = clock.UtcNow;
         if (started is null || seen is null || started.Value.AddHours(8) <= now || seen.Value.AddMinutes(IdleMinutes) <= now)
             return null;
-        if (seen.Value <= now.AddSeconds(-30) && db.Database.IsRelational())
+        if (recordActivity && seen.Value <= now.AddSeconds(-30) && db.Database.IsRelational())
         {
             if (web)
                 await account.Where(row => row.WebSessionId == sessionId && row.WebSeenAt == seen)

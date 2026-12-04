@@ -49,7 +49,9 @@ public sealed class AdminApplicationSessionTests
         Assert.Equal(8, loggedIn.RecoveryCodes?.Length);
         await Assert.ThrowsAsync<BusinessException>(() => f.StaffLogin(mfa, verify));
         Assert.NotNull(await mfa.ValidateSessionAsync(1, 1, f.Jwt.GetSessionIdFromExpiredToken(loggedIn.Token), default));
-        f.Clock.UtcNow = f.Clock.UtcNow.AddMinutes(31);
+        f.Clock.UtcNow = f.Clock.UtcNow.AddMinutes(28);
+        loggedIn = await f.Refresh(loggedIn, true, mfa);
+        f.Clock.UtcNow = f.Clock.UtcNow.AddMinutes(3);
         Assert.Null(await mfa.ValidateSessionAsync(1, 1, f.Jwt.GetSessionIdFromExpiredToken(loggedIn.Token), default));
         await Assert.ThrowsAsync<BusinessException>(() => f.Refresh(loggedIn, true, mfa));
     }
