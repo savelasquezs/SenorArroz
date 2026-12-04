@@ -19,8 +19,10 @@ DeliveryAppVersion__PlayStoreUrl=https://play.google.com/store/apps/details?id=c
 ```
 
 `RequiredVersionName` exige igualdad exacta. Con `1.2.5`, las versiones `1.2.4`
-y `1.2.6` son incompatibles. `MinimumBuildNumber` es un mínimo: los builds 11,
-12 y posteriores son válidos; el 10 no lo es. También se exige el package
+y `1.2.6` quedan fuera salvo que se habiliten explícitamente mediante
+`AdditionalSupportedVersionName`. Durante el despliegue de `1.2.6`, la
+configuración acepta ambas versiones. `MinimumBuildNumber` se aplica a ambas:
+los builds 11 y posteriores son válidos. También se exige el package
 `com.senorarroz.delivery_app`.
 
 ## Flujo
@@ -54,6 +56,7 @@ track `internal`.
 Para una versión visible nueva, cambiar `version: 1.2.6+11` en `pubspec.yaml` y,
 cuando deba ser obligatoria, configurar
 `DeliveryAppVersion__RequiredVersionName=1.2.6` en Railway.
+Quitar `AdditionalSupportedVersionName` de la configuración al cerrar la transición.
 
 Para forzar un hotfix conservando `1.2.5`, aumentar únicamente
 `DeliveryAppVersion__MinimumBuildNumber` al menor build aceptado.

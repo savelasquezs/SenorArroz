@@ -38,6 +38,26 @@ public class DeliveryAppVersionPolicyTests
         Assert.Equal(updateRequired, result.UpdateRequired);
     }
 
+    [Theory]
+    [InlineData("1.2.5", 41, false)]
+    [InlineData("1.2.6", 42, false)]
+    [InlineData("1.2.6", 10, true)]
+    [InlineData("1.2.7", 43, true)]
+    [InlineData(null, 42, true)]
+    public void Evaluate_AllowsConfiguredVersionWithSameMinimumBuild(
+        string? version,
+        int build,
+        bool updateRequired)
+    {
+        var policy = new DeliveryAppVersionPolicy(Options.Create(new DeliveryAppVersionOptions
+        {
+            AdditionalSupportedVersionName = "1.2.6"
+        }));
+        var client = ValidClient with { VersionName = version, BuildNumber = build };
+
+        Assert.Equal(updateRequired, policy.Evaluate(client).UpdateRequired);
+    }
+
     [Fact]
     public void Evaluate_MissingHeaders_RequiresUpdate()
     {

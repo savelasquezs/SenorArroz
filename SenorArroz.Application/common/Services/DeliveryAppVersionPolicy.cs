@@ -12,12 +12,12 @@ public sealed class DeliveryAppVersionPolicy(
 
     public DeliveryAppVersionEvaluation Evaluate(DeliveryAppClientVersion? clientVersion)
     {
+        var versionName = clientVersion?.VersionName?.Trim();
         var compatible = !_options.Enabled
             || clientVersion is not null
-            && string.Equals(
-                clientVersion.VersionName?.Trim(),
-                _options.RequiredVersionName.Trim(),
-                StringComparison.Ordinal)
+            && !string.IsNullOrEmpty(versionName)
+            && (string.Equals(versionName, _options.RequiredVersionName.Trim(), StringComparison.Ordinal)
+                || string.Equals(versionName, _options.AdditionalSupportedVersionName?.Trim(), StringComparison.Ordinal))
             && clientVersion.BuildNumber >= _options.MinimumBuildNumber
             && string.Equals(
                 clientVersion.PackageName?.Trim(),
