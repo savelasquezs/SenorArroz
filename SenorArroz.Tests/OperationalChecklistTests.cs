@@ -93,6 +93,51 @@ public sealed class OperationalChecklistTests
         await Assert.ThrowsAsync<BusinessException>(() => Handlers(db, role: "Admin").Handle(new SaveReminderCommand(Input() with { DaysOfWeek = [3] }), default));
     }
     [Fact]
+    public async Task SupplierLinksUseTheTenantCatalogAndSurviveAnOlderClientSave()
+    {
+        await using var db = Db();
+        db.Suppliers.AddRange(
+            new Supplier { Id = 20, BranchId = 2, Name = "B", Phone = "3000000020" },
+            new Supplier { Id = 21, Name = "A", Phone = "3000000021" });
+        await db.SaveChangesAsync();
+
+        var admin = Handlers(db, role: "Admin");
+        var created = (await admin.Handle(new SaveReminderCommand(Input() with { SupplierIds = [20, 21] }), default)).Reminder;
+        Assert.Equal(new[] { 21, 20 }, created.Suppliers.Select(s => s.Id));
+        db.ChangeTracker.Clear();
+        var updated = await admin.Handle(new SaveReminderCommand(Input(created.Id, created.Revision)), default);
+        Assert.Equal(2, updated.Reminder.Suppliers.Length);
+        db.ChangeTracker.Clear();
+        var supplier = await db.Suppliers.SingleAsync(s => s.Id == 21);
+        supplier.Phone = "3000000001";
+        await db.SaveChangesAsync();
+        var today = await Handlers(db).Handle(new GetChecklistQuery(), default);
+        Assert.Equal("3000000001", today.Items.Single().Reminder.Suppliers.First().Phone);
+        var config = await admin.Handle(new GetReminderConfigurationQuery(), default);
+        Assert.Equal(2, config.Items.Single().Suppliers.Length);
+
+        await admin.Handle(new SaveReminderCommand(Input(created.Id, updated.Reminder.Revision) with { SupplierIds = [] }), default);
+        Assert.Empty((await Handlers(db).Handle(new GetChecklistQuery(), default)).Items.Single().Reminder.Suppliers);
+        Assert.Equal(2, await db.Suppliers.CountAsync());
+    }
+
+    [Fact]
+    public async Task SupplierFromAnotherTenantCannotBeLinked()
+    {
+        await using var db = Db();
+        using (TestTenantContext.Default.BeginTenantScope(2))
+        {
+            db.Suppliers.Add(new Supplier { Id = 20, Name = "Otro", Phone = "3000000020" });
+            await db.SaveChangesAsync();
+        }
+        db.ChangeTracker.Clear();
+        var admin = Handlers(db, role: "Admin");
+        await Assert.ThrowsAsync<BusinessException>(() =>
+            admin.Handle(new SaveReminderCommand(Input() with { SupplierIds = [20] }), default));
+        Assert.Empty(await db.OperationalReminders.AsNoTracking().ToListAsync());
+    }
+
+    [Fact]
     public async Task WednesdayIsEmptyAndNotMarkable()
     {
         await using var db = Db(); db.OperationalReminders.Add(Reminder()); await db.SaveChangesAsync();

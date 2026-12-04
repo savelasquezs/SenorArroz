@@ -31,6 +31,22 @@ public sealed class OperationalReminderConfiguration : IEntityTypeConfiguration<
         b.HasAlternateKey(x => new { x.TenantId, x.BranchId, x.Id });
         b.HasOne<Branch>().WithMany().HasForeignKey(x => new { x.TenantId, x.BranchId })
             .HasPrincipalKey(x => new { x.TenantId, x.Id }).OnDelete(DeleteBehavior.Restrict);
+        b.HasMany(x => x.Suppliers).WithMany().UsingEntity<OperationalReminderSupplier>(
+            suppliers => suppliers.HasOne<Supplier>().WithMany()
+                .HasForeignKey(x => new { x.TenantId, x.SupplierId })
+                .HasPrincipalKey(x => new { x.TenantId, x.Id }).OnDelete(DeleteBehavior.Cascade),
+            reminders => reminders.HasOne<OperationalReminder>().WithMany()
+                .HasForeignKey(x => new { x.TenantId, x.BranchId, x.ReminderId })
+                .HasPrincipalKey(x => new { x.TenantId, x.BranchId, x.Id }).OnDelete(DeleteBehavior.Cascade),
+            links =>
+            {
+                links.ToTable("operational_reminder_supplier");
+                links.HasKey(x => new { x.TenantId, x.ReminderId, x.SupplierId });
+                links.Property(x => x.BranchId).HasColumnName("branch_id");
+                links.Property(x => x.ReminderId).HasColumnName("reminder_id");
+                links.Property(x => x.SupplierId).HasColumnName("supplier_id");
+                links.HasIndex(x => new { x.TenantId, x.SupplierId });
+            });
         b.HasOne(x => x.State).WithOne().HasForeignKey<OperationalReminderState>(x => new { x.TenantId, x.BranchId, x.ReminderId })
             .HasPrincipalKey<OperationalReminder>(x => new { x.TenantId, x.BranchId, x.Id }).OnDelete(DeleteBehavior.Cascade);
     }
