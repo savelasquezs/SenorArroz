@@ -104,11 +104,36 @@ public class WhatsAppMetaErrorHandlingTests
     [Fact]
     public async Task CloudClient_NonJsonHttpErrorPreservesProviderBody()
     {
-        var client = CreateClient(new ResponseHandler(HttpStatusCode.BadGateway, "upstream proxy unavailable"));
+        var handler = new ResponseHandler(HttpStatusCode.BadGateway, "upstream proxy unavailable");
+        var client = CreateClient(handler);
 
         var result = await client.SendTextMessageAsync("phone-id", "token", "573001234567", "Hola");
 
+        Assert.Single(handler.Requests);
         Assert.Equal("Meta WhatsApp HTTP 502: upstream proxy unavailable | body: upstream proxy unavailable", result.ErrorMessage);
+    }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("wamid.cited", true)]
+    [InlineData(null, false)]
+    public async Task CloudClient_RetriesMeta131000OnceWithTheSameTextAndRecipient(string? quotedId, bool recovers)
+    {
+        const string body = """{"error":{"message":"(#131000) Something went wrong","type":"OAuthException","code":131000,"fbtrace_id":"meta-trace"}}""";
+        var handler = new ResponseHandler(HttpStatusCode.InternalServerError, body, recovers);
+        var client = CreateClient(handler);
+        const string recipient = "573001234567";
+
+        var result = quotedId is null
+            ? await client.SendTextMessageAsync("phone-id", "token", recipient, "Hola")
+            : await client.SendTextReplyAsync("phone-id", "token", recipient, "Hola", quotedId, default);
+
+        Assert.Equal(2, handler.Requests.Count);
+        Assert.Equal(handler.Requests[0], handler.Requests[1]);
+        Assert.Equal(recovers, result.Success);
+        Assert.False(result.OutcomeUncertain);
+        if (recovers) Assert.Equal("wamid.retry", result.WhatsAppMessageId);
+        else Assert.Contains("meta-trace", result.ErrorMessage);
     }
 
     [Fact]
@@ -287,13 +312,19 @@ public class WhatsAppMetaErrorHandlingTests
         return await sender.SendTextAsync(1, 10, "attempt", "respuesta", default);
     }
 
-    private sealed class ResponseHandler(HttpStatusCode statusCode, string body) : HttpMessageHandler
+    private sealed class ResponseHandler(HttpStatusCode statusCode, string body, bool succeedsOnRetry = false) : HttpMessageHandler
     {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-            Task.FromResult(new HttpResponseMessage(statusCode)
+        public List<string> Requests { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Requests.Add(await request.Content!.ReadAsStringAsync(cancellationToken));
+            var success = succeedsOnRetry && Requests.Count > 1;
+            return new HttpResponseMessage(success ? HttpStatusCode.OK : statusCode)
             {
-                Content = new StringContent(body, Encoding.UTF8, "application/json")
-            });
+                Content = new StringContent(success ? """{"messages":[{"id":"wamid.retry"}]}""" : body, Encoding.UTF8, "application/json")
+            };
+        }
     }
 
     private sealed class ThrowingHandler(Exception exception) : HttpMessageHandler

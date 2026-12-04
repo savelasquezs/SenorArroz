@@ -84,20 +84,31 @@ public class WhatsAppCloudClient : IWhatsAppCloudClient
     private async Task<WhatsAppCloudSendResult> SendContentAsync(string phoneNumberId, string accessToken,
         string recipient, string type, object content, string? quotedMessageId, CancellationToken cancellationToken)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Post, BuildGraphUrl($"{phoneNumberId}/messages"));
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
-        request.Content = CreateMessageContent(recipient, type, content, quotedMessageId);
-
         try
         {
-            using var response = await _httpClient.SendAsync(request, cancellationToken);
-            var body = await response.Content.ReadAsStringAsync(cancellationToken);
-            if (!response.IsSuccessStatusCode)
-                return new WhatsAppCloudSendResult(false, null, CreateMetaHttpError($"send_{type}", body, response.StatusCode, accessToken));
+            for (var attempt = 0; ; attempt++)
+            {
+                if (attempt > 0)
+                    await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
 
-            using var document = JsonDocument.Parse(body);
-            var messageId = TryGetFirstMessageId(document.RootElement);
-            return new WhatsAppCloudSendResult(true, messageId, null);
+                using var request = new HttpRequestMessage(HttpMethod.Post, BuildGraphUrl($"{phoneNumberId}/messages"));
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+                request.Content = CreateMessageContent(recipient, type, content, quotedMessageId);
+
+                using var response = await _httpClient.SendAsync(request, cancellationToken);
+                var body = await response.Content.ReadAsStringAsync(cancellationToken);
+                if (!response.IsSuccessStatusCode)
+                {
+                    var error = CreateMetaHttpError($"send_{type}", body, response.StatusCode, accessToken, out var providerCode);
+                    if (attempt == 0 && type == "text" && providerCode == 131000)
+                        continue;
+
+                    return new WhatsAppCloudSendResult(false, null, error);
+                }
+
+                using var document = JsonDocument.Parse(body);
+                return new WhatsAppCloudSendResult(true, TryGetFirstMessageId(document.RootElement), null);
+            }
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
         {
@@ -492,15 +503,19 @@ public class WhatsAppCloudClient : IWhatsAppCloudClient
         return $"{baseUrl}/{version}/{path.TrimStart('/')}";
     }
 
-    private string CreateMetaHttpError(string operation, string body, HttpStatusCode statusCode, string accessToken)
+    private string CreateMetaHttpError(string operation, string body, HttpStatusCode statusCode, string accessToken) =>
+        CreateMetaHttpError(operation, body, statusCode, accessToken, out _);
+
+    private string CreateMetaHttpError(string operation, string body, HttpStatusCode statusCode, string accessToken, out long? providerCode)
     {
+        providerCode = null;
         if (operation == "send_flow")
         {
             _logger.LogWarning("Meta WhatsApp Flow request failed StatusCode={StatusCode}", (int)statusCode);
             return $"Meta WhatsApp HTTP {(int)statusCode}: flow_request_rejected";
         }
         var safeBody = Sanitize(body, accessToken);
-        var providerMessage = ExtractMetaProviderMessage(safeBody);
+        var providerMessage = ExtractMetaProviderMessage(safeBody, out providerCode);
         _logger.LogWarning(
             "Meta WhatsApp request failed Operation={Operation} StatusCode={StatusCode} ProviderError={ProviderError} ResponseBody={ResponseBody}",
             operation,
@@ -530,8 +545,9 @@ public class WhatsAppCloudClient : IWhatsAppCloudClient
         return $"Meta WhatsApp {failureType}: {safeMessage}";
     }
 
-    private static string ExtractMetaProviderMessage(string body)
+    private static string ExtractMetaProviderMessage(string body, out long? providerCode)
     {
+        providerCode = null;
         try
         {
             using var document = JsonDocument.Parse(body);
@@ -543,12 +559,12 @@ public class WhatsAppCloudClient : IWhatsAppCloudClient
                 var message = TryGetString(error, "message");
                 var type = TryGetString(error, "type");
                 var userMessage = TryGetString(error, "error_user_msg");
-                var code = error.TryGetProperty("code", out var codeElement) ? codeElement.ToString() : null;
+                providerCode = TryGetLong(error, "code");
                 var subcode = error.TryGetProperty("error_subcode", out var subcodeElement) ? subcodeElement.ToString() : null;
                 var details = string.Join(", ", new[]
                 {
                     type is null ? null : $"type={type}",
-                    code is null ? null : $"code={code}",
+                    providerCode is null ? null : $"code={providerCode}",
                     subcode is null ? null : $"subcode={subcode}"
                 }.Where(x => !string.IsNullOrWhiteSpace(x)));
                 var primary = string.Join(" ", new[] { message, userMessage }.Where(x => !string.IsNullOrWhiteSpace(x)).Distinct());
