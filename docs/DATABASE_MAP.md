@@ -681,3 +681,5 @@ Auditoría de 129 tablas public: lector existente con 39 concesiones SELECT por 
 ## Recordatorios operativos del POS
 
 `operational_reminder` contiene configuración por tenant y sucursal. `operational_reminder_state` mantiene una única fila mutable por tarea con fecha local y revisión; no guarda historial ni identidad del trabajador. Ambas tablas tienen RLS. Script aditivo: `add_operational_checklist.sql`; aplicar antes del despliegue. Configuración y descripción son la fuente para el POS y el snippet de Mintlify. Ver `docs/OPERATIONAL_CHECKLIST.md`.
+
+`operational_reminder_supplier` vincula cada recordatorio de una sucursal con cero o más proveedores del catálogo del tenant. Las claves foráneas compuestas y RLS aíslan las asociaciones. El POS consulta el nombre y el teléfono vigentes del proveedor. Aplicar `add_operational_reminder_suppliers.sql` antes de desplegar la API.

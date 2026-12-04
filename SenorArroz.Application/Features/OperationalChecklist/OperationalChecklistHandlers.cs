@@ -33,7 +33,7 @@ public sealed class OperationalChecklistHandlers(IApplicationDbContext db, ICurr
         var branchId = Scope();
         var now = clock.UtcNow;
         var day = ColombiaTimeHelper.GetTodayDateOnlyColombiaFromUtc(now);
-        var rows = await db.OperationalReminders.AsNoTracking().Include(x => x.State)
+        var rows = await db.OperationalReminders.AsNoTracking().Include(x => x.State).Include(x => x.Suppliers)
             .Where(x => x.BranchId == branchId && x.IsActive).OrderBy(x => x.SortOrder).ThenBy(x => x.Id).ToListAsync(ct);
         DateTime At(int hour, int minute = 0) => ColombiaTimeHelper.ConvertColombiaToUtc(day.ToDateTime(new TimeOnly(hour, minute)));
         return new(branchId, day, now, At(10, 30), At(18), At(0).AddDays(1),
@@ -44,7 +44,7 @@ public sealed class OperationalChecklistHandlers(IApplicationDbContext db, ICurr
     {
         var branchId = Scope(true);
         var page = Math.Max(1, request.Page); var size = Math.Clamp(request.PageSize, 1, 100);
-        var query = db.OperationalReminders.AsNoTracking().Where(x => x.BranchId == branchId);
+        var query = db.OperationalReminders.AsNoTracking().Include(x => x.Suppliers).Where(x => x.BranchId == branchId);
         var count = await query.CountAsync(ct);
         return new() { Items = (await query.OrderBy(x => x.Period).ThenBy(x => x.SortOrder).ThenBy(x => x.Id)
             .Skip((page - 1) * size).Take(size).ToListAsync(ct)).Select(Map).ToList(),
@@ -58,7 +58,7 @@ public sealed class OperationalChecklistHandlers(IApplicationDbContext db, ICurr
         OperationalReminder row;
         if (d.Id is int id)
         {
-            row = await db.OperationalReminders.SingleOrDefaultAsync(x => x.Id == id && x.BranchId == branchId, ct)
+            row = await db.OperationalReminders.Include(x => x.Suppliers).SingleOrDefaultAsync(x => x.Id == id && x.BranchId == branchId, ct)
                 ?? throw new NotFoundException("Recordatorio no encontrado en esta sucursal.");
             if (row.Revision != d.ExpectedRevision) throw new ReminderConflictException("La configuración cambió. Recárgala antes de guardar.");
             row.Revision++;
@@ -70,6 +70,18 @@ public sealed class OperationalChecklistHandlers(IApplicationDbContext db, ICurr
             row = new() { TenantId = actor.TenantId, BranchId = branchId, Code = "POS-" + Guid.NewGuid().ToString("N")[..12],
                 CreatedAt = clock.UtcNow, State = new() { TenantId = actor.TenantId, BranchId = branchId } };
             db.OperationalReminders.Add(row);
+        }
+        // Omitted by older clients; an explicit empty selection removes all links.
+        if (d.SupplierIds is { } supplierIds)
+        {
+            var selected = await db.Suppliers.Where(x => x.TenantId == actor.TenantId && supplierIds.Contains(x.Id))
+                .ToListAsync(ct);
+            if (selected.Count != supplierIds.Length)
+                throw new BusinessException("Selecciona proveedores distintos del catálogo de tu empresa.");
+            foreach (var supplier in row.Suppliers.Except(selected).ToList())
+                row.Suppliers.Remove(supplier);
+            foreach (var supplier in selected.Except(row.Suppliers).ToList())
+                row.Suppliers.Add(supplier);
         }
         row.Title = d.Title.Trim(); row.Description = d.Description.Trim(); row.Condition = d.Condition.Trim();
         row.Period = d.Period; row.DaysOfWeek = d.DaysOfWeek.Distinct().Order().ToArray();
@@ -86,7 +98,7 @@ public sealed class OperationalChecklistHandlers(IApplicationDbContext db, ICurr
     {
         var branchId = Scope(); var day = ColombiaTimeHelper.GetTodayDateOnlyColombiaFromUtc(clock.UtcNow);
         if (request.Data.OperationDate != day) throw new ReminderConflictException("Cambió el día de operación. Actualiza el checklist.");
-        var row = await db.OperationalReminders.Include(x => x.State)
+        var row = await db.OperationalReminders.Include(x => x.State).Include(x => x.Suppliers)
             .SingleOrDefaultAsync(x => x.Id == request.Id && x.BranchId == branchId, ct)
             ?? throw new NotFoundException("Recordatorio no encontrado en esta sucursal.");
         if (!ReminderSchedule.Applies(row, day)) throw new ReminderConflictException("Este recordatorio ya no corresponde a hoy.");
@@ -111,7 +123,8 @@ public sealed class OperationalChecklistHandlers(IApplicationDbContext db, ICurr
     }
     public static ReminderDefinitionDto Map(OperationalReminder x) => new(x.Id, x.Code, x.Title, x.Description,
         x.Condition, x.Period, x.DaysOfWeek, x.ShiftMondayHoliday, x.Responsible, x.ManualPath,
-        x.SortOrder, x.IsActive, x.Revision, x.SyncedRevision);
+        x.SortOrder, x.IsActive, x.Revision, x.SyncedRevision, x.Suppliers.OrderBy(s => s.Name).ThenBy(s => s.Id)
+            .Select(s => new ReminderSupplierDto(s.Id, s.Name, s.Phone)).ToArray());
     private static ChecklistItemDto Item(OperationalReminder x, DateOnly day) => new(Map(x),
         x.State?.OperationDate == day && x.State.IsChecked, x.State?.Revision ?? 0);
 
