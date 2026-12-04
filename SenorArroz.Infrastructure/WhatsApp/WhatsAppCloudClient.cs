@@ -361,7 +361,12 @@ public class WhatsAppCloudClient : IWhatsAppCloudClient
             using var response = await _httpClient.SendAsync(request, cancellationToken);
             var body = await response.Content.ReadAsStringAsync(cancellationToken);
             if (!response.IsSuccessStatusCode)
-                return new WhatsAppCloudSendResult(false, null, CreateMetaHttpError("send_authentication_template", body, response.StatusCode, accessToken));
+            {
+                _ = ExtractMetaProviderMessage(body, out var providerCode);
+                _logger.LogWarning("Meta WhatsApp authentication request failed StatusCode={StatusCode} ProviderCode={ProviderCode}",
+                    (int)response.StatusCode, providerCode);
+                return new WhatsAppCloudSendResult(false, null, $"Meta WhatsApp HTTP {(int)response.StatusCode}: authentication_request_rejected");
+            }
 
             using var document = JsonDocument.Parse(body);
             return new WhatsAppCloudSendResult(true, TryGetFirstMessageId(document.RootElement), null);
@@ -535,7 +540,8 @@ public class WhatsAppCloudClient : IWhatsAppCloudClient
             JsonException => "invalid_response",
             _ => "client_error"
         };
-        var safeMessage = operation == "send_flow" ? failureType : Sanitize(exception.Message, accessToken);
+        var safeMessage = operation is "send_flow" or "send_authentication_template"
+            ? failureType : Sanitize(exception.Message, accessToken);
         _logger.LogWarning(
             "Meta WhatsApp client failure Operation={Operation} FailureType={FailureType} ExceptionType={ExceptionType} Error={ProviderError}",
             operation,

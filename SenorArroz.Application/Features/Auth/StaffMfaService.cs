@@ -129,7 +129,7 @@ public sealed class StaffMfaService(
             {
                 var result = await whatsApp.SendAuthenticationTemplateMessageAsync(setting.PhoneNumberId, setting.AccessToken,
                     step.Destination[1..], template, config["StaffMfa:WhatsAppLanguage"] ?? "es_CO", step.Code, ct);
-                if (result.Success) return;
+                if (result.Success && !string.IsNullOrWhiteSpace(result.WhatsAppMessageId)) return;
             }
         }
         logger.LogWarning("Staff MFA delivery failed for tenant {TenantId}, channel {Channel}", user.TenantId, channel);
