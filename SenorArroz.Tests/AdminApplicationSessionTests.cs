@@ -2,11 +2,13 @@ using AutoMapper;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using SenorArroz.Application.Common.Helpers;
 using SenorArroz.Application.Common.Interfaces;
 using SenorArroz.Application.Common.Services;
 using SenorArroz.Application.Features.Auth.Commands;
+using SenorArroz.Application.Features.Auth;
 using SenorArroz.Application.Features.Auth.DTOs;
 using SenorArroz.Application.Features.Users.Commands;
 using SenorArroz.Domain.Entities;
@@ -22,6 +24,64 @@ namespace SenorArroz.Tests;
 
 public sealed class AdminApplicationSessionTests
 {
+    [Fact]
+    public async Task StaffMfa_RequiresAccountAndDeviceBoundCodeAndExpiresSessions()
+    {
+        await using var f = await Fixture.Create(UserRole.Admin);
+        var (mfa, getCode) = await f.EnableMfa();
+        var beforeMfa = await f.Login(false);
+        Assert.Null(await mfa.ValidateSessionAsync(1, 1, f.Jwt.GetSessionIdFromExpiredToken(beforeMfa.Token), default));
+        await Assert.ThrowsAsync<BusinessException>(() => f.Refresh(beforeMfa, false, mfa));
+
+        var first = await f.StaffLogin(mfa, new() { Password = "secret", IsWebClient = false, DeviceInstallationId = "device-a" });
+        Assert.Empty(first.Token);
+        Assert.Empty(first.RefreshToken);
+        var pending = Assert.IsType<StaffMfaChallengeDto>(first.Mfa);
+        Assert.Equal("whatsapp", pending.Channel);
+        var code = getCode();
+        var verify = new LoginCommand { MfaId = pending.Id, MfaCodeId = pending.CodeId, MfaCode = code,
+            DeviceInstallationId = "device-b" };
+        await Assert.ThrowsAsync<BusinessException>(() => f.StaffLogin(mfa, verify));
+
+        verify.DeviceInstallationId = "device-a";
+        var loggedIn = await f.StaffLogin(mfa, verify);
+        Assert.Equal("Deliveryman", loggedIn.User.Role);
+        Assert.Equal(8, loggedIn.RecoveryCodes?.Length);
+        await Assert.ThrowsAsync<BusinessException>(() => f.StaffLogin(mfa, verify));
+        Assert.NotNull(await mfa.ValidateSessionAsync(1, 1, f.Jwt.GetSessionIdFromExpiredToken(loggedIn.Token), default));
+        f.Clock.UtcNow = f.Clock.UtcNow.AddMinutes(31);
+        Assert.Null(await mfa.ValidateSessionAsync(1, 1, f.Jwt.GetSessionIdFromExpiredToken(loggedIn.Token), default));
+        await Assert.ThrowsAsync<BusinessException>(() => f.Refresh(loggedIn, true, mfa));
+    }
+
+    [Fact]
+    public async Task StaffMfa_RequiresVerifiedEmailAndLocksAfterFiveIncorrectCodes()
+    {
+        await using var f = await Fixture.Create(UserRole.Admin);
+        var (mfa, getCode) = await f.EnableMfa();
+        var pending = (await f.StaffLogin(mfa, new() { Password = "secret", IsWebClient = true })).Mfa!;
+        Assert.Equal(new[] { "whatsapp" }, pending.Channels);
+        var loggedIn = await f.StaffLogin(mfa, new() { MfaId = pending.Id, MfaCodeId = pending.CodeId,
+            MfaCode = getCode(), IsWebClient = true });
+        var user = await f.Db.Users.SingleAsync();
+        var session = f.Jwt.GetSessionIdFromExpiredToken(loggedIn.Token)!.Value;
+        var email = await mfa.StartEmailAsync(user, session, "secret", default);
+        await mfa.VerifyEmailAsync(user, session, email.Id, email.CodeId!.Value, getCode(), default);
+        Assert.Equal(new[] { "whatsapp", "email" }, (await mfa.SettingsAsync(user, session, default)).Channels);
+
+        f.Clock.UtcNow = f.Clock.UtcNow.AddMinutes(1);
+        pending = (await f.StaffLogin(mfa, new() { Password = "secret", IsWebClient = true })).Mfa!;
+        Assert.Null(pending.CodeId);
+        var requested = (await f.StaffLogin(mfa, new() { MfaId = pending.Id, MfaChannel = "email", IsWebClient = true })).Mfa!;
+        var correctCode = getCode();
+        var attempt = new LoginCommand { MfaId = requested.Id, MfaCodeId = requested.CodeId,
+            MfaCode = correctCode == "000000" ? "111111" : "000000", IsWebClient = true };
+        for (var index = 0; index < 5; index++)
+            await Assert.ThrowsAsync<BusinessException>(() => f.StaffLogin(mfa, attempt));
+        attempt.MfaCode = correctCode;
+        await Assert.ThrowsAsync<BusinessException>(() => f.StaffLogin(mfa, attempt));
+    }
+
     [PostgreSqlIntegrationFact]
     public async Task ConcurrentPostgreSqlLogins_KeepOnlyLatestSessionInEachApplication()
     {
@@ -232,6 +292,7 @@ public sealed class AdminApplicationSessionTests
         private readonly RefreshTokenRepository _refresh;
         private readonly IMapper _mapper;
         private readonly FakeClock _clock = new(DateTime.UtcNow);
+        public FakeClock Clock => _clock;
         private readonly IDeliveryAppVersionPolicy _policy = Mock.Of<IDeliveryAppVersionPolicy>();
 
         private Fixture(UserRole role, DbContextOptions<ApplicationDbContext>? options = null)
@@ -282,9 +343,44 @@ public sealed class AdminApplicationSessionTests
             return password.Object;
         }
 
-        public Task<AuthResponseDto> Refresh(AuthResponseDto auth, bool mobile) =>
-            new RefreshTokenHandler(Auth, _refresh, Jwt, _mapper, _clock, _policy).Handle(new RefreshTokenCommand
+        public Task<AuthResponseDto> Refresh(AuthResponseDto auth, bool mobile, StaffMfaService? mfa = null) =>
+            new RefreshTokenHandler(Auth, _refresh, Jwt, _mapper, _clock, _policy, mfa).Handle(new RefreshTokenCommand
             { Token = auth.Token, RefreshToken = auth.RefreshToken, IsWebClient = !mobile }, default);
+
+        public Task<AuthResponseDto> StaffLogin(StaffMfaService mfa, LoginCommand request)
+        {
+            request.Email = "test@example.com";
+            request.SupportsMfa = true;
+            return new LoginHandler(Auth, _refresh, Jwt, _mapper, _clock, Db, _policy, mfa).Handle(request, default);
+        }
+
+        public async Task<(StaffMfaService Service, Func<string> GetCode)> EnableMfa()
+        {
+            const string senderToken = "fixture";
+            var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["StaffMfa:Enabled"] = "true", ["StaffMfa:Accounts:1:1"] = "+12025550123",
+                ["StaffMfa:HmacSecret"] = new string('s', 64), ["StaffMfa:SenderBranchId"] = "7",
+                ["StaffMfa:SenderNumberId"] = "sender", ["StaffMfa:WhatsAppTemplate"] = "fixture_login",
+                ["StaffMfa:SenderTokenSha256"] = Convert.ToHexString(
+                    System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(senderToken)))
+            }).Build();
+            Db.WhatsAppBranchSettings.Add(new WhatsAppBranchSetting { TenantId = 1, BranchId = 7,
+                PhoneNumberId = "sender", AccessToken = senderToken, IsActive = true, IsVerified = true });
+            await Db.SaveChangesAsync();
+            var code = "";
+            var whatsApp = new Mock<IWhatsAppCloudClient>();
+            whatsApp.Setup(x => x.SendAuthenticationTemplateMessageAsync("sender", senderToken, "12025550123",
+                    "fixture_login", "es_CO", It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                .Callback((string _, string _, string _, string _, string _, string otp, CancellationToken _) => code = otp)
+                .ReturnsAsync(new WhatsAppCloudSendResult(true, "fixture-message", null));
+            var mail = new Mock<IStaffMfaEmailSender>();
+            mail.Setup(x => x.SendCodeAsync("test@example.com", It.IsAny<string>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+                .Callback((string _, string otp, Guid _, CancellationToken _) => code = otp)
+                .ReturnsAsync(true);
+            return (new(Db, config, TestTenantContext.Default, whatsApp.Object, mail.Object, Auth, _clock,
+                NullLogger<StaffMfaService>.Instance), () => code);
+        }
 
         public Task<bool> IsCurrent(AuthResponseDto auth) => Auth.IsSessionCurrentAsync(1,
             Jwt.GetSessionIdFromExpiredToken(auth.Token), Jwt.GetRoleFromExpiredToken(auth.Token)!);

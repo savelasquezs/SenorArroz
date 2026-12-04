@@ -31,6 +31,7 @@ namespace SenorArroz.Application
             services.AddSingleton(mapper);
 
             services.AddSingleton<IClock, SystemUtcClock>();
+            services.AddScoped<SenorArroz.Application.Features.Auth.StaffMfaService>();
 
             services.AddValidatorsFromAssembly(Assembly.GetExecutingAssembly());
 

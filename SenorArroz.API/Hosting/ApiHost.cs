@@ -20,6 +20,7 @@ using SenorArroz.Application;
 using Microsoft.Extensions.Options;
 using Microsoft.EntityFrameworkCore;
 using SenorArroz.Application.Common.Interfaces;
+using SenorArroz.Application.Features.Auth;
 using SenorArroz.Application.Options;
 using SenorArroz.Domain.Interfaces.Repositories;
 using SenorArroz.Infrastructure;
@@ -315,7 +316,12 @@ public static class ApiHost
                     {
                         context.HttpContext.Items[sessionReplacedItemKey] = true;
                         context.Fail("SESSION_REPLACED");
+                        return;
                     }
+                    if (StaffMfaService.Required(builder.Configuration, tenantId, userId) &&
+                        await context.HttpContext.RequestServices.GetRequiredService<StaffMfaService>()
+                            .ValidateSessionAsync(tenantId, userId, sessionId, context.HttpContext.RequestAborted) is null)
+                        context.Fail("MFA_SESSION_EXPIRED");
                 },
                 OnAuthenticationFailed = context =>
                 {

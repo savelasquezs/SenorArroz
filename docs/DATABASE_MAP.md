@@ -16,6 +16,8 @@ Las etiquetas personalizadas se definen por tenant en `whatsapp_inbox_label` y s
 
 `add_delivery_work_phones.sql` relaciona teléfonos compartidos de WhatsApp con instalaciones de la app de domicilios por tenant y sucursal. La identidad se calcula de las jornadas de GPS. El registro mantiene RLS forzado y permite una sola asociación por número e instalación dentro del tenant.
 
+`add_staff_mfa.sql` crea `staff_mfa_account` con RLS forzado para los canales verificados, desafíos y sesiones web y Domicilios de una cuenta. El desafío conserva el hash autenticado del código. La configuración del piloto en `StaffMfa` define las cuentas protegidas y la línea y plantilla autorizadas.
+
 - Inventario EF: 121 entidades; `Tenant` global y 120 tenant-owned, incluidos `WhatsAppRealtimeEvent` y `DeliveryWorkPhone`.
 - Contrato común: `ITenantOwned` y `TenantOwnedEntity`.
 - EF aplica centralmente `tenant_id` obligatorio, índice, concurrency token y query filter.

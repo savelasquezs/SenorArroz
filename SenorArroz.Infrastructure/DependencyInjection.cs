@@ -192,6 +192,8 @@ public static class DependencyInjection
         services.AddSingleton<ITenantExecutionContext>(sp => sp.GetRequiredService<CurrentTenantService>());
         services.AddScoped<IBranchContext, BranchContextService>();
         services.AddHttpClient<ResendEmailDeliveryService>();
+        services.AddScoped<IStaffMfaEmailSender>(provider =>
+            provider.GetRequiredService<ResendEmailDeliveryService>());
         services.AddScoped<IEmailService, EmailService>();
         services.AddSingleton(typeof(IBackgroundWorkSignal<>), typeof(BackgroundWorkSignal<>));
         // OrderNotificationService will be registered in Program.cs after SignalR setup

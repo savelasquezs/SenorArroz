@@ -120,6 +120,7 @@ namespace SenorArroz.Infrastructure.Data
         public virtual DbSet<CustomerMergeHistory> CustomerMergeHistories { get; set; }
 
         public virtual DbSet<StorefrontCustomerAuthChallenge> StorefrontCustomerAuthChallenges { get; set; }
+        public virtual DbSet<StaffMfaAccount> StaffMfaAccounts { get; set; }
 
         public virtual DbSet<DeliverymanAdvance> DeliverymanAdvances { get; set; }
 
@@ -287,6 +288,26 @@ namespace SenorArroz.Infrastructure.Data
             modelBuilder.ApplyConfiguration(new KitchenVoiceEventConfiguration());
             modelBuilder.ApplyConfiguration(new PrintJobConfiguration());
             modelBuilder.ApplyConfiguration(new UserConfiguration());
+            modelBuilder.Entity<StaffMfaAccount>(entity =>
+            {
+                entity.ToTable("staff_mfa_account");
+                entity.Property(x => x.Id).HasColumnName("id");
+                entity.Property(x => x.UserId).HasColumnName("user_id");
+                entity.Property(x => x.TenantId).HasColumnName("tenant_id");
+                entity.Property(x => x.StateJson).HasColumnName("state_json");
+                entity.Property(x => x.SessionPasswordMarker).HasColumnName("session_password_marker");
+                entity.Property(x => x.WebSessionId).HasColumnName("web_session_id");
+                entity.Property(x => x.WebStartedAt).HasColumnName("web_started_at");
+                entity.Property(x => x.WebSeenAt).HasColumnName("web_seen_at");
+                entity.Property(x => x.DeliverySessionId).HasColumnName("delivery_session_id");
+                entity.Property(x => x.DeliveryStartedAt).HasColumnName("delivery_started_at");
+                entity.Property(x => x.DeliverySeenAt).HasColumnName("delivery_seen_at");
+                entity.Property(x => x.CreatedAt).HasColumnName("created_at");
+                entity.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+                entity.HasIndex(x => new { x.TenantId, x.UserId }).IsUnique();
+                entity.HasOne<User>().WithMany().HasForeignKey(x => new { x.TenantId, x.UserId })
+                    .HasPrincipalKey(x => new { x.TenantId, x.Id }).OnDelete(DeleteBehavior.Cascade);
+            });
             modelBuilder.ApplyConfiguration(new OperationalReminderConfiguration());
             modelBuilder.ApplyConfiguration(new OperationalReminderStateConfiguration());
             modelBuilder.ApplyConfiguration(new EmployeeLunchConfiguration());

@@ -1,5 +1,6 @@
 ﻿using Microsoft.Extensions.Configuration;
 using SenorArroz.Application.Common.Interfaces;
+using SenorArroz.Application.Features.Auth;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
 using SenorArroz.Domain.Entities;
@@ -66,7 +67,8 @@ public class JwtService : IJwtService
         var tokenDescriptor = new SecurityTokenDescriptor
         {
             Subject = new ClaimsIdentity(claims),
-            Expires = _clock.UtcNow.AddMinutes(_accessTokenExpirationMinutes),
+            Expires = _clock.UtcNow.AddMinutes(StaffMfaService.Required(_configuration, user.TenantId, user.Id)
+                ? Math.Min(StaffMfaService.IdleMinutes, _accessTokenExpirationMinutes) : _accessTokenExpirationMinutes),
             Issuer = _issuer,
             Audience = _audience,
             SigningCredentials = new SigningCredentials(new SymmetricSecurityKey(key), SecurityAlgorithms.HmacSha256Signature)

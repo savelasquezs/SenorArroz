@@ -5,10 +5,13 @@ using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.AspNetCore.Mvc;
 using SenorArroz.Application.Features.Auth.Commands;
+using SenorArroz.Application.Features.Auth;
 using SenorArroz.Application.Features.Auth.Queries;
 using SenorArroz.Application.Features.Auth.DTOs;
 using SenorArroz.API.Infrastructure;
 using SenorArroz.Application.Common.Interfaces;
+using SenorArroz.Domain.Interfaces.Repositories;
+using System.ComponentModel.DataAnnotations;
 
 using System.Security.Claims;
 
@@ -48,6 +51,7 @@ public class AuthController : ControllerBase
     [HttpPost("login")]
     [EnableRateLimiting("auth-sensitive")]
     [Produces("application/json")]
+    [ResponseCache(Location = ResponseCacheLocation.None, NoStore = true)]
     public async Task<ActionResult<AuthResponseDto>> Login([FromBody] LoginDto loginDto)
     {
         var command = _mapper.Map<LoginCommand>(loginDto);
@@ -56,7 +60,52 @@ public class AuthController : ControllerBase
         command.IsWebClient = DeliveryAppVersionHeaders.IsWebClient(Request);
 
         var result = await _mediator.Send(command);
-        return Ok(result);
+        return result.Mfa is null ? Ok(result) : Ok(new { result.Mfa });
+    }
+
+    [HttpGet("mfa")]
+    [Authorize]
+    public async Task<ActionResult<StaffMfaSettingsDto>> GetMfa([FromServices] StaffMfaService mfa,
+        [FromServices] IAuthRepository auth, CancellationToken ct)
+    {
+        var identity = await GetMfaIdentityAsync(auth, ct);
+        if (identity is not { } current) return Unauthorized();
+        return Ok(await mfa.SettingsAsync(current.User, current.Session, ct));
+    }
+
+    [HttpPost("mfa/email/start")]
+    [Authorize]
+    [EnableRateLimiting("auth-sensitive")]
+    public async Task<ActionResult<StaffMfaChallengeDto>> StartMfaEmail([FromBody] StaffMfaEmailStart input,
+        [FromServices] StaffMfaService mfa, [FromServices] IAuthRepository auth, CancellationToken ct)
+    {
+        var identity = await GetMfaIdentityAsync(auth, ct);
+        if (identity is not { } current) return Unauthorized();
+        return Ok(await mfa.StartEmailAsync(current.User, current.Session, input.Password, ct));
+    }
+
+    [HttpPost("mfa/email/verify")]
+    [Authorize]
+    [EnableRateLimiting("auth-sensitive")]
+    public async Task<IActionResult> VerifyMfaEmail([FromBody] StaffMfaEmailVerify input,
+        [FromServices] StaffMfaService mfa, [FromServices] IAuthRepository auth, CancellationToken ct)
+    {
+        var identity = await GetMfaIdentityAsync(auth, ct);
+        if (identity is not { } current) return Unauthorized();
+        await mfa.VerifyEmailAsync(current.User, current.Session, input.Id, input.CodeId, input.Code, ct);
+        return NoContent();
+    }
+
+    public sealed record StaffMfaEmailStart([property: Required, MaxLength(150)] string Password);
+    public sealed record StaffMfaEmailVerify(Guid Id, Guid CodeId, [property: Required, MaxLength(6)] string Code);
+
+    private async Task<(SenorArroz.Domain.Entities.User User, Guid Session)?> GetMfaIdentityAsync(
+        IAuthRepository auth, CancellationToken ct)
+    {
+        if (GetCurrentUserId() is not { } userId || !Guid.TryParse(User.FindFirstValue("session_id"), out var session) ||
+            !int.TryParse(User.FindFirstValue("tenant_id"), out var tenantId)) return null;
+        var user = await auth.GetUserByIdWithBranchAsync(userId, ct);
+        return user is not null && user.TenantId == tenantId ? (user, session) : null;
     }
 
     /// <summary>

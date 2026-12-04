@@ -19,6 +19,7 @@ namespace SenorArroz.Application.Features.Auth.Commands
         private readonly IMapper _mapper;
         private readonly IClock _clock;
         private readonly IDeliveryAppVersionPolicy _deliveryAppVersionPolicy;
+        private readonly StaffMfaService? _staffMfa;
 
         public RefreshTokenHandler(
             IAuthRepository authRepository,
@@ -26,7 +27,8 @@ namespace SenorArroz.Application.Features.Auth.Commands
             IJwtService jwtService,
             IMapper mapper,
             IClock clock,
-            IDeliveryAppVersionPolicy deliveryAppVersionPolicy)
+            IDeliveryAppVersionPolicy deliveryAppVersionPolicy,
+            StaffMfaService? staffMfa = null)
         {
             _authRepository = authRepository;
             _refreshTokenRepository = refreshTokenRepository;
@@ -34,6 +36,7 @@ namespace SenorArroz.Application.Features.Auth.Commands
             _mapper = mapper;
             _clock = clock;
             _deliveryAppVersionPolicy = deliveryAppVersionPolicy;
+            _staffMfa = staffMfa;
         }
 
         public async Task<AuthResponseDto> Handle(RefreshTokenCommand request, CancellationToken cancellationToken)
@@ -84,6 +87,11 @@ namespace SenorArroz.Application.Features.Auth.Commands
                     effectiveRole, StringComparison.OrdinalIgnoreCase))
                 throw new BusinessException("El refresh token no pertenece a esta aplicación.");
 
+            DateTime? mfaEnd = null;
+            if (_staffMfa?.Required(tenantId, userId) == true)
+                mfaEnd = await _staffMfa.ValidateSessionAsync(tenantId, userId, sessionId, cancellationToken)
+                    ?? throw new BusinessException("La sesión de verificación venció. Inicia sesión nuevamente.");
+
             // Revocar el refresh token usado
             refreshToken.Revoke(request.IpAddress, _clock.UtcNow);
             await _refreshTokenRepository.UpdateAsync(refreshToken, cancellationToken);
@@ -102,7 +110,7 @@ namespace SenorArroz.Application.Features.Auth.Commands
                 UserId = user.Id,
                 SessionId = sessionId,
                 Token = newRefreshToken,
-                ExpiresAt = _clock.UtcNow.AddDays(7)
+                ExpiresAt = mfaEnd ?? _clock.UtcNow.AddDays(7)
             };
 
             await _refreshTokenRepository.AddAsync(newRefreshTokenEntity, cancellationToken);
@@ -116,7 +124,7 @@ namespace SenorArroz.Application.Features.Auth.Commands
             {
                 Token = newAccessToken,
                 RefreshToken = newRefreshToken,
-                ExpiresAt = _clock.UtcNow.AddMinutes(720),
+                ExpiresAt = _clock.UtcNow.AddMinutes(mfaEnd.HasValue ? _staffMfa!.TokenLifetimeMinutes : 720),
                 User = userInfo
             };
         }

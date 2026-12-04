@@ -11,7 +11,7 @@ using SenorArroz.Application.Common.Interfaces;
 
 namespace SenorArroz.Infrastructure.Services;
 
-public class ResendEmailDeliveryService
+public class ResendEmailDeliveryService : SenorArroz.Domain.Interfaces.Services.IStaffMfaEmailSender
 {
     private const string ProviderName = "resend";
     private readonly HttpClient _httpClient;
@@ -115,6 +115,32 @@ public class ResendEmailDeliveryService
         {
             _logger.LogError(ex, "Failed to send queued email {MessageId} through Resend", message.Id);
             return EmailSendResult.Fail(ProviderName, ex.Message);
+        }
+    }
+
+    public async Task<bool> SendCodeAsync(string recipient, string code, Guid id, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(_apiKey) || string.IsNullOrWhiteSpace(_fromEmail)) return false;
+        using var request = new HttpRequestMessage(HttpMethod.Post, "emails")
+        {
+            Content = JsonContent.Create(new
+            {
+                from = $"{_fromName} <{_fromEmail}>",
+                to = new[] { recipient },
+                subject = "Tu código de Señor Arroz",
+                text = $"Tu código de verificación es {code}. Vence en 5 minutos. No lo compartas."
+            })
+        };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
+        request.Headers.TryAddWithoutValidation("Idempotency-Key", $"staff-mfa-{id:N}");
+        try
+        {
+            using var response = await _httpClient.SendAsync(request, cancellationToken);
+            return response.IsSuccessStatusCode;
+        }
+        catch (Exception ex) when (ex is HttpRequestException || ex is OperationCanceledException && !cancellationToken.IsCancellationRequested)
+        {
+            return false;
         }
     }
 

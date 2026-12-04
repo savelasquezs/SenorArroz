@@ -7,6 +7,7 @@ namespace SenorArroz.Application.Common.Interfaces
     public interface IApplicationDbContext
     {
         DatabaseFacade Database { get; }
+        DbSet<StaffMfaAccount> StaffMfaAccounts { get; set; }
         DbSet<ElectronicInvoiceIntegration> ElectronicInvoiceIntegrations { get; set; }
         DbSet<ElectronicInvoiceBranding> ElectronicInvoiceBrandings { get; set; }
         DbSet<CustomerBillingRecipient> CustomerBillingRecipients { get; set; }

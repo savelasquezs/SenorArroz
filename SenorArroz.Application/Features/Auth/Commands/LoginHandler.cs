@@ -21,7 +21,8 @@ namespace SenorArroz.Application.Features.Auth.Commands
         IMapper mapper,
         IClock clock,
         IApplicationDbContext db,
-        IDeliveryAppVersionPolicy deliveryAppVersionPolicy) : IRequestHandler<LoginCommand, AuthResponseDto>
+        IDeliveryAppVersionPolicy deliveryAppVersionPolicy,
+        StaffMfaService? staffMfa = null) : IRequestHandler<LoginCommand, AuthResponseDto>
     {
         private readonly IAuthRepository _authRepository = authRepository;
         private readonly IRefreshTokenRepository _refreshTokenRepository = refreshTokenRepository;
@@ -36,8 +37,11 @@ namespace SenorArroz.Application.Features.Auth.Commands
             // Validar usuario
             var user = await _authRepository.GetUserByEmailAsync(request.Email, cancellationToken) ?? throw new BusinessException("Credenciales inválidas");
 
-            // Validar contraseña
-            if (!await _authRepository.ValidatePasswordAsync(user, request.Password))
+            var requiresMfa = staffMfa?.Required(user.TenantId, user.Id) == true;
+            if (request.MfaId is null &&
+                (string.IsNullOrWhiteSpace(request.Password) || !await _authRepository.ValidatePasswordAsync(user, request.Password)))
+                throw new BusinessException("Credenciales inválidas");
+            if (!requiresMfa && (request.MfaId is not null || request.RecoveryCode is not null))
                 throw new BusinessException("Credenciales inválidas");
 
             if (!TenantAccessRules.CanAuthenticate(user))
@@ -67,6 +71,7 @@ namespace SenorArroz.Application.Features.Auth.Commands
                 ? NormalizeDeviceId(request.DeviceInstallationId)
                 : null;
 
+            using var mfaTenant = requiresMfa ? staffMfa!.BeginTenant(user.TenantId) : null;
             await using var transaction = _db.Database.IsRelational() && _db.Database.CurrentTransaction is null
                 ? await _db.Database.BeginTransactionAsync(cancellationToken) : null;
             await DeliveryRouteScope.LockDriversAsync(_db, [user.Id], cancellationToken);
@@ -74,6 +79,25 @@ namespace SenorArroz.Application.Features.Auth.Commands
                     candidate => candidate.Id == user.Id && candidate.Active,
                     cancellationToken);
             var separateDeliverySession = UserSessionRules.HasSeparateDeliverySession(trackedUser);
+            DateTime? mfaEnd = null;
+            string[]? recoveryCodes = null;
+            if (requiresMfa)
+            {
+                if (trackedUser.PasswordHash != user.PasswordHash || trackedUser.Email != user.Email)
+                    throw new BusinessException("Las credenciales cambiaron. Vuelve a iniciar sesión.");
+                var step = await staffMfa!.LoginAsync(trackedUser, request, isDeliveryAppLogin, deviceInstallationId, cancellationToken);
+                if (step.Challenge is not null || step.Error is not null)
+                {
+                    await _db.SaveChangesAsync(cancellationToken);
+                    if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+                    if (step.Error is not null) throw new BusinessException(step.Error);
+                    await staffMfa.SendAsync(trackedUser, step, cancellationToken);
+                    return new AuthResponseDto { Mfa = step.Challenge };
+                }
+                mfaEnd = await staffMfa.RecordSessionAsync(trackedUser, sessionId,
+                    isDeliveryAppLogin && separateDeliverySession, cancellationToken);
+                if (step.RecoveryCodes is { Length: > 0 }) recoveryCodes = step.RecoveryCodes;
+            }
             if (isDeliveryAppLogin && separateDeliverySession)
             {
                 trackedUser.ActiveDeliverySessionId = sessionId;
@@ -115,7 +139,7 @@ namespace SenorArroz.Application.Features.Auth.Commands
                 UserId = user.Id,
                 SessionId = sessionId,
                 Token = refreshToken,
-                ExpiresAt = _clock.UtcNow.AddDays(7) // 7 días de validez
+                ExpiresAt = mfaEnd ?? _clock.UtcNow.AddDays(7)
             };
 
             await _refreshTokenRepository.AddAsync(refreshTokenEntity, cancellationToken);
@@ -130,8 +154,9 @@ namespace SenorArroz.Application.Features.Auth.Commands
             {
                 Token = accessToken,
                 RefreshToken = refreshToken,
-                ExpiresAt = _clock.UtcNow.AddMinutes(720), // Access token expira en 12 horas
-                User = userInfo
+                ExpiresAt = _clock.UtcNow.AddMinutes(requiresMfa ? staffMfa!.TokenLifetimeMinutes : 720),
+                User = userInfo,
+                RecoveryCodes = recoveryCodes
             };
         }
 
