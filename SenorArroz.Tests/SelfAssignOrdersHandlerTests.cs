@@ -2,6 +2,7 @@ using AutoMapper;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using SenorArroz.Application.Common.Interfaces;
+using SenorArroz.Application.Features.DeliveryRouting.DTOs;
 using SenorArroz.Application.Features.Orders.Commands;
 using SenorArroz.Application.Features.Orders.DTOs;
 using SenorArroz.Domain.Entities;
@@ -68,6 +69,7 @@ public class SelfAssignOrdersHandlerTests
                 It.IsAny<Order>(), It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
 
+        var plans = new Mock<IDeliveryRoutingPlanService>();
         var handler = new SelfAssignOrdersHandler(
             orders.Object,
             mapper.Object,
@@ -75,10 +77,13 @@ public class SelfAssignOrdersHandlerTests
             notifications.Object,
             routes.Object,
             printing.Object,
-            NullLogger<SelfAssignOrdersHandler>.Instance);
+            NullLogger<SelfAssignOrdersHandler>.Instance,
+            routingPlans: plans.Object);
 
         var result = await handler.Handle(new SelfAssignOrdersCommand { OrderIds = [11] }, CancellationToken.None);
 
+        plans.Verify(x => x.GetOrCreateActivePlanAsync(1, CancellationToken.None), Times.Once);
+        plans.Verify(x => x.RecalculateAsync(It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
         Assert.Single(result);
         Assert.Equal(11, result[0].Id);
         Assert.Equal(24, order.DeliveryManId);
