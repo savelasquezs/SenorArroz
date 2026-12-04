@@ -1,6 +1,3 @@
-using System.Net.Http.Headers;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -16,7 +13,7 @@ namespace SenorArroz.API.Controllers;
 [Authorize(Roles = "Admin,Superadmin,Cashier")]
 public sealed class BankReconciliationController(BankReconciliationService reconciliation, OutlookBankAlerts outlook,
     ITenantExecutionContext execution, IOptions<BankReconciliationOptions> options,
-    BankReconciliationRealtime realtime, BankAlertInbox inbox) : ControllerBase
+    BankReconciliationRealtime realtime) : ControllerBase
 {
     [HttpGet("availability")]
     public async Task<ActionResult<int[]>> Availability(CancellationToken ct) =>
@@ -77,29 +74,11 @@ public sealed class BankReconciliationController(BankReconciliationService recon
     }
 
     [AllowAnonymous]
-    [HttpPost("cloudflare/receive/{tenantId:int}")]
-    [RequestSizeLimit(1_048_576)]
-    public async Task<IActionResult> Receive(int tenantId, [FromBody] RedirectedBankMail mail, CancellationToken ct)
-    {
-        var settings = options.Value.Tenants.GetValueOrDefault(tenantId);
-        if (tenantId <= 0 || settings is not { Enabled: true, CloudflareIngressToken.Length: >= 32 }) return NotFound();
-        if (!AuthenticationHeaderValue.TryParse(Request.Headers.Authorization.ToString(), out var authorization) ||
-            !authorization.Scheme.Equals("Bearer", StringComparison.OrdinalIgnoreCase) ||
-            authorization.Parameter is not { } token || !CryptographicOperations.FixedTimeEquals(
-                Encoding.UTF8.GetBytes(settings.CloudflareIngressToken), Encoding.UTF8.GetBytes(token)))
-            return Unauthorized();
-
-        using var scope = execution.BeginTenantScope(tenantId);
-        await inbox.ReceiveAsync(mail, ct);
-        return NoContent();
-    }
-
-    [AllowAnonymous]
     [HttpPost("outlook/notify/{tenantId:int}")]
     [RequestSizeLimit(262144)]
     public async Task<IActionResult> Notify(int tenantId, [FromQuery] string? validationToken, CancellationToken ct)
     {
-        if (!Enabled(tenantId) || options.Value.Tenants[tenantId].UsesCloudflare) return NotFound();
+        if (!Enabled(tenantId)) return NotFound();
         if (validationToken is { Length: > 0 and <= 4096 }) return Content(validationToken, "text/plain");
         using var scope = execution.BeginTenantScope(tenantId);
         try

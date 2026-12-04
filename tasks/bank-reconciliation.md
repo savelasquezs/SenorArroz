@@ -58,21 +58,16 @@ Usar un `ClientState` aleatorio de al menos 32 caracteres. `LastFour` recibe los
 Las credenciales y las imágenes permanecen fuera de Git. El piloto usa los chats y el correo. La importación del extracto corresponde al cuadre final de una segunda entrega.
 
 
-## Entrada de correo por Cloudflare
+## Primer abono del piloto de Santander
 
-El Worker en `ops/bank-alert-email-worker` recibe correo en una dirección exclusiva del piloto. Solo entrega al backend avisos reconocibles de abono con DKIM y DMARC alineados con el remitente de Bancolombia en el primer resultado de autenticación agregado por el MX de Cloudflare. El endpoint usa un secreto por tenant y el mismo parser y registro de alertas que Graph. La entrada de Cloudflare opera en modo observación, incluso si una cuenta conserva formatos automáticos configurados.
-
-Validación local del 4 de diciembre de 2026. La API compiló, las cuatro pruebas del Worker pasaron y Wrangler generó el paquete en modo de prueba. Las 20 pruebas aisladas de conciliación pasaron con PostgreSQL, incluido el reenvío duplicado que produce una sola alerta y deja el pago en observación. El proyecto completo de pruebas encuentra un error interno de Roslyn 9.0.304. Falta probar la redirección con una alerta real una vez autorizado el despliegue.
-
-Al aprobar la publicación del piloto:
-
-1. Habilitar Email Routing en un subdominio exclusivo y configurar una única dirección hacia el Worker. Usar `npm ci`, `npm test` y `npx wrangler@4.171.0 deploy --dry-run` para verificar el artefacto antes del despliegue.
-2. Configurar `BANK_ALERT_RECIPIENT` y `BANK_ALERT_ENDPOINT` en el Worker. La URL HTTPS termina en `/api/bankpayments/reconciliation/cloudflare/receive/1`. Generar un secreto aleatorio de 32 bytes y guardar el mismo valor en `BANK_ALERT_TOKEN` del Worker y `BankReconciliation__Tenants__1__CloudflareIngressToken` del backend. Este último selecciona Cloudflare como fuente del tenant.
-3. En Outlook, usar **Redirigir a** con el remitente de Bancolombia y las frases positivas de aviso de abono en el cuerpo. Verificar una alerta de cada formato disponible y comprobar que los códigos de seguridad queden fuera de la regla. El correo original sigue llegando al buzón. [Reglas de Outlook](https://support.microsoft.com/es-es/outlook/mail/use-rules-to-automatically-forward-messages) · [Cloudflare Email Routing](https://developers.cloudflare.com/email-service/configuration/email-routing-addresses/)
-4. Comparar los avisos que llegaron al POS con los originales del buzón. La aceptación depende de que Outlook conserve una firma DKIM válida y de que los resultados reales de Cloudflare incluyan los datos de dominio esperados. Dejar en revisión los pagos cuya alerta falte.
+- El 4 de diciembre de 2026, el comprobante del pedido `10778` y el aviso original de Bancolombia indicaron COP 69.000 a las 18:01 en la misma cuenta. Outlook recibió el aviso a las 18:02. La prueba local reprodujo el formato y aceptó 18:01 frente a 18:01. El comparador descartó 18:02 frente a 18:01.
+- Outlook recibió el original con DKIM y DMARC aprobados para el dominio de Bancolombia. Cloudflare recibió la redirección a las 18:02:33 y la rechazó antes de ejecutar el Worker por fallo de DMARC y DKIM, aunque ARC pasó. La copia disponible en Outlook contiene enlaces reescritos y su cuerpo ya difiere del hash DKIM original.
+- El aviso quedó sin registrar en el POS. El pedido siguió a la espera de alerta, con la verificación en manos del cajero. Para conservar Outlook como buzón de origen, queda pendiente habilitar el acceso directo por Microsoft Graph.
+- Se retiraron la redirección, la ruta, el subdominio, el Worker y su integración en la API. Se conserva el piloto de Santander en modo observación para la conexión por Microsoft Graph.
 
 ## Diagnóstico de autorización
 
 - Outlook del piloto usa una cuenta personal. El backend pide el consentimiento delegado `Mail.Read`, `User.Read` y `offline_access`. `Mail.Read` cubre el buzón y la configuración del piloto acota la lectura a la carpeta elegida.
+- La sesión del buzón personal abre Entra, pero el portal devuelve `AADSTS16000` al intentar registrar la aplicación. El registro debe hacerse en un directorio con permisos de aplicación. El inicio de sesión del buzón seguirá usando el tipo de cuenta personal.
 - Para el backend público actual de Railway, la redirección Web que debe registrarse en Microsoft Entra es `https://senorarrozapi.up.railway.app/api/bankpayments/reconciliation/outlook/callback` si el piloto se sirve desde ese entorno. El consentimiento se inicia cuando la ruta esté desplegada y la aplicación esté configurada.
 - Prueba del 4 de diciembre de 2026. La credencial configurada como `OPENAI_API_KEY` en el servicio `SenorArroz` devolvió `401 invalid_api_key` al consultar el modelo `gpt-6.1-terra`. La corrección es reemplazar la variable de servidor con una clave activa del proyecto de OpenAI que se usará para el piloto y validar `POST /v1/chat/completions` con un comprobante sintético.

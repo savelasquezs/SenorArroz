@@ -229,8 +229,7 @@ public sealed class BankReconciliationPostgreSqlTests
         var secretConfig = new Microsoft.Extensions.Configuration.ConfigurationManager
             { ["Integrations:EncryptionKey"] = "test-only-randomized-integration-secret" };
         var outlook = new OutlookBankAlerts(http, db, TestTenantContext.Default,
-            new IntegrationSecretProtector(secretConfig), settings, new TestClock(),
-            new BankAlertInbox(db, TestTenantContext.Default, settings, new TestClock()));
+            new IntegrationSecretProtector(secretConfig), settings, new TestClock());
         var authorizationUrl = await outlook.BeginAsync(default);
         Assert.NotNull(authorizationUrl);
         var state = new Uri(authorizationUrl).Query.Split('&').Single(x => x.StartsWith("state="))[6..];
@@ -255,48 +254,6 @@ public sealed class BankReconciliationPostgreSqlTests
         db.ChangeTracker.Clear();
         await outlook.SynchronizeAsync(default);
         Assert.Single(await db.Set<BankTransferAlert>().ToListAsync());
-    }
-
-    [BankReconciliationPostgreSqlFact]
-    public async Task Redirected_alert_reawakens_the_receipt_once_and_only_proposes_a_match()
-    {
-        await using var database = await CreateDatabaseAsync();
-        await using var db = database.Context();
-        using var http = new HttpClient();
-        await SeedAsync(db);
-
-        var redirected = new string('x', 40);
-        var service = Service(db, http, automatic: true, cloudflareToken: redirected);
-        var settings = Options.Create(new BankReconciliationOptions
-        {
-            Tenants = new() { [1] = new()
-            {
-                Enabled = true, CloudflareIngressToken = redirected, Banks = new() { [1] = new() { LastFour = "1234" } }
-            } }
-        });
-        var inbox = new BankAlertInbox(db, TestTenantContext.Default, settings, new TestClock());
-        await service.LinkAsync(10, 20, default);
-        await StoreReadingAsync(db, 10);
-        await service.ProcessAsync(default);
-        Assert.Equal("waitingAlert", (await service.DetailAsync(10, default))!.Status);
-        Assert.True(await db.Set<BankPaymentReceipt>().AnyAsync(x => x.BankPaymentId == 10 && x.NextCheckAt > Now));
-
-        const string html = "<p>Bancolombia: recibiste una <b>transferencia</b> por $29,500.00 de Ana Maria Prueba en tu cuenta *1234 el 3/12/2026 a las 12:09 PM</p>";
-        var notification = new RedirectedBankMail("<redirect-one@example.test>", "avisos@an.notificacionesbancolombia.com", null, html);
-        await inbox.ReceiveAsync(notification with { MessageId = "<other-account@example.test>", Html = html.Replace("1234", "9876") }, default);
-        await inbox.ReceiveAsync(notification with { MessageId = "<otp@example.test>", Html = null, Text = "Bancolombia: tu código de seguridad es 123456." }, default);
-        await inbox.ReceiveAsync(notification with { MessageId = "<other-sender@example.test>", Sender = "avisos@example.test" }, default);
-        Assert.Empty(await db.Set<BankTransferAlert>().ToListAsync());
-
-        await inbox.ReceiveAsync(notification, default);
-        await inbox.ReceiveAsync(notification, default);
-        Assert.Single(await db.Set<BankTransferAlert>().ToListAsync());
-        await service.ProcessAsync(default);
-        var proposal = (await service.DetailAsync(10, default))!;
-        Assert.Equal("proposed", proposal.Status);
-        Assert.Equal("amountMinute", proposal.Rule);
-        Assert.False(proposal.IsVerified);
-        Assert.Single(proposal.Candidates, x => x.ExactMinute);
     }
 
     [BankReconciliationPostgreSqlFact]
@@ -402,8 +359,7 @@ public sealed class BankReconciliationPostgreSqlTests
         await db.SaveChangesAsync();
     }
 
-    private static BankReconciliationService Service(ApplicationDbContext db, HttpClient http, bool automatic,
-        string cloudflareToken = "")
+    private static BankReconciliationService Service(ApplicationDbContext db, HttpClient http, bool automatic)
     {
         var branch = new Mock<IBranchContext>();
         branch.SetupGet(x => x.EffectiveBranchId).Returns(1);
@@ -411,8 +367,7 @@ public sealed class BankReconciliationPostgreSqlTests
         {
             Tenants = new() { [1] = new()
             {
-                Enabled = true, CloudflareIngressToken = cloudflareToken,
-                Banks = new() { [1] = new() { LastFour = "1234", AutomaticFormats = automatic ? ["direct"] : [] } }
+                Enabled = true, Banks = new() { [1] = new() { LastFour = "1234", AutomaticFormats = automatic ? ["direct"] : [] } }
             } }
         }), Options.Create(new FirebaseStorageOptions()), Mock.Of<IFirebaseGcsStorage>(),
             new OpenAiProvider(http, NullLogger<OpenAiProvider>.Instance), Mock.Of<IAiApiKeyProvider>(), new TestClock());

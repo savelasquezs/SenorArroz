@@ -29,8 +29,6 @@ public sealed class BankReconciliationTenantOptions
     public string FolderId { get; init; } = "";
     public string ClientState { get; init; } = "";
     public string MailboxAddress { get; init; } = "";
-    public string CloudflareIngressToken { get; init; } = "";
-    public bool UsesCloudflare => !string.IsNullOrEmpty(CloudflareIngressToken);
     public DateTime? SyncFromUtc { get; init; }
     public Dictionary<int, ReconciliationAccount> Banks { get; init; } = [];
 }
@@ -366,7 +364,7 @@ public sealed class BankReconciliationService(ApplicationDbContext db, ICurrentT
             return;
         }
 
-        if (Settings!.UsesCloudflare || !account.AutomaticFormats.Contains(match.Alert.Format, StringComparer.Ordinal) ||
+        if (!account.AutomaticFormats.Contains(match.Alert.Format, StringComparer.Ordinal) ||
             !await db.Set<BankReconciliationMailbox>().AnyAsync(x => x.IsCaughtUp, ct))
         {
             if (receipt.Status != "proposed" || receipt.Rule != match.Rule)

@@ -17,7 +17,7 @@ using SenorArroz.Infrastructure.Helpers;
 namespace SenorArroz.Infrastructure.Integrations;
 
 public sealed partial class OutlookBankAlerts(HttpClient http, ApplicationDbContext db, ICurrentTenant tenant,
-    IIntegrationSecretProtector secrets, IOptions<BankReconciliationOptions> options, IClock clock, BankAlertInbox inbox)
+    IIntegrationSecretProtector secrets, IOptions<BankReconciliationOptions> options, IClock clock)
 {
     private const string Graph = "https://graph.microsoft.com/v1.0";
     private const string Authority = "https://login.microsoftonline.com/consumers/oauth2/v2.0";
@@ -166,9 +166,9 @@ public sealed partial class OutlookBankAlerts(HttpClient http, ApplicationDbCont
                 if (item is not null) batch.Add(item.Value);
             }
             await using var transaction = await db.Database.BeginTransactionAsync(ct);
-            await inbox.LockAsync(ct);
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock({tenant.TenantId}, -34921)", ct);
             foreach (var item in batch)
-                await inbox.RecordAsync(item.MessageKey, item.Alert, ct);
+                await RecordAsync(item.MessageKey, item.Alert, ct);
             mailbox.DeltaLink = Read(page, "@odata.nextLink") ?? Read(page, "@odata.deltaLink") ?? throw new JsonException();
             complete = !page.TryGetProperty("@odata.nextLink", out _);
             await db.SaveChangesAsync(ct);
@@ -234,8 +234,9 @@ public sealed partial class OutlookBankAlerts(HttpClient http, ApplicationDbCont
     {
         if (row.TryGetProperty("@removed", out _) || Read(row, "id") is not string id) return null;
         var sender = Sender(row);
-        if (sender is null || !BankAlertInbox.AllowedSender(sender)) return null;
-        var messageKey = BankAlertInbox.MessageKey(Read(row, "internetMessageId") ?? id);
+        if (sender?.Split('@') is not [{ Length: > 0 }, "an.notificacionesbancolombia.com" or "ayn.notificacionesbancolombia.com"])
+            return null;
+        var messageKey = Hash((Read(row, "internetMessageId") ?? id).Trim());
         if (await db.Set<BankTransferAlert>().AnyAsync(x => x.MessageKey == messageKey, ct)) return null;
         JsonElement message;
         try
@@ -247,9 +248,35 @@ public sealed partial class OutlookBankAlerts(HttpClient http, ApplicationDbCont
             return null;
         }
         if (!Authentic(message, sender) || !message.TryGetProperty("body", out var body)) return null;
-        var isHtml = string.Equals(Read(body, "contentType"), "html", StringComparison.OrdinalIgnoreCase);
-        var alert = BankAlertInbox.Read(Read(body, "content"), Settings!, isHtml);
-        return alert is null ? null : (messageKey, alert);
+        var content = Read(body, "content");
+        if (content is not { Length: > 0 and <= 200_000 }) return null;
+        if (string.Equals(Read(body, "contentType"), "html", StringComparison.OrdinalIgnoreCase))
+            content = WebUtility.HtmlDecode(Tags().Replace(content, " "));
+        var alert = BankReconciliationRules.ParseAlert(content);
+        return alert is { Amount: < 10_000_000_000m } && Settings!.Banks.Values.Any(x => x.LastFour == alert.Account)
+            ? (messageKey, alert) : null;
+    }
+
+    private async Task RecordAsync(string messageKey, TransferAlertReading alert, CancellationToken ct)
+    {
+        var inserted = await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO bank_transfer_alert(tenant_id, message_key, format, account, amount, operation_date, minute, payer, reference)
+            VALUES ({tenant.TenantId}, {messageKey}, {alert.Format}, {alert.Account}, {alert.Amount}, {alert.Date}, {alert.Minute}, {alert.Payer}, {alert.Reference})
+            ON CONFLICT DO NOTHING
+            """, ct);
+        if (inserted == 0) return;
+
+        var day = alert.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var now = clock.UtcNow;
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE bank_payment_receipt AS receipt SET next_check_at = {now}
+            FROM bank_payment AS payment
+            WHERE receipt.tenant_id = {tenant.TenantId} AND payment.tenant_id = receipt.tenant_id
+              AND receipt.bank_payment_id = payment.id AND NOT receipt.auto_blocked
+              AND receipt.next_check_at > {now}
+              AND (payment.amount = {alert.Amount} OR receipt.reading_json::jsonb ->> 'Reference' = {alert.Reference})
+              AND receipt.reading_json::jsonb ->> 'Date' = {day}
+            """, ct);
     }
 
     internal static bool Authentic(JsonElement message, string sender)
@@ -303,7 +330,7 @@ public sealed partial class OutlookBankAlerts(HttpClient http, ApplicationDbCont
 
     private string SourceKey() => Hash($"{configuration.ClientId}|{configuration.PublicBaseUrl}|{Settings!.MailboxAddress}|{Settings.FolderId}|{Settings.ClientState}");
 
-    private bool Ready() => Settings is { Enabled: true, UsesCloudflare: false, ClientState.Length: >= 32, FolderId.Length: > 0, MailboxAddress.Length: > 0 }
+    private bool Ready() => Settings is { Enabled: true, ClientState.Length: >= 32, FolderId.Length: > 0, MailboxAddress.Length: > 0 }
         && configuration.ClientId.Length > 0 && configuration.ClientSecret.Length > 0
         && Uri.TryCreate(configuration.PublicBaseUrl, UriKind.Absolute, out var endpoint) && endpoint.Scheme == "https";
 
@@ -324,5 +351,8 @@ public sealed partial class OutlookBankAlerts(HttpClient http, ApplicationDbCont
 
     [GeneratedRegex(@"(?:^|;)\s*dmarc=pass\b[^;]*?\bheader\.from=(?<domain>[a-z0-9.-]+)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex Dmarc();
+
+    [GeneratedRegex("<[^>]*>")]
+    private static partial Regex Tags();
 
 }
