@@ -1,0 +1,518 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+using SenorArroz.Application.Common.Helpers;
+using SenorArroz.Application.Common.Interfaces;
+using SenorArroz.Application.Features.BankPayments;
+using SenorArroz.Application.Options;
+using SenorArroz.Domain.Entities;
+using SenorArroz.Domain.Enums;
+using SenorArroz.Domain.Exceptions;
+using SenorArroz.Infrastructure.Data;
+using SenorArroz.Infrastructure.Services;
+
+namespace SenorArroz.Infrastructure.Integrations;
+
+public sealed class BankReconciliationOptions
+{
+    public string Model { get; init; } = "";
+    public string PublicBaseUrl { get; init; } = "";
+    public string ClientId { get; init; } = "";
+    public string ClientSecret { get; init; } = "";
+    public Dictionary<int, BankReconciliationTenantOptions> Tenants { get; init; } = [];
+}
+
+public sealed class BankReconciliationTenantOptions
+{
+    public bool Enabled { get; init; }
+    public string FolderId { get; init; } = "";
+    public string ClientState { get; init; } = "";
+    public string MailboxAddress { get; init; } = "";
+    public string CloudflareIngressToken { get; init; } = "";
+    public bool UsesCloudflare => !string.IsNullOrEmpty(CloudflareIngressToken);
+    public DateTime? SyncFromUtc { get; init; }
+    public Dictionary<int, ReconciliationAccount> Banks { get; init; } = [];
+}
+
+public sealed class ReconciliationAccount
+{
+    public string LastFour { get; init; } = "";
+    public string[] AutomaticFormats { get; init; } = [];
+}
+
+public sealed record ReconciliationCandidate(int Id, decimal Amount, string Date, string Time,
+    string? Reference, bool ExactMinute, bool ExactReference, bool NameMatch, bool Available);
+
+public sealed record BankReconciliationDetail(bool Enabled, string Status, string? Rule,
+    int? ConversationId, int? MessageId, bool IsVerified, DateTime? VerifiedAt,
+    ReceiptReading? Receipt, IReadOnlyList<ReconciliationCandidate> Candidates);
+
+public sealed record BankReconciliationChange(int TenantId, int BranchId, int OrderId);
+
+public sealed class BankReconciliationService(ApplicationDbContext db, ICurrentTenant tenant, ICurrentUser user,
+    IBranchContext branch, IOptions<BankReconciliationOptions> options, IOptions<FirebaseStorageOptions> firebaseOptions,
+    IFirebaseGcsStorage storage, OpenAiProvider openAi, IAiApiKeyProvider aiKeys, IClock clock)
+{
+    private DbSet<BankPaymentReceipt> Receipts => db.Set<BankPaymentReceipt>();
+    private DbSet<BankTransferAlert> Alerts => db.Set<BankTransferAlert>();
+    private BankReconciliationTenantOptions? Settings => options.Value.Tenants.GetValueOrDefault(tenant.TenantId);
+    private bool Enabled => Settings?.Enabled == true;
+
+    public async Task<int[]> AvailableBanksAsync(CancellationToken ct)
+    {
+        if (!Enabled) return [];
+        var ids = Settings!.Banks.Where(x => x.Value.LastFour is { Length: 4 } digits && digits.All(char.IsAsciiDigit))
+            .Select(x => x.Key).ToArray();
+        return await db.Banks.AsNoTracking().Where(x => x.BranchId == branch.EffectiveBranchId && ids.Contains(x.Id))
+            .Select(x => x.Id).ToArrayAsync(ct);
+    }
+
+    public async Task<BankReconciliationDetail?> DetailAsync(int paymentId, CancellationToken ct)
+    {
+        var payment = await PaymentAsync(paymentId, ct, track: false);
+        if (payment is null) return null;
+        EnsureAccess(payment);
+        var account = Account(payment);
+        if (account is null)
+            return new(false, "unavailable", null, null, null, payment.IsVerified, payment.VerifiedAt, null, []);
+
+        var receipt = await Receipts.AsNoTracking().SingleOrDefaultAsync(x => x.BankPaymentId == paymentId, ct);
+        var reading = Reading(receipt);
+        var candidates = reading is null || receipt is null ? [] : await CandidatesAsync(payment, receipt, reading, account, ct);
+        return new(true, receipt?.Status ?? (payment.IsVerified ? "manual" : "missingReceipt"), receipt?.Rule,
+            receipt?.ConversationId ?? payment.Order.WhatsAppConversationId, receipt?.MessageId,
+            payment.IsVerified, payment.VerifiedAt, reading, candidates);
+    }
+
+    public async Task<BankReconciliationChange?> LinkAsync(int paymentId, int messageId, CancellationToken ct)
+    {
+        await using var transaction = await LockAsync(ct);
+        await LockPaymentAsync(paymentId, ct);
+        var payment = await PaymentAsync(paymentId, ct);
+        if (payment is null) return null;
+        EnsureAccess(payment);
+        if (Account(payment) is null || !Eligible(payment) || payment.IsVerified)
+            throw new BusinessException("Este pago no admite un comprobante nuevo.");
+
+        var message = await db.WhatsAppMessages.AsNoTracking().Include(x => x.Conversation)
+            .SingleOrDefaultAsync(x => x.Id == messageId && x.Type == WhatsAppMessageType.Image &&
+                x.Direction == WhatsAppMessageDirection.Inbound && x.HiddenAt == null && x.MediaUrl != null, ct);
+        if (message is null || !CanLink(payment.Order, message.Conversation))
+            throw new BusinessException("El comprobante debe pertenecer a una conversación relacionada y accesible.");
+
+        var receipt = await Receipts.SingleOrDefaultAsync(x => x.BankPaymentId == paymentId, ct);
+        if (receipt?.MessageId == messageId && !receipt.IsInferred &&
+            (receipt.ReadingJson is not null || receipt.ReadingAttempts < 4))
+            return Change(payment);
+        if (receipt?.AlertId != null || receipt?.AutoBlocked == true)
+            throw new BusinessException("Este pago tiene una decisión previa que requiere revisión administrativa.");
+
+        var hash = NormalizeHash(message.MediaSha256);
+        if (await Receipts.AnyAsync(x => x.BankPaymentId != paymentId &&
+                (x.MessageId == messageId || (hash != null && x.ImageHash == hash)), ct))
+            throw new BusinessException("La imagen ya está asociada a otro pago.");
+
+        if (receipt is null)
+        {
+            receipt = new BankPaymentReceipt { BankPaymentId = paymentId, TenantId = tenant.TenantId };
+            Receipts.Add(receipt);
+        }
+        else
+        {
+            Audit(receipt, "receiptReplaced", user.Id);
+        }
+
+        receipt.MessageId = messageId;
+        receipt.ConversationId = message.ConversationId;
+        receipt.IsInferred = false;
+        receipt.ImageHash = hash;
+        receipt.ReadingJson = null;
+        receipt.ReadingAttempts = 0;
+        receipt.Status = "pending";
+        receipt.Rule = null;
+        receipt.NextCheckAt = clock.UtcNow;
+        Audit(receipt, "receiptLinked", user.Id);
+        await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+        return Change(payment);
+    }
+
+    public async Task<BankReconciliationChange?> ConfirmAsync(int paymentId, int alertId, CancellationToken ct)
+    {
+        await using var transaction = await LockAsync(ct);
+        await LockPaymentAsync(paymentId, ct);
+        var payment = await PaymentAsync(paymentId, ct);
+        if (payment is null) return null;
+        EnsureAccess(payment);
+        var account = Account(payment);
+        var receipt = await Receipts.SingleOrDefaultAsync(x => x.BankPaymentId == paymentId, ct);
+        var reading = Reading(receipt);
+        if (account is null || receipt is null || reading is null || !Eligible(payment))
+            throw new BusinessException("El pago no tiene evidencia bancaria lista para confirmar.");
+        if (payment.IsVerified && receipt.AlertId == alertId) return Change(payment);
+        if (payment.IsVerified || (receipt.AlertId is not null && receipt.AlertId != alertId))
+            throw new BusinessException("Este pago ya tiene una decisión registrada.");
+        var candidates = await CandidatesAsync(payment, receipt, reading, account, ct);
+        if (!candidates.Any(x => x.Id == alertId && x.Available))
+            throw new BusinessException("El abono ya no está disponible para este pago.");
+        if (receipt.AutoBlocked && !Roles.IsSuperadmin(user.Role) && !Roles.IsAdmin(user.Role))
+            throw new BusinessException("Un administrador debe revisar el cambio de este pago.");
+
+        Verify(payment, receipt, alertId, "manual", user.Id);
+        await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+        return Change(payment);
+    }
+
+    public async Task<IReadOnlyList<BankReconciliationChange>> ProcessAsync(CancellationToken ct)
+    {
+        if (!Enabled) return [];
+        var changes = await DiscoverAsync(ct);
+        var due = await Receipts.AsNoTracking().Where(x => x.NextCheckAt <= clock.UtcNow)
+            .OrderBy(x => x.NextCheckAt).ThenBy(x => x.Id).Select(x => x.Id).Take(12).ToListAsync(ct);
+        foreach (var id in due)
+        {
+            var change = await ProcessOneAsync(id, ct);
+            if (change is not null) changes.Add(change);
+            db.ChangeTracker.Clear();
+        }
+        return changes.ToArray();
+    }
+
+    private async Task<HashSet<BankReconciliationChange>> DiscoverAsync(CancellationToken ct)
+    {
+        var changes = new HashSet<BankReconciliationChange>();
+        var since = clock.UtcNow.AddHours(-2);
+        var configuredBanks = Settings!.Banks.Keys.ToArray();
+        var proposals = await db.BankPayments.AsNoTracking().Where(payment => payment.CreatedAt >= since &&
+                configuredBanks.Contains(payment.BankId) && !payment.IsVerified && !payment.IsAppSettlement &&
+                payment.SourceReservationDepositId == null && payment.Order.Status != OrderStatus.Cancelled &&
+                payment.Order.Type != OrderType.Reservation && payment.Order.WhatsAppConversationId != null &&
+                !Receipts.Any(receipt => receipt.BankPaymentId == payment.Id))
+            .OrderByDescending(x => x.CreatedAt).Select(x => x.Id).Take(32).ToListAsync(ct);
+        if (proposals.Count == 0) return changes;
+
+        await using var transaction = await LockAsync(ct);
+        foreach (var id in proposals)
+        {
+            await LockPaymentAsync(id, ct);
+            var payment = await PaymentAsync(id, ct);
+            if (payment is null || payment.IsVerified || !Eligible(payment) || Account(payment) is null ||
+                await Receipts.AnyAsync(x => x.BankPaymentId == id, ct)) continue;
+            var message = await SingleImageAsync(payment, ct);
+            if (message is null) continue;
+            var hash = NormalizeHash(message.MediaSha256);
+            if (await Receipts.AnyAsync(x => x.MessageId == message.Id || hash != null && x.ImageHash == hash, ct))
+                continue;
+
+            var receipt = new BankPaymentReceipt
+            {
+                BankPaymentId = id, TenantId = tenant.TenantId, MessageId = message.Id,
+                ConversationId = message.ConversationId, ImageHash = hash, IsInferred = true, NextCheckAt = clock.UtcNow
+            };
+            Receipts.Add(receipt);
+            Audit(receipt, "receiptDiscovered");
+            await db.SaveChangesAsync(ct);
+            changes.Add(Change(payment));
+        }
+        await transaction.CommitAsync(ct);
+        db.ChangeTracker.Clear();
+        return changes;
+    }
+
+    private async Task<WhatsAppMessage?> SingleImageAsync(BankPayment payment, CancellationToken ct)
+    {
+        if (payment.Order.WhatsAppConversationId is not int conversationId) return null;
+        var from = payment.CreatedAt.AddHours(-2);
+        var to = payment.CreatedAt.AddHours(2);
+        if (await db.BankPayments.AnyAsync(other => other.Id != payment.Id && other.CreatedAt >= from &&
+            other.CreatedAt <= to && !other.IsAppSettlement && other.SourceReservationDepositId == null &&
+            other.Order.Status != OrderStatus.Cancelled && other.Order.WhatsAppConversationId == conversationId, ct))
+            return null;
+        var images = await db.WhatsAppMessages.AsNoTracking().Where(x => x.ConversationId == conversationId &&
+            x.Timestamp >= from && x.Timestamp <= to && x.HiddenAt == null &&
+            x.Direction == WhatsAppMessageDirection.Inbound && x.Type == WhatsAppMessageType.Image && x.MediaUrl != null &&
+            !x.Conversation.IsSupplier && (x.Conversation.OperationalBranchId ?? x.Conversation.BranchId) == payment.Order.BranchId)
+            .OrderBy(x => x.Id).Take(2).ToListAsync(ct);
+        return images.Count == 1 ? images[0] : null;
+    }
+
+    private async Task<BankReconciliationChange?> ProcessOneAsync(int id, CancellationToken ct)
+    {
+        var snapshot = await Receipts.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct);
+        if (snapshot is null || snapshot.Status == "paymentDeleted") return null;
+        var reading = Reading(snapshot);
+        string? computedHash = null;
+        if (reading is null && snapshot.ReadingAttempts < 4 && !snapshot.AutoBlocked)
+        {
+            var message = await db.WhatsAppMessages.AsNoTracking().SingleOrDefaultAsync(x => x.Id == snapshot.MessageId, ct);
+            if (message is not null && message.HiddenAt is null && message.MediaUrl is not null)
+            {
+                try
+                {
+                    (reading, computedHash) = await ReadAsync(message, snapshot, ct);
+                }
+                catch (Exception exception) when (!ct.IsCancellationRequested &&
+                    exception is HttpRequestException or JsonException or InvalidOperationException or OperationCanceledException or Google.GoogleApiException)
+                {
+                    reading = null;
+                }
+            }
+        }
+
+        await using var transaction = await LockAsync(ct);
+        await LockPaymentAsync(snapshot.BankPaymentId, ct);
+        var receipt = await Receipts.SingleOrDefaultAsync(x => x.Id == id, ct);
+        if (receipt is null || receipt.MessageId != snapshot.MessageId || receipt.NextCheckAt > clock.UtcNow) return null;
+        var payment = await PaymentAsync(receipt.BankPaymentId, ct);
+        if (payment is null) return null;
+        var oldStatus = receipt.Status;
+        var oldRule = receipt.Rule;
+        var account = Account(payment);
+        var visible = await db.WhatsAppMessages.AnyAsync(x => x.Id == receipt.MessageId && x.HiddenAt == null, ct);
+        receipt.NextCheckAt = clock.UtcNow.AddMinutes(15);
+
+        if (receipt.AutoBlocked || !Eligible(payment) || !visible || account is null)
+        {
+            receipt.Status = receipt.AutoBlocked ? "paymentChanged" : "ineligible";
+        }
+        else if (receipt.IsInferred && !payment.IsVerified && (await SingleImageAsync(payment, ct))?.Id != receipt.MessageId)
+        {
+            receipt.Status = "receiptReview";
+        }
+        else if (computedHash is not null && await Receipts.AnyAsync(x => x.Id != id && x.ImageHash == computedHash, ct))
+        {
+            receipt.Status = "duplicateReceipt";
+        }
+        else if (reading is null)
+        {
+            if (receipt.ReadingAttempts < 4) receipt.ReadingAttempts++;
+            receipt.Status = receipt.ReadingAttempts < 4 ? "pending" : "unreadable";
+            receipt.NextCheckAt = clock.UtcNow.AddMinutes(receipt.ReadingAttempts < 4 ? 2 : 60);
+        }
+        else
+        {
+            receipt.ImageHash = computedHash ?? receipt.ImageHash;
+            receipt.ReadingJson = JsonSerializer.Serialize(reading);
+            await EvaluateAsync(payment, receipt, reading, account, ct);
+        }
+
+        if (receipt.Status == "verified" || receipt.AutoBlocked)
+            receipt.NextCheckAt = clock.UtcNow.AddDays(1);
+        if (receipt.Status != "proposed" && receipt.AlertId is null) receipt.Rule = null;
+        if (oldStatus != receipt.Status && receipt.Status is "conflict" or "duplicateReceipt" or "ineligible")
+            Audit(receipt, receipt.Status);
+        await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+        return oldStatus != receipt.Status || oldRule != receipt.Rule ? Change(payment) : null;
+    }
+
+    private async Task EvaluateAsync(BankPayment payment, BankPaymentReceipt receipt, ReceiptReading reading,
+        ReconciliationAccount account, CancellationToken ct)
+    {
+        if (reading.Status != "completed")
+        {
+            receipt.Status = reading.Status == "unreadable" ? "unreadable" : "receiptReview";
+            return;
+        }
+
+        var alerts = await MatchingAmountAsync(payment, reading, account, ct);
+        var conflictingReference = reading.Reference is not null && reading.OperationDate is DateOnly date &&
+            await Alerts.AnyAsync(alert => alert.Account == account.LastFour && alert.OperationDate == date &&
+                alert.Reference == reading.Reference && alert.Amount != payment.Amount, ct);
+        if (conflictingReference)
+        {
+            receipt.Status = "conflict";
+            return;
+        }
+        var exact = alerts.Select(alert => (Alert: alert, Rule: BankReconciliationRules.Match(reading, payment.Amount,
+                account.LastFour, AsReading(alert))))
+            .Where(x => x.Rule is not null).ToArray();
+        var referenceMatches = exact.Where(x => x.Rule == "reference").ToArray();
+        if (referenceMatches.Length > 0) exact = referenceMatches;
+        var ambiguousMinute = referenceMatches.Length == 0 && exact.Length > 0 &&
+            alerts.Count(x => x.Minute == reading.Minute) > 1;
+        if (payment.IsVerified)
+        {
+            receipt.Status = receipt.AlertId is null ? "manual" : receipt.Rule == "manual" ? "verified" :
+                !ambiguousMinute && exact.Length == 1 && exact[0].Alert.Id == receipt.AlertId ? "verified" : "conflict";
+            return;
+        }
+
+        if (exact.Length > 1 || ambiguousMinute)
+        {
+            receipt.Status = "conflict";
+            return;
+        }
+        if (exact.Length == 0)
+        {
+            receipt.Status = alerts.Count == 0 ? "waitingAlert" : "review";
+            return;
+        }
+        var match = exact[0];
+        var otherReceipts = await (from other in Receipts.AsNoTracking()
+            join otherPayment in db.BankPayments.AsNoTracking() on other.BankPaymentId equals otherPayment.Id
+            where other.Id != receipt.Id && otherPayment.Amount == payment.Amount &&
+                  (other.AlertId == match.Alert.Id || (!otherPayment.IsVerified && !other.AutoBlocked && other.ReadingJson != null))
+            select new { other.AlertId, other.ReadingJson, otherPayment.BankId }).ToListAsync(ct);
+        if (otherReceipts.Any(other => other.AlertId == match.Alert.Id ||
+                Settings!.Banks.GetValueOrDefault(other.BankId)?.LastFour == account.LastFour &&
+                other.ReadingJson is not null &&
+                BankReconciliationRules.Match(JsonSerializer.Deserialize<ReceiptReading>(other.ReadingJson)!,
+                    payment.Amount, account.LastFour, AsReading(match.Alert)) is not null))
+        {
+            receipt.Status = "conflict";
+            return;
+        }
+
+        if (Settings!.UsesCloudflare || !account.AutomaticFormats.Contains(match.Alert.Format, StringComparer.Ordinal) ||
+            !await db.Set<BankReconciliationMailbox>().AnyAsync(x => x.IsCaughtUp, ct))
+        {
+            if (receipt.Status != "proposed" || receipt.Rule != match.Rule)
+                Audit(receipt, $"proposed:{match.Rule}", alertId: match.Alert.Id);
+            receipt.Status = "proposed";
+            receipt.Rule = match.Rule;
+            return;
+        }
+        Verify(payment, receipt, match.Alert.Id, match.Rule!, null);
+    }
+
+    private async Task<(ReceiptReading? Reading, string? Hash)> ReadAsync(WhatsAppMessage message,
+        BankPaymentReceipt receipt, CancellationToken ct)
+    {
+        var mime = message.MediaMimeType?.ToLowerInvariant();
+        var key = aiKeys.GetApiKey("openai");
+        if (string.IsNullOrWhiteSpace(options.Value.Model) || key is null) return (null, null);
+        if (mime is not ("image/jpeg" or "image/png" or "image/webp") || !OwnMedia(message))
+            return (new(null, null, null, null, null, null, "unreadable"), null);
+        var bytes = await storage.DownloadObjectFromUrlAsync(message.MediaUrl!, 8_000_000, ct);
+        if (bytes is not { Length: > 0 }) return (null, null);
+        var hash = Convert.ToHexString(SHA256.HashData(bytes));
+        var cached = await Receipts.AsNoTracking().Where(x => x.Id != receipt.Id && x.ImageHash == hash &&
+            x.ReadingJson != null).Select(x => x.ReadingJson).FirstOrDefaultAsync(ct);
+        return (cached is null ? await openAi.ReadReceiptAsync(bytes, mime, key, options.Value.Model, ct)
+            : JsonSerializer.Deserialize<ReceiptReading>(cached), hash);
+    }
+
+    private bool OwnMedia(WhatsAppMessage message)
+    {
+        if (!Uri.TryCreate(message.MediaUrl, UriKind.Absolute, out var url) || url.Scheme != Uri.UriSchemeHttps)
+            return false;
+        var prefix = string.IsNullOrWhiteSpace(firebaseOptions.Value.WhatsAppMediaPrefix)
+            ? "whatsapp-media" : firebaseOptions.Value.WhatsAppMediaPrefix.Trim().Trim('/');
+        var path = Uri.UnescapeDataString(url.AbsolutePath);
+        return path.Contains($"/tenants/{tenant.TenantId}/{prefix}/", StringComparison.Ordinal) &&
+            path.Contains($"/{message.ConversationId}/", StringComparison.Ordinal);
+    }
+
+    private async Task<IReadOnlyList<ReconciliationCandidate>> CandidatesAsync(BankPayment payment, BankPaymentReceipt receipt,
+        ReceiptReading reading, ReconciliationAccount account, CancellationToken ct)
+    {
+        var alerts = await MatchingAmountAsync(payment, reading, account, ct);
+        var ids = alerts.Select(x => x.Id).ToArray();
+        var claimed = (await Receipts.AsNoTracking().Where(x => x.Id != receipt.Id && x.AlertId.HasValue &&
+            ids.Contains(x.AlertId.Value)).Select(x => x.AlertId!.Value).ToListAsync(ct)).ToHashSet();
+        return alerts.Select(alert => new ReconciliationCandidate(alert.Id, alert.Amount,
+                alert.OperationDate.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),
+                $"{alert.Minute / 60:00}:{alert.Minute % 60:00}", alert.Reference,
+                reading.OperationDate == alert.OperationDate && reading.Minute == alert.Minute,
+                alert.Reference is not null && reading.Reference == alert.Reference,
+                BankReconciliationRules.NameMatches(reading.Payer, alert.Payer),
+                !claimed.Contains(alert.Id) && !alerts.Any(other => other.Id != alert.Id && other.Reference is null &&
+                    alert.Reference is null && other.OperationDate == alert.OperationDate && other.Minute == alert.Minute &&
+                    string.Equals(other.Payer, alert.Payer, StringComparison.OrdinalIgnoreCase))))
+            .OrderByDescending(x => x.ExactReference).ThenByDescending(x => x.ExactMinute)
+            .ThenByDescending(x => x.NameMatch).ThenBy(x => x.Date).ThenBy(x => x.Time).Take(30).ToArray();
+    }
+
+    private Task<List<BankTransferAlert>> MatchingAmountAsync(BankPayment payment, ReceiptReading reading,
+        ReconciliationAccount account, CancellationToken ct)
+    {
+        var date = reading.OperationDate ?? DateOnly.FromDateTime(payment.CreatedAt.AddHours(-5));
+        return Alerts.AsNoTracking().Where(x => x.Account == account.LastFour && x.Amount == payment.Amount &&
+            x.OperationDate == date).ToListAsync(ct);
+    }
+
+    private bool CanLink(Order order, WhatsAppConversation conversation)
+    {
+        if (conversation.TenantId != order.TenantId || conversation.IsSupplier ||
+            (conversation.OperationalBranchId ?? conversation.BranchId) != branch.EffectiveBranchId)
+            return false;
+        return order.WhatsAppConversationId == conversation.Id || (order.WhatsAppConversationId is null &&
+            order.CustomerId is not null && order.CustomerId == conversation.CustomerId);
+    }
+
+    private Task<BankPayment?> PaymentAsync(int id, CancellationToken ct, bool track = true) => (track ? db.BankPayments.AsTracking() : db.BankPayments.AsNoTracking()).Include(x => x.Bank).Include(x => x.Order).SingleOrDefaultAsync(x => x.Id == id, ct);
+
+    private void EnsureAccess(BankPayment payment)
+    {
+        OrderAccessRules.EnsureAccess(payment.Order, user, branch);
+        OrderAccessRules.EnsureExistingBankPaymentBranch(payment.Order, payment.Bank.BranchId, payment.Bank.TenantId, user);
+        branch.EnsureAccess(payment.Bank.BranchId);
+    }
+
+    private ReconciliationAccount? Account(BankPayment payment)
+    {
+        var account = Enabled ? Settings!.Banks.GetValueOrDefault(payment.BankId) : null;
+        return account?.LastFour is { Length: 4 } lastFour && lastFour.All(char.IsAsciiDigit) ? account : null;
+    }
+
+    private static bool Eligible(BankPayment payment) => !payment.IsAppSettlement &&
+        payment.SourceReservationDepositId is null && payment.Order.Type != OrderType.Reservation &&
+        payment.Order.Status != OrderStatus.Cancelled && payment.Bank.Active &&
+        payment.Bank.Type == BankType.Normal && payment.Bank.BranchId == payment.Order.BranchId;
+
+    private static ReceiptReading? Reading(BankPaymentReceipt? receipt) => receipt?.ReadingJson is string json
+        ? JsonSerializer.Deserialize<ReceiptReading>(json) : null;
+
+    private static TransferAlertReading AsReading(BankTransferAlert alert) =>
+        new(alert.Format, alert.Amount, alert.OperationDate, alert.Minute, alert.Account, alert.Payer, alert.Reference);
+
+    private void Verify(BankPayment payment, BankPaymentReceipt receipt, int alertId, string rule, int? userId)
+    {
+        payment.IsVerified = true;
+        payment.VerifiedAt = clock.UtcNow;
+        receipt.AlertId = alertId;
+        receipt.Status = "verified";
+        receipt.Rule = rule;
+        Audit(receipt, rule, userId);
+    }
+
+    private void Audit(BankPaymentReceipt receipt, string action, int? userId = null, int? alertId = null) =>
+        db.Set<BankReconciliationAudit>().Add(new BankReconciliationAudit
+        {
+            TenantId = tenant.TenantId, BankPaymentId = receipt.BankPaymentId, MessageId = receipt.MessageId,
+            AlertId = alertId ?? receipt.AlertId, Action = action, UserId = userId
+        });
+
+    private async Task<Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction> LockAsync(CancellationToken ct)
+    {
+        var transaction = await db.Database.BeginTransactionAsync(ct);
+        try
+        {
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock({tenant.TenantId}, -34921)", ct);
+            return transaction;
+        }
+        catch
+        {
+            await transaction.DisposeAsync();
+            throw;
+        }
+    }
+
+    private Task<int> LockPaymentAsync(int paymentId, CancellationToken ct) =>
+        db.Database.ExecuteSqlInterpolatedAsync($"SELECT id FROM bank_payment WHERE tenant_id = {tenant.TenantId} AND id = {paymentId} FOR UPDATE", ct);
+
+    private static BankReconciliationChange Change(BankPayment payment) =>
+        new(payment.TenantId, payment.Bank.BranchId, payment.OrderId);
+
+    private static string? NormalizeHash(string? value)
+    {
+        if (value is { Length: 64 } && value.All(Uri.IsHexDigit)) return value.ToUpperInvariant();
+        if (value is null) return null;
+        Span<byte> bytes = stackalloc byte[32];
+        return Convert.TryFromBase64String(value, bytes, out var length) && length == bytes.Length
+            ? Convert.ToHexString(bytes) : null;
+    }
+}

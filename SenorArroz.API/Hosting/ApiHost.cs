@@ -1,3 +1,5 @@
+using SenorArroz.API.Services;
+using SenorArroz.Infrastructure.Integrations;
 // SenorArroz.API/Program.cs - Updated with Authentication
 using System.Globalization;
 using System.Text;
@@ -133,6 +135,13 @@ public static class ApiHost
         // Add Application and Infrastructure services
         builder.Services.AddApplication();
         builder.Services.AddInfrastructureServices(builder.Configuration);
+        builder.Services.Configure<BankReconciliationOptions>(builder.Configuration.GetSection("BankReconciliation"));
+        builder.Services.AddScoped<BankReconciliationService>();
+        builder.Services.AddScoped<BankAlertInbox>();
+        builder.Services.AddHttpClient<OutlookBankAlerts>(client => client.Timeout = TimeSpan.FromSeconds(25))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+        builder.Services.AddSingleton<BankReconciliationRealtime>();
+        builder.Services.AddHostedService<BankReconciliationWorker>();
         builder.Services.AddMemoryCache();
         builder.Services.AddSingleton<StorefrontQuoteConcurrencyGate>();
         var storefrontKeyId = builder.Configuration["Storefront:KeyId"];

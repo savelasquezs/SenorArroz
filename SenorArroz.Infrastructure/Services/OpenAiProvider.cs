@@ -10,7 +10,7 @@ using SenorArroz.Application.Common.Services;
 
 namespace SenorArroz.Infrastructure.Services;
 
-public class OpenAiProvider(HttpClient httpClient, ILogger<OpenAiProvider> logger) : IAiProvider, IAiChatProvider
+public partial class OpenAiProvider(HttpClient httpClient, ILogger<OpenAiProvider> logger) : IAiProvider, IAiChatProvider
 {
     public string Provider => "openai";
     public string ProviderName => Provider;

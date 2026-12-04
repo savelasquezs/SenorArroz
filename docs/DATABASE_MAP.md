@@ -18,7 +18,7 @@ Las etiquetas personalizadas se definen por tenant en `whatsapp_inbox_label` y s
 
 `add_staff_mfa.sql` crea `staff_mfa_account` con RLS forzado para los canales verificados, desafíos y sesiones web y Domicilios de una cuenta. El desafío conserva el hash autenticado del código. La configuración del piloto en `StaffMfa` define las cuentas protegidas y la línea y plantilla autorizadas.
 
-- Inventario EF: 121 entidades; `Tenant` global y 120 tenant-owned, incluidos `WhatsAppRealtimeEvent` y `DeliveryWorkPhone`.
+- Inventario EF: 125 entidades; `Tenant` global y 124 tenant-owned, incluidos `WhatsAppRealtimeEvent` y `DeliveryWorkPhone`.
 - Contrato común: `ITenantOwned` y `TenantOwnedEntity`.
 - EF aplica centralmente `tenant_id` obligatorio, índice, concurrency token y query filter.
 - `SaveChanges` asigna el tenant actual en altas sin tenant y rechaza altas, cambios o borrados cross-tenant.
@@ -267,6 +267,10 @@ El mapping reside exclusivamente en `WompiPaymentConfigurations.cs` mediante Flu
 | BankTransfer | Sí | Desde banco origen/destino o tenant inicial |
 | CashRegisterClosure | Sí | Desde `Branch.TenantId` |
 | CashClosureBankReconciliation | Sí | Desde cierre de caja |
+| BankTransferAlert | Sí | Abonos autenticados de Outlook, con deduplicación por mensaje y evidencia bancaria |
+| BankPaymentReceipt | Sí | Comprobante y abono utilizados por un pago. Conserva el uso cuando el pago se elimina |
+| BankReconciliationMailbox | Sí | Suscripción, cursor incremental y credencial OAuth protegida |
+| BankReconciliationAudit | Sí | Historial de asociaciones, verificaciones y cambios de pago |
 | CashClosureInformalLoan | Sí | Desde cierre de caja o préstamo |
 | CashVaultMovement | Sí | Desde `Branch.TenantId` |
 

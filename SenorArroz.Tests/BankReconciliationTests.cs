@@ -1,0 +1,495 @@
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Moq;
+using Npgsql;
+using SenorArroz.Application.Common.Interfaces;
+using SenorArroz.Application.Features.BankPayments;
+using SenorArroz.Application.Options;
+using SenorArroz.Domain.Entities;
+using SenorArroz.Domain.Enums;
+using SenorArroz.Domain.Exceptions;
+using SenorArroz.Infrastructure.Data;
+using SenorArroz.Infrastructure.Integrations;
+using SenorArroz.Infrastructure.Services;
+
+namespace SenorArroz.Tests;
+
+public sealed class BankReconciliationRuleTests
+{
+
+
+    [Fact]
+    public async Task Receipt_reader_uses_a_strict_schema_and_preserves_leading_zeros()
+    {
+        using var http = new HttpClient(new ReceiptModelFixture());
+        var provider = new OpenAiProvider(http, NullLogger<OpenAiProvider>.Instance);
+        var reading = await provider.ReadReceiptAsync([1, 2, 3], "image/png", "test-key", "test-model", default);
+
+        Assert.Equal(29500m, reading.Amount);
+        Assert.Equal("000123", reading.Reference);
+        Assert.Equal((short)729, reading.Minute);
+        Assert.Null(reading.Payer);
+    }
+
+    private sealed class ReceiptModelFixture : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Assert.Equal("https://api.openai.com/v1/chat/completions", request.RequestUri!.ToString());
+            using var payload = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
+            var root = payload.RootElement;
+            Assert.False(root.GetProperty("store").GetBoolean());
+            Assert.False(root.TryGetProperty("tools", out _));
+            Assert.True(root.GetProperty("response_format").GetProperty("json_schema").GetProperty("strict").GetBoolean());
+            Assert.StartsWith("data:image/png;base64,", root.GetProperty("messages")[1].GetProperty("content")[0]
+                .GetProperty("image_url").GetProperty("url").GetString()!);
+            var content = """
+                {"amount":29500,"date":"2026-12-03","time":"12:09","reference":"000123","destinationLastFour":"1234","payer":null,"status":"completed"}
+                """;
+            return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent(JsonSerializer.Serialize(new
+                {
+                    choices = new[] { new { finish_reason = "stop", message = new { content } } }
+                }))
+            };
+        }
+    }
+
+
+    [Theory]
+    [InlineData("Bancolombia: Recibiste una transferencia por $29,500 de ANA MARÍA PRUEBA en tu cuenta **1234, el 03/12/2026 a las 13:07.", "direct", 787)]
+    [InlineData("Bancolombia: TIENDA, recibiste una transferencia de ANA MARIA PRUEBA por $29,500.00 en tu cuenta *1234 conectada a la llave @TIENDA el 03/12/26 a las 1:07 p. m.", "key", 787)]
+    [InlineData("Bancolombia: TIENDA, recibiste un pago de ANA MARIA PRUEBA por $29,500.00 en tu cuenta *1234 conectado a la llave 123456790 el 03/12/26 a las 01:07. Con código QR.", "qr", 67)]
+    public void Recognizes_incoming_formats_and_uses_operation_minute(string text, string format, short minute)
+    {
+        var reading = BankReconciliationRules.ParseAlert(text);
+        Assert.NotNull(reading);
+        Assert.Equal(format, reading.Format);
+        Assert.Equal(minute, reading.Minute);
+        Assert.Equal(29500m, reading.Amount);
+        Assert.Equal(new DateOnly(2026, 12, 3), reading.Date);
+        Assert.Equal("1234", reading.Account);
+        Assert.Null(reading.Reference);
+    }
+
+    [Fact]
+    public void Security_and_outgoing_mail_are_not_incoming_transfers()
+    {
+        Assert.Null(BankReconciliationRules.ParseAlert("No lo compartas. Bancolombia te comparte el código de seguridad."));
+        Assert.Null(BankReconciliationRules.ParseAlert("Bancolombia: Enviaste una transferencia por $29,500."));
+    }
+
+    [Theory]
+    [InlineData(null, "12:09", "2026-12-03", "1234", "completed", "amountMinute")]
+    [InlineData(null, "12:08", "2026-12-03", "1234", "completed", null)]
+    [InlineData(null, "12:09", "2026-12-02", "1234", "completed", null)]
+    [InlineData(null, "12:09", "2026-12-03", "4321", "completed", null)]
+    [InlineData(null, "12:09", "2026-12-03", null, "completed", null)]
+    [InlineData(null, "12:09", "2026-12-03", "1234", "pending", null)]
+    [InlineData("000123", null, "2026-12-03", "1234", "completed", "reference")]
+    [InlineData("123", "12:09", "2026-12-03", "1234", "completed", null)]
+    [InlineData("000124", "12:09", "2026-12-03", "1234", "completed", null)]
+    public void Requires_exact_amount_date_destination_and_reference_or_minute(string? bankReference,
+        string? time, string date, string? destination, string status, string? expected)
+    {
+        var receipt = new ReceiptReading(29500m, date, time, "000123", destination, "Ana María", status);
+        var alert = new TransferAlertReading("direct", 29500m, new DateOnly(2026, 12, 3), 729,
+            "1234", "Ana Maria Prueba", bankReference);
+        Assert.Equal(expected, BankReconciliationRules.Match(receipt, 29500m, "1234", alert));
+        Assert.Null(BankReconciliationRules.Match(receipt, 29000m, "1234", alert));
+        Assert.True(BankReconciliationRules.NameMatches(receipt.Payer, alert.Payer));
+    }
+}
+
+public sealed class BankReconciliationPostgreSqlFactAttribute : FactAttribute
+{
+    public BankReconciliationPostgreSqlFactAttribute()
+    {
+        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("FLOW_POSTGRES_TEST_CONNECTION")))
+            Skip = "Requiere un servidor PostgreSQL aislado mediante FLOW_POSTGRES_TEST_CONNECTION.";
+    }
+}
+
+public sealed class BankReconciliationPostgreSqlTests
+{
+    private static readonly DateTime Now = new(2026, 12, 3, 18, 0, 0, DateTimeKind.Utc);
+
+    [BankReconciliationPostgreSqlFact]
+    public async Task Observe_then_verify_unique_match_and_flag_late_same_minute_alert_without_reusing_evidence()
+    {
+        await using var database = await CreateDatabaseAsync();
+        using var http = new HttpClient();
+        await using var db = database.Context();
+        await SeedAsync(db);
+        var observed = Service(db, http, automatic: false);
+
+        await observed.LinkAsync(10, 20, default);
+        await StoreReadingAsync(db, 10);
+        await observed.ProcessAsync(default);
+        Assert.Equal("waitingAlert", (await observed.DetailAsync(10, default))!.Status);
+        await AddAlertAsync(db, "wrong-minute", 728);
+        await AddAlertAsync(db, "right-minute", 729);
+        await WakeAsync(db);
+
+        await observed.ProcessAsync(default);
+        var proposal = (await observed.DetailAsync(10, default))!;
+        Assert.Equal("proposed", proposal.Status);
+        Assert.False(proposal.IsVerified);
+        Assert.Single(proposal.Candidates, x => x.ExactMinute);
+
+        var active = Service(db, http, automatic: true);
+        await WakeAsync(db);
+        await active.ProcessAsync(default);
+        var verified = (await active.DetailAsync(10, default))!;
+        Assert.True(verified.IsVerified);
+        Assert.Equal("amountMinute", verified.Rule);
+        Assert.Equal(Now, verified.VerifiedAt);
+
+        await AddAlertAsync(db, "late-same-minute", 729);
+        await WakeAsync(db);
+        await active.ProcessAsync(default);
+        Assert.Equal("conflict", (await active.DetailAsync(10, default))!.Status);
+        await Assert.ThrowsAsync<BusinessException>(() => active.LinkAsync(11, 20, default));
+
+        await db.BankPayments.Where(x => x.Id == 10).ExecuteUpdateAsync(set => set.SetProperty(x => x.IsVerified, false));
+        var reopened = (await active.DetailAsync(10, default))!;
+        Assert.False(reopened.IsVerified);
+        Assert.Equal("paymentChanged", reopened.Status);
+        await active.ProcessAsync(default);
+        Assert.False((await active.DetailAsync(10, default))!.IsVerified);
+        Assert.Contains(await db.Set<BankReconciliationAudit>().Select(x => x.Action).ToListAsync(), x => x == "conflict");
+    }
+
+    [BankReconciliationPostgreSqlFact]
+    public async Task Same_minute_collision_stays_open_and_concurrent_manual_claims_use_an_alert_once()
+    {
+        await using var database = await CreateDatabaseAsync();
+        using var http = new HttpClient();
+        await using var db = database.Context();
+        await SeedAsync(db);
+        var service = Service(db, http, automatic: true);
+        await service.LinkAsync(10, 20, default);
+        await service.LinkAsync(11, 21, default);
+        await StoreReadingAsync(db, 10);
+        await StoreReadingAsync(db, 11);
+        await AddAlertAsync(db, "one", 729);
+        await AddAlertAsync(db, "two", 729, payer: "Otra Persona Distinta");
+        await service.ProcessAsync(default);
+
+        var review = (await service.DetailAsync(10, default))!;
+        Assert.Equal("conflict", review.Status);
+        Assert.False(review.IsVerified);
+        Assert.Equal(2, review.Candidates.Count);
+        var chosen = Assert.Single(review.Candidates, x => x.NameMatch);
+
+        async Task<bool> TryConfirmAsync(int paymentId)
+        {
+            await using var concurrentDb = database.Context();
+            try
+            {
+                await Service(concurrentDb, http, automatic: false).ConfirmAsync(paymentId, chosen.Id, default);
+                return true;
+            }
+            catch (BusinessException) { return false; }
+        }
+
+        var attempts = await Task.WhenAll(TryConfirmAsync(10), TryConfirmAsync(11));
+        Assert.Single(attempts, x => x);
+        db.ChangeTracker.Clear();
+        var used = await db.Set<BankPaymentReceipt>().SingleAsync(x => x.AlertId == chosen.Id);
+        var discardId = used.BankPaymentId;
+        await db.BankPayments.Where(x => x.Id == discardId).ExecuteDeleteAsync();
+        db.ChangeTracker.Clear();
+        Assert.Equal("paymentDeleted", (await db.Set<BankPaymentReceipt>().SingleAsync(x => x.AlertId == chosen.Id)).Status);
+        var other = (await service.DetailAsync(discardId == 10 ? 11 : 10, default))!;
+        Assert.False(Assert.Single(other.Candidates, x => x.Id == chosen.Id).Available);
+    }
+
+
+
+    [BankReconciliationPostgreSqlFact]
+    public async Task Graph_replays_duplicates_and_ignores_a_failed_authentication_header()
+    {
+        await using var database = await CreateDatabaseAsync();
+        await using var db = database.Context();
+        await SeedAsync(db);
+        var settings = Options.Create(new BankReconciliationOptions
+        {
+            ClientId = "test-app", ClientSecret = "test-secret", PublicBaseUrl = "https://pos.example.test",
+            Tenants = new() { [1] = new()
+            {
+                Enabled = true, FolderId = "bank-folder", ClientState = new string('x', 40),
+                MailboxAddress = "cash@example.test", Banks = new() { [1] = new() { LastFour = "1234" } }
+            } }
+        });
+        using var http = new HttpClient(new GraphFixture());
+        var secretConfig = new Microsoft.Extensions.Configuration.ConfigurationManager
+            { ["Integrations:EncryptionKey"] = "test-only-randomized-integration-secret" };
+        var outlook = new OutlookBankAlerts(http, db, TestTenantContext.Default,
+            new IntegrationSecretProtector(secretConfig), settings, new TestClock(),
+            new BankAlertInbox(db, TestTenantContext.Default, settings, new TestClock()));
+        var authorizationUrl = await outlook.BeginAsync(default);
+        Assert.NotNull(authorizationUrl);
+        var state = new Uri(authorizationUrl).Query.Split('&').Single(x => x.StartsWith("state="))[6..];
+        Assert.True(await outlook.CompleteAsync(state, "one-time-code", default));
+        Assert.False(await outlook.CompleteAsync(state, "one-time-code", default));
+
+        db.ChangeTracker.Clear();
+        await outlook.SynchronizeAsync(default);
+        Assert.Single(await db.Set<BankTransferAlert>().ToListAsync());
+        var mailbox = await db.Set<BankReconciliationMailbox>().AsNoTracking().SingleAsync();
+        Assert.True(mailbox.IsCaughtUp);
+        Assert.NotNull(mailbox.DeltaLink);
+        Assert.DoesNotContain("refresh-fixture", mailbox.ProtectedRefreshToken!);
+
+        using var forged = JsonDocument.Parse("""{"value":[{"subscriptionId":"subscription-1","clientState":"invalid"}]}""");
+        Assert.False(await outlook.SignalAsync(forged.RootElement, default));
+        using var notification = JsonDocument.Parse(JsonSerializer.Serialize(new { value = new[]
+        {
+            new { subscriptionId = "subscription-1", clientState = new string('x', 40) }
+        } }));
+        Assert.True(await outlook.SignalAsync(notification.RootElement, default));
+        db.ChangeTracker.Clear();
+        await outlook.SynchronizeAsync(default);
+        Assert.Single(await db.Set<BankTransferAlert>().ToListAsync());
+    }
+
+    [BankReconciliationPostgreSqlFact]
+    public async Task Redirected_alert_reawakens_the_receipt_once_and_only_proposes_a_match()
+    {
+        await using var database = await CreateDatabaseAsync();
+        await using var db = database.Context();
+        using var http = new HttpClient();
+        await SeedAsync(db);
+
+        var redirected = new string('x', 40);
+        var service = Service(db, http, automatic: true, cloudflareToken: redirected);
+        var settings = Options.Create(new BankReconciliationOptions
+        {
+            Tenants = new() { [1] = new()
+            {
+                Enabled = true, CloudflareIngressToken = redirected, Banks = new() { [1] = new() { LastFour = "1234" } }
+            } }
+        });
+        var inbox = new BankAlertInbox(db, TestTenantContext.Default, settings, new TestClock());
+        await service.LinkAsync(10, 20, default);
+        await StoreReadingAsync(db, 10);
+        await service.ProcessAsync(default);
+        Assert.Equal("waitingAlert", (await service.DetailAsync(10, default))!.Status);
+        Assert.True(await db.Set<BankPaymentReceipt>().AnyAsync(x => x.BankPaymentId == 10 && x.NextCheckAt > Now));
+
+        const string html = "<p>Bancolombia: recibiste una <b>transferencia</b> por $29,500.00 de Ana Maria Prueba en tu cuenta *1234 el 3/12/2026 a las 12:09 PM</p>";
+        var notification = new RedirectedBankMail("<redirect-one@example.test>", "avisos@an.notificacionesbancolombia.com", null, html);
+        await inbox.ReceiveAsync(notification with { MessageId = "<other-account@example.test>", Html = html.Replace("1234", "9876") }, default);
+        await inbox.ReceiveAsync(notification with { MessageId = "<otp@example.test>", Html = null, Text = "Bancolombia: tu código de seguridad es 123456." }, default);
+        await inbox.ReceiveAsync(notification with { MessageId = "<other-sender@example.test>", Sender = "avisos@example.test" }, default);
+        Assert.Empty(await db.Set<BankTransferAlert>().ToListAsync());
+
+        await inbox.ReceiveAsync(notification, default);
+        await inbox.ReceiveAsync(notification, default);
+        Assert.Single(await db.Set<BankTransferAlert>().ToListAsync());
+        await service.ProcessAsync(default);
+        var proposal = (await service.DetailAsync(10, default))!;
+        Assert.Equal("proposed", proposal.Status);
+        Assert.Equal("amountMinute", proposal.Rule);
+        Assert.False(proposal.IsVerified);
+        Assert.Single(proposal.Candidates, x => x.ExactMinute);
+    }
+
+    [BankReconciliationPostgreSqlFact]
+    public async Task Row_security_hides_alerts_from_a_different_tenant()
+    {
+        await using var database = await CreateDatabaseAsync();
+        await using var db = database.Context();
+        await SeedAsync(db);
+        await AddAlertAsync(db, "protected", 729);
+        await db.Database.OpenConnectionAsync();
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        var role = $"bank_fixture_{Guid.NewGuid():N}";
+        var roleSql = $"""
+            CREATE ROLE {role} NOBYPASSRLS;
+            GRANT USAGE ON SCHEMA public, app TO {role};
+            GRANT SELECT ON bank_transfer_alert TO {role};
+            SET LOCAL ROLE {role};
+            SET LOCAL app.current_tenant_id = '2';
+            """;
+        await db.Database.ExecuteSqlRawAsync(roleSql);
+        var hidden = await db.Database.SqlQueryRaw<int>("SELECT count(*)::int AS \"Value\" FROM bank_transfer_alert").SingleAsync();
+        Assert.Equal(0, hidden);
+        await db.Database.ExecuteSqlRawAsync("SET LOCAL app.current_tenant_id = '1'");
+        var own = await db.Database.SqlQueryRaw<int>("SELECT count(*)::int AS \"Value\" FROM bank_transfer_alert").SingleAsync();
+        Assert.Equal(1, own);
+        await transaction.RollbackAsync();
+    }
+
+    private sealed class GraphFixture : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            var body = path switch
+            {
+                var value when value.EndsWith("/token") => """{"access_token":"access-fixture","refresh_token":"refresh-fixture"}""",
+                "/v1.0/me" => """{"id":"mailbox-id","mail":"cash@example.test"}""",
+                "/v1.0/me/mailFolders/bank-folder" => """{"id":"bank-folder"}""",
+                "/v1.0/subscriptions" => """{"id":"subscription-1","expirationDateTime":"2026-12-06T18:00:00Z"}""",
+                "/v1.0/me/mailFolders/bank-folder/messages/delta" => """
+                    {"value":[
+                      {"id":"authentic","internetMessageId":"same-alert","from":{"emailAddress":{"address":"notice@an.notificacionesbancolombia.com"}}},
+                      {"id":"fake","internetMessageId":"fake-alert","from":{"emailAddress":{"address":"notice@an.notificacionesbancolombia.com"}}}
+                    ],"@odata.deltaLink":"https://graph.microsoft.com/v1.0/me/mailFolders/bank-folder/messages/delta?$deltatoken=fixture"}
+                    """,
+                "/v1.0/me/messages/authentic" => Mail("pass"),
+                "/v1.0/me/messages/fake" => Mail("fail"),
+                _ => throw new InvalidOperationException(path)
+            };
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                { Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json") });
+        }
+
+        private static string Mail(string result) => JsonSerializer.Serialize(new
+        {
+            from = new { emailAddress = new { address = "notice@an.notificacionesbancolombia.com" } },
+            body = new { contentType = "text", content = "Bancolombia: Recibiste una transferencia por $29,500 de ANA PRUEBA en tu cuenta **1234, el 03/12/2026 a las 12:09." },
+            internetMessageHeaders = new[] { new { name = "Authentication-Results", value = $"dmarc={result} header.from=an.notificacionesbancolombia.com" } }
+        });
+    }
+
+
+
+
+    [BankReconciliationPostgreSqlFact]
+    public async Task Intake_detects_a_single_image_when_the_payment_arrives_and_waits_when_there_are_two()
+    {
+        await using var database = await CreateDatabaseAsync();
+        await using var db = database.Context();
+        await SeedAsync(db);
+        using var http = new HttpClient();
+        var service = Service(db, http, automatic: false);
+        await db.BankPayments.Where(x => x.Id == 11).ExecuteDeleteAsync();
+        await service.ProcessAsync(default);
+        Assert.Equal("missingReceipt", (await service.DetailAsync(10, default))!.Status);
+
+        await db.WhatsAppMessages.Where(x => x.Id == 21).ExecuteDeleteAsync();
+        var updates = await service.ProcessAsync(default);
+        Assert.Single(updates);
+        var found = (await service.DetailAsync(10, default))!;
+        Assert.Equal(20, found.MessageId);
+        Assert.True((await db.Set<BankPaymentReceipt>().SingleAsync()).IsInferred);
+        await service.LinkAsync(10, 20, default);
+        Assert.False((await db.Set<BankPaymentReceipt>().SingleAsync()).IsInferred);
+    }
+
+    private static Task<int> WakeAsync(ApplicationDbContext db) =>
+        db.Set<BankPaymentReceipt>().ExecuteUpdateAsync(set => set.SetProperty(x => x.NextCheckAt, Now));
+
+    private static async Task StoreReadingAsync(ApplicationDbContext db, int paymentId)
+    {
+        var reading = JsonSerializer.Serialize(new ReceiptReading(29500m, "2026-12-03", "12:09",
+            null, "1234", "Ana María", "completed"));
+        await db.Set<BankPaymentReceipt>().Where(x => x.BankPaymentId == paymentId)
+            .ExecuteUpdateAsync(set => set.SetProperty(x => x.ReadingJson, reading));
+        db.ChangeTracker.Clear();
+    }
+
+    private static async Task AddAlertAsync(ApplicationDbContext db, string key, short minute, string payer = "Ana Maria Prueba")
+    {
+        db.Set<BankTransferAlert>().Add(new BankTransferAlert { MessageKey = key, Format = "direct", Account = "1234",
+            Amount = 29500m, OperationDate = new DateOnly(2026, 12, 3), Minute = minute, Payer = payer });
+        await db.SaveChangesAsync();
+    }
+
+    private static BankReconciliationService Service(ApplicationDbContext db, HttpClient http, bool automatic,
+        string cloudflareToken = "")
+    {
+        var branch = new Mock<IBranchContext>();
+        branch.SetupGet(x => x.EffectiveBranchId).Returns(1);
+        return new(db, TestTenantContext.Default, new Cashier(), branch.Object, Options.Create(new BankReconciliationOptions
+        {
+            Tenants = new() { [1] = new()
+            {
+                Enabled = true, CloudflareIngressToken = cloudflareToken,
+                Banks = new() { [1] = new() { LastFour = "1234", AutomaticFormats = automatic ? ["direct"] : [] } }
+            } }
+        }), Options.Create(new FirebaseStorageOptions()), Mock.Of<IFirebaseGcsStorage>(),
+            new OpenAiProvider(http, NullLogger<OpenAiProvider>.Instance), Mock.Of<IAiApiKeyProvider>(), new TestClock());
+    }
+
+    private static async Task SeedAsync(ApplicationDbContext db)
+    {
+        db.Tenants.Add(new Tenant { Id = 1, Name = "Ejemplo", Slug = "ejemplo" });
+        db.Branches.Add(new Branch { Id = 1, Name = "Sede", Address = "Calle", Phone1 = "3000000000" });
+        db.Users.Add(new User { Id = 1, BranchId = 1, Name = "Caja", Email = "caja@example.test",
+            PasswordHash = "hash", Role = UserRole.Cashier });
+        db.Banks.Add(new Bank { Id = 1, BranchId = 1, Name = "Cuenta", Type = BankType.Normal });
+        db.Set<BankReconciliationMailbox>().Add(new BankReconciliationMailbox { IsCaughtUp = true, NextSyncAt = Now });
+        db.WhatsAppConversations.Add(new WhatsAppConversation { Id = 1, BranchId = 1, PhoneNumber = "3000000001" });
+        db.WhatsAppMessages.AddRange(new WhatsAppMessage { Id = 20, ConversationId = 1, Type = WhatsAppMessageType.Image,
+            Direction = WhatsAppMessageDirection.Inbound, MediaUrl = "https://example.test/20", Timestamp = Now },
+            new WhatsAppMessage { Id = 21, ConversationId = 1, Type = WhatsAppMessageType.Image,
+                Direction = WhatsAppMessageDirection.Inbound, MediaUrl = "https://example.test/21", Timestamp = Now });
+        for (var i = 10; i < 12; i++)
+        {
+            db.Orders.Add(new Order { Id = i, BranchId = 1, TakenById = 1, WhatsAppConversationId = 1,
+                Type = OrderType.Onsite, Status = OrderStatus.Taken, StatusTimes = "{}" });
+            db.BankPayments.Add(new BankPayment { Id = i, OrderId = i, BankId = 1, Amount = 29500m, CreatedAt = Now });
+        }
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+    }
+
+    private static async Task<TestDatabase> CreateDatabaseAsync()
+    {
+        var builder = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("FLOW_POSTGRES_TEST_CONNECTION")!)
+            { Database = "postgres", Pooling = false };
+        var name = $"bank_reconciliation_test_{Guid.NewGuid():N}";
+        await using var server = new NpgsqlConnection(builder.ConnectionString);
+        await server.OpenAsync();
+        await new NpgsqlCommand($"CREATE DATABASE {name}", server).ExecuteNonQueryAsync();
+        var database = new TestDatabase(builder.ConnectionString, name);
+        await using var db = database.Context();
+        await db.Database.EnsureCreatedAsync();
+        await db.Database.ExecuteSqlRawAsync("""
+            DROP TABLE bank_payment_receipt, bank_transfer_alert, bank_reconciliation_mailbox, bank_reconciliation_audit;
+            CREATE SCHEMA IF NOT EXISTS app;
+            CREATE OR REPLACE FUNCTION app.current_tenant_id() RETURNS integer LANGUAGE sql STABLE
+              AS 'SELECT NULLIF(current_setting(''app.current_tenant_id'',true),'''')::integer';
+            CREATE OR REPLACE FUNCTION app.is_system_scope() RETURNS boolean LANGUAGE sql STABLE AS 'SELECT false';
+            """);
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (!Directory.Exists(Path.Combine(directory.FullName, "SenorArroz.Infrastructure")))
+            directory = directory.Parent ?? throw new DirectoryNotFoundException();
+        var script = await File.ReadAllTextAsync(Path.Combine(directory.FullName, "SenorArroz.Infrastructure", "Scripts", "add_bank_reconciliation.sql"));
+        await db.Database.ExecuteSqlRawAsync(script);
+        await db.Database.ExecuteSqlRawAsync(script);
+        return database;
+    }
+
+    private sealed class TestDatabase(string serverConnectionString, string name) : IAsyncDisposable
+    {
+        public ApplicationDbContext Context() => new(new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseNpgsql(new NpgsqlConnectionStringBuilder(serverConnectionString) { Database = name }.ConnectionString).Options,
+            currentTenant: TestTenantContext.Default, tenantExecutionContext: TestTenantContext.Default);
+
+        public async ValueTask DisposeAsync()
+        {
+            await using var server = new NpgsqlConnection(serverConnectionString);
+            await server.OpenAsync();
+            await new NpgsqlCommand($"DROP DATABASE {name} WITH (FORCE)", server).ExecuteNonQueryAsync();
+        }
+    }
+
+    private sealed class Cashier : ICurrentUser
+    {
+        public int Id => 1;
+        public int TenantId => 1;
+        public int BranchId => 1;
+        public string Role => "Cashier";
+        public bool IsAuthenticated => true;
+    }
+
+    private sealed class TestClock : IClock { public DateTime UtcNow => Now; }
+}

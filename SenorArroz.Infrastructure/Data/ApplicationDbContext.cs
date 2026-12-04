@@ -398,6 +398,7 @@ namespace SenorArroz.Infrastructure.Data
             modelBuilder.ApplyConfiguration(new PasswordResetTokenConfiguration());
             modelBuilder.ApplyConfiguration(new UserDeviceTokenConfiguration());
 
+            BankReconciliationConfiguration.Apply(modelBuilder);
             ApplyTenantOwnership(modelBuilder);
 
             base.OnModelCreating(modelBuilder);
