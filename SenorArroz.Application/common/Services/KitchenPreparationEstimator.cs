@@ -15,6 +15,15 @@ public sealed class KitchenPreparationEstimator(IApplicationDbContext db,
     {
         if (orderIds.Count == 0) return new Dictionary<int, KitchenPreparationEstimate>();
         var settings = options.Value;
+        var current = await db.Orders.AsNoTracking().Where(o => o.BranchId == branchId && orderIds.Contains(o.Id))
+            .Select(o => new { o.Id, Data = new Observation(o.CreatedAt, o.PrepareAt, o.Type, o.Status, o.StatusTimes,
+                o.OrderDetails.Sum(d => d.Quantity), o.OrderDetails.Select(d => d.ProductId).ToArray()) })
+            .ToListAsync(cancellationToken);
+        // Ready orders already have a confirmed ETA; history is only needed for predictions.
+        if (current.All(order => order.Data.Status == OrderStatus.Ready))
+            return current.ToDictionary(order => order.Id, _ => new KitchenPreparationEstimate(nowUtc, "confirmed")
+            { ReadyWithinWindowProbability = 1 });
+
         var cutoff = nowUtc.AddDays(-Math.Max(1, settings.PreparationHistoryDays));
         var history = await db.Orders.AsNoTracking()
             .Where(o => o.BranchId == branchId && o.CreatedAt >= cutoff && o.CreatedAt <= nowUtc
@@ -22,10 +31,6 @@ public sealed class KitchenPreparationEstimator(IApplicationDbContext db,
             .OrderByDescending(o => o.CreatedAt).Take(Math.Clamp(settings.PreparationMaximumHistoryOrders, 100, 10000))
             .Select(o => new Observation(o.CreatedAt, o.PrepareAt, o.Type, o.Status, o.StatusTimes,
                 o.OrderDetails.Sum(d => d.Quantity), o.OrderDetails.Select(d => d.ProductId).ToArray()))
-            .ToListAsync(cancellationToken);
-        var current = await db.Orders.AsNoTracking().Where(o => o.BranchId == branchId && orderIds.Contains(o.Id))
-            .Select(o => new { o.Id, Data = new Observation(o.CreatedAt, o.PrepareAt, o.Type, o.Status, o.StatusTimes,
-                o.OrderDetails.Sum(d => d.Quantity), o.OrderDetails.Select(d => d.ProductId).ToArray()) })
             .ToListAsync(cancellationToken);
         var minimum = Math.Max(1, settings.PreparationMinimumSampleSize);
         var samples = history.Select(o => (Data: o, Times: Order.ParseStatusTimes(o.StatusTimes)))
