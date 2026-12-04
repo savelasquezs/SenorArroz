@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS public.operational_reminder_supplier (
     FOREIGN KEY (tenant_id, supplier_id)
         REFERENCES public.supplier(tenant_id, id) ON DELETE CASCADE
 );
+CREATE INDEX IF NOT EXISTS ix_reminder_supplier_tenant ON public.operational_reminder_supplier(tenant_id);
 CREATE INDEX IF NOT EXISTS ix_reminder_supplier_supplier ON public.operational_reminder_supplier(tenant_id, supplier_id);
 ALTER TABLE public.operational_reminder_supplier ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.operational_reminder_supplier FORCE ROW LEVEL SECURITY;
