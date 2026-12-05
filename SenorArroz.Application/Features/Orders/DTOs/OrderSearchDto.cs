@@ -23,6 +23,7 @@ public class OrderSearchDto
     /// creada dentro del rango solicitado.
     /// </summary>
     public bool TransferVerificationMode { get; set; }
+    public int[]? TransferPaymentIds { get; set; }
 
     /// <summary>Solo dígitos: el total del pedido como entero, en texto, debe empezar por este prefijo.</summary>
     public string? TotalDigitsPrefix { get; set; }

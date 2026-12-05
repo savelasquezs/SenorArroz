@@ -102,7 +102,8 @@ public class SearchOrdersHandler : IRequestHandler<SearchOrdersQuery, PagedResul
             request.AppId,
             request.AppPaymentsUnsettledOnly,
             request.TransferVerificationMode, cancellationToken, originBranchId: originFilter,
-            activeReservationsOnly: request.ActiveReservationsOnly);
+            activeReservationsOnly: request.ActiveReservationsOnly,
+            transferPaymentIds: request.RemoteOnly ? null : request.TransferPaymentIds);
 
         var dtos = _mapper.Map<List<OrderDto>>(result.Items);
 

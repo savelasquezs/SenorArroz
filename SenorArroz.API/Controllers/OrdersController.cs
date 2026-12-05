@@ -214,6 +214,7 @@ public class OrdersController : ControllerBase
             AppId = searchDto.AppId,
             AppPaymentsUnsettledOnly = searchDto.AppPaymentsUnsettledOnly,
             TransferVerificationMode = searchDto.TransferVerificationMode,
+            TransferPaymentIds = searchDto.TransferPaymentIds,
             TotalDigitsPrefix = searchDto.TotalDigitsPrefix,
             Status = searchDto.Status,
             Type = searchDto.Type,

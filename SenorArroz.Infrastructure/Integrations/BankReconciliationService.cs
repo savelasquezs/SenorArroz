@@ -85,6 +85,9 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
         var reading = Reading(receipt);
         var courier = !payment.IsVerified && Eligible(payment) ? await FindCourierEvidenceAsync(payment, ct) : null;
         var status = receipt?.Status ?? (payment.IsVerified ? "manual" : "missingReceipt");
+        if (!payment.IsVerified && receipt?.AutoBlocked != true && reading?.Amount is decimal amount &&
+            amount != payment.Amount)
+            status = "amountMismatch";
         if (receipt is null && courier?.NeedsReview == true) status = "courierReview";
         if (receipt is null && courier?.Message is { } photo)
         {
@@ -328,7 +331,7 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
         var oldStatus = receipt.Status;
         var oldRule = receipt.Rule;
         var account = Account(payment);
-        var visible = await db.WhatsAppMessages.AnyAsync(x => x.Id == receipt.MessageId && x.HiddenAt == null, ct);
+        var visible = await WhatsAppEvidenceStillVisibleAsync(receipt.MessageId, ct);
         receipt.NextCheckAt = clock.UtcNow.AddMinutes(15);
 
         if (receipt.AutoBlocked || !Eligible(payment) || !visible || account is null)
@@ -367,8 +370,13 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
     }
 
     private async Task EvaluateAsync(BankPayment payment, BankPaymentReceipt receipt, ReceiptReading reading,
-        ReconciliationAccount account, CancellationToken ct)
+        ReconciliationAccount account, CancellationToken ct, int? batchConfirmedBy = null)
     {
+        if (!payment.IsVerified && reading.Amount is decimal amount && amount != payment.Amount)
+        {
+            receipt.Status = "amountMismatch";
+            return;
+        }
         if (reading.Status != "completed")
         {
             receipt.Status = reading.Status == "unreadable" ? "unreadable" : "receiptReview";
@@ -424,8 +432,10 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
             return;
         }
 
-        if (receipt.RequiresManualConfirmation || (receipt.ReceiptDeliverymanId is not null && !receipt.IsInferred) ||
-            !account.AutomaticFormats.Contains(match.Alert.Format, StringComparer.Ordinal) ||
+        var mayAutoConfirm = !receipt.RequiresManualConfirmation &&
+            (receipt.ReceiptDeliverymanId is null || receipt.IsInferred) &&
+            account.AutomaticFormats.Contains(match.Alert.Format, StringComparer.Ordinal);
+        if ((batchConfirmedBy is null && !mayAutoConfirm) ||
             !await db.Set<BankReconciliationMailbox>().AnyAsync(x => x.IsCaughtUp, ct))
         {
             if (receipt.Status != "proposed" || receipt.Rule != match.Rule)
@@ -434,7 +444,8 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
             receipt.Rule = match.Rule;
             return;
         }
-        Verify(payment, receipt, match.Alert.Id, match.Rule!, null);
+        Verify(payment, receipt, match.Alert.Id, match.Rule!, batchConfirmedBy,
+            batchConfirmedBy is null ? null : "batchConfirmed");
     }
 
     private async Task<(ReceiptReading? Reading, string? Hash)> ReadAsync(WhatsAppMessage message,
@@ -468,6 +479,7 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
     private async Task<IReadOnlyList<ReconciliationCandidate>> CandidatesAsync(BankPayment payment, BankPaymentReceipt receipt,
         ReceiptReading reading, ReconciliationAccount account, CancellationToken ct)
     {
+        if (reading.Amount is decimal amount && amount != payment.Amount) return [];
         var alerts = await MatchingAmountAsync(payment, reading, account, ct);
         var ids = alerts.Select(x => x.Id).ToArray();
         var claimed = (await Receipts.AsNoTracking().Where(x => x.Id != receipt.Id && x.AlertId.HasValue &&
@@ -528,7 +540,11 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
     private static TransferAlertReading AsReading(BankTransferAlert alert) =>
         new(alert.Format, alert.Amount, alert.OperationDate, alert.Minute, alert.Account, alert.Payer, alert.Reference);
 
-    private void Verify(BankPayment payment, BankPaymentReceipt receipt, int alertId, string rule, int? userId)
+    private Task<bool> WhatsAppEvidenceStillVisibleAsync(int messageId, CancellationToken ct) =>
+        db.WhatsAppMessages.AnyAsync(x => x.Id == messageId && x.HiddenAt == null, ct);
+
+    private void Verify(BankPayment payment, BankPaymentReceipt receipt, int alertId, string rule, int? userId,
+        string? action = null)
     {
         payment.IsVerified = true;
         payment.VerifiedAt = clock.UtcNow;
@@ -537,7 +553,7 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
         receipt.Rule = rule;
         receipt.AutoBlocked = false;
         receipt.RequiresManualConfirmation = false;
-        Audit(receipt, rule, userId);
+        Audit(receipt, action ?? rule, userId);
     }
 
     private void Audit(BankPaymentReceipt receipt, string action, int? userId = null, int? alertId = null) =>

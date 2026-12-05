@@ -95,3 +95,10 @@ Las credenciales y las imágenes permanecen fuera de Git. El piloto usa los chat
 
 - Aplicar `reopen_unverified_bank_payments.sql` antes de desplegar el backend. Desverificar conserva el mensaje, el hash y la lectura, libera la asociación bancaria anterior y programa una nueva evaluación. La confirmación exige una decisión del cajero.
 - En **Revisar transferencia**, el cajero puede seleccionar el aviso bancario o marcar **Revisé el abono en el banco** y verificar con el flujo habitual del POS. Los cambios de importe, banco o pedido conservan el tratamiento administrativo.
+- Se reabrieron los 13 pagos de Bancolombia desverificados en el lote de las 21:43 del 4 de diciembre. Tras reutilizar la lectura, nueve mostraron coincidencia exacta, tres quedaron con candidatos para revisar y uno conservó el estado de lectura ilegible. Los 13 quedaron pendientes de confirmación. En producción se comprobó que el pedido `10778` ofrece confirmar el aviso de las 18:01 o verificar manualmente.
+
+## Filtros y confirmación de coincidencias
+
+- Los contadores del lote filtran la lista por coincidencias listas para confirmar, pagos verificados, pendientes o en revisión. La lista conserva la paginación del servidor y el mismo alcance de banco, día de registro y sucursal.
+- **Confirmar coincidencias exactas** se ofrece al filtrar por listos. La acción requiere una confirmación del operador y vuelve a cotejar la evidencia visible, los candidatos rivales y la sincronización de Outlook. El check corresponde a `BankPayment.IsVerified`; una alerta tardía o ambigua puede devolver una propuesta a revisión.
+- El pedido `10732` tenía asociado un pago de COP 43.000 y una imagen de COP 28.000 del 27 de noviembre. Se confirmó que la imagen no correspondía a ese pago. El diálogo muestra ambos importes cuando detecta este caso.

@@ -249,6 +249,47 @@ public sealed class BankReconciliationPostgreSqlTests
         Assert.False(Assert.Single(other.Candidates, x => x.Id == chosen.Id).Available);
     }
 
+    [BankReconciliationPostgreSqlFact]
+    public async Task Confirming_ready_transfers_rechecks_conflicts_and_only_verified_rows_enter_the_verified_filter()
+    {
+        await using var database = await CreateDatabaseAsync();
+        await using var db = database.Context();
+        using var http = new HttpClient();
+        await SeedAsync(db);
+        var service = Service(db, http, automatic: false);
+        await service.LinkAsync(10, 20, default);
+        await StoreReadingAsync(db, 10);
+        await AddAlertAsync(db, "match", 729);
+        var day = new DateOnly(2026, 12, 3);
+        await service.RequestRunAsync(1, day, default);
+        await service.ProcessAsync(default);
+
+        var ready = (await service.GetRunAsync(1, day, default))!;
+        Assert.Equal(new[] { 10 }, ready.PaymentIds["ready"]);
+        Assert.Empty(ready.PaymentIds["verified"]);
+        await AddAlertAsync(db, "lateCollision", 729);
+        var rejected = await service.ConfirmRunAsync(1, day, [10, 11], default);
+        Assert.Equal(0, rejected.Result.Confirmed);
+        Assert.Equal(2, rejected.Result.Skipped);
+        Assert.Equal(new[] { 10 }, rejected.Result.Run.PaymentIds["review"]);
+
+        await db.Set<BankTransferAlert>().Where(x => x.MessageKey == "lateCollision").ExecuteDeleteAsync();
+        await WakeAsync(db);
+        await service.ProcessAsync(default);
+        var confirmed = await service.ConfirmRunAsync(1, day, [10, 10, 11], default);
+        Assert.Equal(1, confirmed.Result.Confirmed);
+        Assert.Equal(1, confirmed.Result.Skipped);
+        Assert.Equal(new[] { 10 }, confirmed.Result.Run.PaymentIds["verified"]);
+        Assert.True(await db.Set<BankReconciliationAudit>().AnyAsync(x => x.Action == "batchConfirmed" && x.UserId == 1));
+
+        var repository = new SenorArroz.Infrastructure.Repositories.OrderRepository(db, new TestClock(), TestTenantContext.Default);
+        var filtered = await repository.SearchOrdersAsync(branchId: 1, fromDate: Now.Date,
+            toDate: Now.Date.AddDays(1), bankId: 1, transferVerificationMode: true, pageSize: 1,
+            transferPaymentIds: confirmed.Result.Run.PaymentIds["verified"]);
+        Assert.Equal(10, Assert.Single(filtered.Items).Id);
+        Assert.Equal(1, filtered.TotalCount);
+    }
+
 
 
     [BankReconciliationPostgreSqlFact]

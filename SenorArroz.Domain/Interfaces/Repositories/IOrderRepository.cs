@@ -83,7 +83,7 @@ public interface IOrderRepository
         bool appPaymentsUnsettledOnly = false,
         bool transferVerificationMode = false,
         CancellationToken cancellationToken = default, int? originBranchId = null,
-        bool activeReservationsOnly = false
+        bool activeReservationsOnly = false, int[]? transferPaymentIds = null
     );
 
     /// <summary>

@@ -817,7 +817,7 @@ public class OrderRepository : IOrderRepository
         bool appPaymentsUnsettledOnly = false,
         bool transferVerificationMode = false,
         CancellationToken cancellationToken = default, int? originBranchId = null,
-        bool activeReservationsOnly = false)
+        bool activeReservationsOnly = false, int[]? transferPaymentIds = null)
     {
         // PostgreSQL timestamp with time zone requiere UTC
         if (fromDate.HasValue && fromDate.Value.Kind != DateTimeKind.Utc)
@@ -910,13 +910,15 @@ public class OrderRepository : IOrderRepository
         if (maxAmount.HasValue)
             query = query.Where(o => o.Total <= maxAmount.Value);
 
+        var filterTransfers = transferVerificationMode && transferPaymentIds is not null;
+        var selectedTransfers = transferPaymentIds ?? [];
         if (bankId.HasValue)
         {
             if (transferVerificationMode && fromDate.HasValue && toDate.HasValue)
             {
                 query = query.Where(o => o.BankPayments.Any(bp =>
                     bp.BankId == bankId.Value
-                    && !bp.IsVerified
+                    && (filterTransfers ? selectedTransfers.Contains(bp.Id) : !bp.IsVerified)
                     && bp.CreatedAt >= fromDate.Value
                     && bp.CreatedAt <= toDate.Value));
             }
@@ -934,7 +936,7 @@ public class OrderRepository : IOrderRepository
             query = query
                 .OrderBy(o => o.BankPayments
                     .Where(bp => bp.BankId == bankId.Value
-                        && !bp.IsVerified
+                        && (filterTransfers ? selectedTransfers.Contains(bp.Id) : !bp.IsVerified)
                         && bp.CreatedAt >= fromDate.Value
                         && bp.CreatedAt <= toDate.Value)
                     .Select(bp => (decimal?)bp.Amount)

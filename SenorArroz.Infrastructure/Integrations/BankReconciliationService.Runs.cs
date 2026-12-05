@@ -7,7 +7,9 @@ using SenorArroz.Domain.Exceptions;
 namespace SenorArroz.Infrastructure.Integrations;
 
 public sealed record BankReconciliationRunStatus(int BankId, DateOnly Date, bool Scanned,
-    int Ready, int Pending, int Review, int Reading);
+    int Ready, int Pending, int Review, int Reading, int Verified, IReadOnlyDictionary<string, int[]> PaymentIds);
+
+public sealed record BankReconciliationRunConfirmation(int Confirmed, int Skipped, BankReconciliationRunStatus Run);
 
 public sealed partial class BankReconciliationService
 {
@@ -46,6 +48,52 @@ public sealed partial class BankReconciliationService
         return run is null ? null : await RunStatusAsync(run, ct);
     }
 
+    public async Task<(BankReconciliationRunConfirmation Result, IReadOnlyCollection<BankReconciliationChange> Changes)>
+        ConfirmRunAsync(int bankId, DateOnly date, int[] paymentIds, CancellationToken ct)
+    {
+        var branchId = await RunBranchAsync(bankId, date, ct);
+        var run = await Runs.AsNoTracking().SingleOrDefaultAsync(x =>
+            x.BranchId == branchId && x.BankId == bankId && x.PaymentDate == date, ct);
+        if (run?.ScannedAt is null) throw new BusinessException("Espera a que termine el lote de este banco y fecha.");
+
+        var requested = paymentIds.Distinct().Order().ToArray();
+        var candidates = await (from payment in RunPayments(run)
+            join receipt in Receipts.AsNoTracking() on payment.Id equals receipt.BankPaymentId
+            where requested.Contains(payment.Id) && payment.Id <= run.LastPaymentId && !payment.IsVerified &&
+                receipt.Status == "proposed" && !receipt.AutoBlocked && receipt.AlertId == null
+            orderby payment.Id
+            select payment.Id).ToArrayAsync(ct);
+        var changes = new HashSet<BankReconciliationChange>();
+        var confirmed = 0;
+        foreach (var id in candidates)
+        {
+            await using var transaction = await LockAsync(ct);
+            await LockPaymentAsync(id, ct);
+            if (!await RunPayments(run).AnyAsync(p => p.Id == id && p.Id <= run.LastPaymentId && !p.IsVerified, ct))
+                continue;
+            var payment = await PaymentAsync(id, ct);
+            if (payment is null || payment.IsVerified || !Eligible(payment) || Account(payment) is not { } account)
+                continue;
+            var receipt = await Receipts.SingleOrDefaultAsync(x => x.BankPaymentId == id, ct);
+            if (receipt is not { Status: "proposed", AutoBlocked: false, AlertId: null } ||
+                Reading(receipt) is not { } reading || !await WhatsAppEvidenceStillVisibleAsync(receipt.MessageId, ct) ||
+                !await ReceiptStillAppliesAsync(payment, receipt, ct))
+            {
+                db.ChangeTracker.Clear();
+                continue;
+            }
+
+            EnsureAccess(payment);
+            await EvaluateAsync(payment, receipt, reading, account, ct, user.Id);
+            await db.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
+            if (payment.IsVerified) confirmed++;
+            changes.Add(Change(payment));
+            db.ChangeTracker.Clear();
+        }
+        return (new(confirmed, requested.Length - confirmed, await RunStatusAsync(run, ct)), changes);
+    }
+
     private async Task<int> RunBranchAsync(int bankId, DateOnly date, CancellationToken ct)
     {
         var localToday = DateOnly.FromDateTime(ColombiaTimeHelper.ConvertUtcToColombiaCalendarDate(clock.UtcNow));
@@ -74,20 +122,34 @@ public sealed partial class BankReconciliationService
     {
         var reviewIds = run.ReviewPaymentIds;
         var states = await (from payment in RunPayments(run)
-            where payment.Id <= run.LastPaymentId && (!payment.IsVerified || payment.VerifiedAt >= run.RequestedAt)
+            where payment.IsVerified || payment.Id <= run.LastPaymentId
             join receipt in Receipts.AsNoTracking() on payment.Id equals receipt.BankPaymentId into receipts
             from receipt in receipts.DefaultIfEmpty()
             select new
             {
+                payment.Id,
                 State = payment.IsVerified ? "verified" : receipt == null
                     ? (reviewIds.Contains(payment.Id) ? "review" : "missingReceipt") : receipt.Status
-            }).GroupBy(x => x.State).Select(g => new { State = g.Key, Count = g.Count() }).ToListAsync(ct);
-        var ready = states.Where(x => x.State is "verified" or "proposed").Sum(x => x.Count);
-        var reading = states.Where(x => x.State == "pending").Sum(x => x.Count);
-        var pending = reading + states.Where(x => x.State is "missingReceipt" or "waitingAlert" or "waitingForSync").Sum(x => x.Count);
-        return new(run.BankId, run.PaymentDate, run.ScannedAt is not null, ready, pending,
-            states.Sum(x => x.Count) - ready - pending, reading);
+            }).ToListAsync(ct);
+        int[] InGroup(string group) => states.Where(x => Group(x.State) == group)
+            .Select(x => x.Id).Order().ToArray();
+        var paymentIds = new Dictionary<string, int[]>
+        {
+            ["ready"] = InGroup("ready"), ["verified"] = InGroup("verified"),
+            ["pending"] = InGroup("pending"), ["review"] = InGroup("review")
+        };
+        return new(run.BankId, run.PaymentDate, run.ScannedAt is not null, paymentIds["ready"].Length,
+            paymentIds["pending"].Length, paymentIds["review"].Length, states.Count(x => x.State == "pending"),
+            paymentIds["verified"].Length, paymentIds);
     }
+
+    private static string Group(string state) => state switch
+        {
+            "verified" => "verified",
+            "proposed" => "ready",
+            "pending" or "missingReceipt" or "waitingAlert" or "waitingForSync" => "pending",
+            _ => "review"
+        };
 
     private async Task ScanPendingRunAsync(HashSet<BankReconciliationChange> changes, CancellationToken ct)
     {
