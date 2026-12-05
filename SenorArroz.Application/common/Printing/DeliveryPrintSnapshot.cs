@@ -1,3 +1,5 @@
+using SenorArroz.Application.Common.Helpers;
+using SenorArroz.Domain.Entities;
 using SenorArroz.Domain.Enums;
 using SenorArroz.Shared.Models.Printing;
 
@@ -20,15 +22,12 @@ public sealed class DeliveryPrintSnapshot
     public int Subtotal { get; set; }
     public int DiscountTotal { get; set; }
     public int DeliveryFee { get; set; }
-    public int Total { get; set; }
-    public bool PaidInStoreCash { get; set; }
+    public required Order PaymentOrder { get; set; }
     public DateTime? ReservedFor { get; set; }
     public DateTime? PrepareAt { get; set; }
     public DateTime CreatedAt { get; set; }
     public string? Notes { get; set; }
     public List<DeliveryPrintLineSnapshot> Lines { get; set; } = new();
-    public List<DeliveryPrintBankPaymentSnapshot> BankPayments { get; set; } = new();
-    public List<DeliveryPrintAppPaymentSnapshot> AppPayments { get; set; } = new();
 }
 
 public sealed class DeliveryPrintLineSnapshot
@@ -40,19 +39,6 @@ public sealed class DeliveryPrintLineSnapshot
     public int Discount { get; set; }
     public int? Subtotal { get; set; }
     public string? Notes { get; set; }
-}
-
-public sealed class DeliveryPrintBankPaymentSnapshot
-{
-    public string BankName { get; set; } = string.Empty;
-    public decimal Amount { get; set; }
-    public bool IsVerified { get; set; }
-}
-
-public sealed class DeliveryPrintAppPaymentSnapshot
-{
-    public string AppName { get; set; } = string.Empty;
-    public decimal Amount { get; set; }
 }
 
 public static class DeliveryPrintPayloadBuilder
@@ -75,16 +61,6 @@ public static class DeliveryPrintPayloadBuilder
         DeliveryPrintSnapshot order,
         DateTime printedAtUtc)
     {
-        var bankTotal = order.BankPayments.Sum(x => x.Amount);
-        var appTotal = order.AppPayments.Sum(x => x.Amount);
-        var cash = order.PaidInStoreCash
-            ? 0
-            : Math.Max(
-                0,
-                (int)Math.Round(
-                    order.Total - bankTotal - appTotal,
-                    MidpointRounding.AwayFromZero));
-
         var customerName = NullIfWhiteSpace(order.CustomerName)
             ?? NullIfWhiteSpace(order.GuestName);
         var phone = JoinPhones(order.CustomerPhone1, order.CustomerPhone2);
@@ -142,23 +118,23 @@ public static class DeliveryPrintPayloadBuilder
                 Subtotal = order.Subtotal,
                 DiscountTotal = order.DiscountTotal,
                 DeliveryFee = order.DeliveryFee,
-                GrandTotal = order.Total,
-                CashToCollect = cash,
+                GrandTotal = order.PaymentOrder.Total,
+                CashToCollect = OrderCashPortionHelper.GetCashToCollectDisplay(order.PaymentOrder),
             },
             Payments = new PrintTicketPaymentsV1
             {
-                Bank = order.BankPayments
+                Bank = order.PaymentOrder.BankPayments
                     .Select(x => new PrintTicketBankPaymentV1
                     {
-                        BankName = x.BankName,
+                        BankName = x.Bank.Name,
                         Amount = x.Amount,
                         IsVerified = x.IsVerified,
                     })
                     .ToList(),
-                App = order.AppPayments
+                App = order.PaymentOrder.AppPayments
                     .Select(x => new PrintTicketAppPaymentV1
                     {
-                        AppName = x.AppName,
+                        AppName = x.App.Name,
                         Amount = x.Amount,
                     })
                     .ToList(),

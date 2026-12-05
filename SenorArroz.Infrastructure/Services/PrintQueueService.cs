@@ -101,6 +101,7 @@ public class PrintQueueService : IPrintQueueService
             .Include(o => o.OrderDetails).ThenInclude(d => d.Product)
             .Include(o => o.BankPayments).ThenInclude(b => b.Bank)
             .Include(o => o.AppPayments).ThenInclude(a => a.App)
+            .Include(o => o.Deposits)
             .Where(o => ids.Contains(o.Id))
             .ToListAsync(cancellationToken);
         queryWatch.Stop();
@@ -228,8 +229,41 @@ public class PrintQueueService : IPrintQueueService
                 Subtotal = o.Subtotal,
                 DiscountTotal = o.DiscountTotal,
                 DeliveryFee = o.DeliveryFee ?? 0,
-                Total = o.Total,
-                PaidInStoreCash = o.PaidInStoreCash,
+                PaymentOrder = new Order
+                {
+                    Total = o.Total,
+                    PaidInStoreCash = o.PaidInStoreCash,
+                    PaidInStoreCashAmount = o.PaidInStoreCashAmount,
+                    BankPayments = o.BankPayments
+                        .Select(p => new BankPayment
+                        {
+                            Bank = new Bank { Name = p.Bank.Name },
+                            Amount = p.Amount,
+                            IsVerified = p.IsVerified,
+                            IsAppSettlement = p.IsAppSettlement,
+                            SourceReservationDepositId = p.SourceReservationDepositId,
+                        })
+                        .ToList(),
+                    AppPayments = o.AppPayments
+                        .Select(p => new AppPayment
+                        {
+                            App = new App { Name = p.App.Name },
+                            Amount = p.Amount,
+                            IsReversed = p.IsReversed,
+                            SourceReservationDepositId = p.SourceReservationDepositId,
+                        })
+                        .ToList(),
+                    Deposits = o.Deposits
+                        .Select(d => new ReservationDeposit
+                        {
+                            Id = d.Id,
+                            Amount = d.Amount,
+                            IsEffective = d.IsEffective,
+                            CashAppliedToOrder = d.CashAppliedToOrder,
+                            AppId = d.AppId,
+                        })
+                        .ToList(),
+                },
                 ReservedFor = o.ReservedFor,
                 PrepareAt = o.PrepareAt,
                 CreatedAt = o.CreatedAt,
@@ -244,21 +278,6 @@ public class PrintQueueService : IPrintQueueService
                         Discount = d.Discount,
                         Subtotal = d.Subtotal,
                         Notes = d.Notes,
-                    })
-                    .ToList(),
-                BankPayments = o.BankPayments
-                    .Select(p => new DeliveryPrintBankPaymentSnapshot
-                    {
-                        BankName = p.Bank.Name,
-                        Amount = p.Amount,
-                        IsVerified = p.IsVerified,
-                    })
-                    .ToList(),
-                AppPayments = o.AppPayments
-                    .Select(p => new DeliveryPrintAppPaymentSnapshot
-                    {
-                        AppName = p.App.Name,
-                        Amount = p.Amount,
                     })
                     .ToList(),
             })
