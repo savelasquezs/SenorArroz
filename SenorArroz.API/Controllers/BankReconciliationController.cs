@@ -57,14 +57,29 @@ public sealed class BankReconciliationController(BankReconciliationService recon
     public IActionResult OutlookCredentialWarning()
     {
         Response.Headers.CacheControl = "no-store";
+        var warning = CredentialWarning();
+        return warning is null ? NoContent() : Ok(warning);
+    }
+
+    [HttpGet("outlook/status")]
+    [Authorize(Roles = "Superadmin")]
+    public async Task<IActionResult> OutlookStatus(CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "no-store";
+        var connected = await outlook.IsConnectedAsync(ct);
+        return connected is null ? NoContent() : Ok(new { connected, credentialWarning = CredentialWarning() });
+    }
+
+    private object? CredentialWarning()
+    {
         if (!OutlookSyncEnabled(tenant.TenantId) ||
             options.Value.ClientSecretExpiresAtUtc is not { } expiresAtUtc)
-            return NoContent();
+            return null;
 
         var now = clock.UtcNow;
         return expiresAtUtc > now.AddDays(30)
-            ? NoContent()
-            : Ok(new { expiresAtUtc, expired = expiresAtUtc <= now });
+            ? null
+            : new { expiresAtUtc, expired = expiresAtUtc <= now };
     }
 
     [AllowAnonymous]

@@ -56,7 +56,7 @@ Usar un `ClientState` aleatorio de al menos 32 caracteres. `LastFour` recibe los
 
 Al renovar la credencial de Entra, actualizar su valor privado y su fecha de vencimiento ISO 8601 en Railway en el mismo cambio. El POS muestra el aviso al superadministrador en Pedidos durante los últimos 30 días y mientras la credencial esté vencida.
 
-4. Para validar solo el correo, configurar `OutlookSyncEnabled=true` y `Enabled=false` para el piloto. En una sesión de Superadmin, llamar `POST /api/bankpayments/reconciliation/outlook/connect` y completar el consentimiento en la URL retornada. El callback verifica el buzón y la carpeta antes de guardar el token protegido.
+4. Para validar solo el correo, configurar `OutlookSyncEnabled=true` y `Enabled=false` para el piloto. En una sesión de Superadmin, abrir Pedidos, pulsar **Conectar Outlook** y completar el consentimiento en Microsoft. El callback verifica el buzón y la carpeta antes de guardar el token protegido.
 5. Para Santander, habilitar solo el banco Bancolombia de esa sede, ID 1 en el POS actual. La regla de valor y minuto exige una cuenta de destino legible que coincida con la del correo y la del pago. Mantener vacía la lista `BankReconciliation__Tenants__1__Banks__1__AutomaticFormats` durante la observación. Los formatos configurables después de la validación son `direct`, `key` y `qr`. El backend espera a que la sincronización de Outlook esté al día antes de escribir una verificación automática.
 
 Las credenciales y las imágenes permanecen fuera de Git. El piloto usa los chats y el correo. La importación del extracto corresponde al cuadre final de una segunda entrega.

@@ -230,10 +230,12 @@ public sealed class BankReconciliationPostgreSqlTests
             { ["Integrations:EncryptionKey"] = "test-only-randomized-integration-secret" };
         var outlook = new OutlookBankAlerts(http, db, TestTenantContext.Default,
             new IntegrationSecretProtector(secretConfig), settings, new TestClock());
+        Assert.False(await outlook.IsConnectedAsync(default));
         var authorizationUrl = await outlook.BeginAsync(default);
         Assert.NotNull(authorizationUrl);
         var state = new Uri(authorizationUrl).Query.Split('&').Single(x => x.StartsWith("state="))[6..];
         Assert.True(await outlook.CompleteAsync(state, "one-time-code", default));
+        Assert.True(await outlook.IsConnectedAsync(default));
         Assert.False(await outlook.CompleteAsync(state, "one-time-code", default));
 
         db.ChangeTracker.Clear();

@@ -29,6 +29,13 @@ public sealed partial class OutlookBankAlerts(HttpClient http, ApplicationDbCont
     public static int OAuthTenant(string? state) =>
         int.TryParse(state?.Split('.', 2)[0], out var tenantId) ? tenantId : 0;
 
+    public async Task<bool?> IsConnectedAsync(CancellationToken ct)
+    {
+        if (!Ready()) return null;
+        var source = SourceKey();
+        return await Mailboxes.AnyAsync(x => x.ProtectedRefreshToken != null && x.SourceKey == source, ct);
+    }
+
     public async Task<string?> BeginAsync(CancellationToken ct)
     {
         if (!Ready()) return null;
