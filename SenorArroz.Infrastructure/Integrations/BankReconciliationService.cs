@@ -42,6 +42,8 @@ public sealed class ReconciliationAccount
     public string LastFour { get; init; } = "";
     public string? DestinationKey { get; init; }
     public string[] AutomaticFormats { get; init; } = [];
+    public bool StagedMatchingEnabled { get; init; }
+    public TransferMatchStage MaxAutomaticStage { get; init; } = TransferMatchStage.ExactMinute;
 }
 
 public sealed record ReconciliationCandidate(int Id, decimal Amount, string Date, string Time,
@@ -102,7 +104,7 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
         var candidates = reading is null || receipt is null ? [] : await CandidatesAsync(payment, receipt, reading, account, ct);
         return new(true, status, receipt?.Rule,
             receipt?.ConversationId ?? payment.Order.WhatsAppConversationId, receipt?.MessageId,
-            payment.IsVerified, payment.VerifiedAt, reading, candidates,
+            payment.IsVerified, payment.VerifiedAt, reading is null ? null : reading with { SourceAccountHash = null }, candidates,
             receipt?.ReceiptDeliverymanId is not null ? receipt.ConversationId : courier?.ConversationId,
             receipt is null ? null : receipt.ReceiptDeliverymanId is null ? "customer" : "courier",
             !payment.IsVerified && receipt?.RequiresManualConfirmation == true);
@@ -343,7 +345,8 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
                         {
                             DestinationKeyReadVersion = extracted.DestinationKeyReadVersion,
                             DestinationLastFour = reading.DestinationLastFour ?? (sameOperation ? extracted.DestinationLastFour : null),
-                            DestinationKey = sameOperation ? extracted.DestinationKey : null
+                            DestinationKey = sameOperation ? extracted.DestinationKey : null,
+                            SourceAccountHash = reading.SourceAccountHash ?? (sameOperation ? extracted.SourceAccountHash : null)
                         };
                     }
                     else
@@ -442,6 +445,11 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
             receipt.Status = "conflict";
             return;
         }
+        if (account.StagedMatchingEnabled && reading.OperationDate is DateOnly operationDay)
+        {
+            await EvaluateStagedAsync(payment, receipt, reading, account, operationDay, alerts, ct, batchConfirmedBy);
+            return;
+        }
         var exact = alerts.Select(alert => (Alert: alert, Rule: BankReconciliationRules.Match(reading, payment.Amount,
                 account.LastFour, AsReading(alert), account.DestinationKey)))
             .Where(x => x.Rule is not null).ToArray();
@@ -489,16 +497,98 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
             BankReconciliationRules.DestinationMatches(reading, account.LastFour, match.Alert.Format, account.DestinationKey) &&
             reading.Minute == match.Alert.Minute &&
             alerts.Count(alert => alert.Minute == match.Alert.Minute) == 1;
+        await ApplyMatchAsync(payment, receipt, match.Alert.Id, match.Rule!, mayAutoConfirm, ct, batchConfirmedBy);
+    }
+
+    private async Task EvaluateStagedAsync(BankPayment payment, BankPaymentReceipt receipt, ReceiptReading reading,
+        ReconciliationAccount account, DateOnly day, List<BankTransferAlert> alerts, CancellationToken ct, int? batchConfirmedBy)
+    {
+        if (payment.IsVerified && (receipt.AlertId is null || receipt.Rule == "manual"))
+        {
+            receipt.Status = receipt.AlertId is null ? "manual" : "verified";
+            return;
+        }
+        if (alerts.Count == 0)
+        {
+            receipt.Status = payment.IsVerified ? "conflict" : "waitingAlert";
+            return;
+        }
+
+        var accountBankIds = Settings!.Banks.Where(x => x.Value.LastFour == account.LastFour).Select(x => x.Key).ToArray();
+        var start = ColombiaTimeHelper.ConvertColombiaToUtc(day.ToDateTime(TimeOnly.MinValue));
+        var end = start.AddDays(1);
+        var dayText = day.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+        var possible = await (from other in db.BankPayments.AsNoTracking()
+            join otherReceipt in Receipts.AsNoTracking() on other.Id equals otherReceipt.BankPaymentId into evidence
+            from otherReceipt in evidence.DefaultIfEmpty()
+            where other.Id != payment.Id && !other.IsVerified && other.Amount == payment.Amount &&
+                accountBankIds.Contains(other.BankId) && other.Bank.Active && other.Bank.Type == BankType.Normal &&
+                other.Bank.BranchId == other.Order.BranchId && !other.IsAppSettlement && other.SourceReservationDepositId == null &&
+                other.Order.Status != OrderStatus.Cancelled && other.Order.Type != OrderType.Reservation &&
+                ((otherReceipt != null && otherReceipt.ReadingJson != null && otherReceipt.ReadingJson.Contains(dayText)) ||
+                    (other.CreatedAt >= start && other.CreatedAt < end) ||
+                    (other.Order.CreatedAt >= start && other.Order.CreatedAt < end))
+            select new
+            {
+                other.Id, other.BankId, otherReceipt.ReadingJson,
+                AutoBlocked = otherReceipt != null && otherReceipt.AutoBlocked,
+                Visible = otherReceipt != null && db.WhatsAppMessages.Any(message =>
+                    message.Id == otherReceipt.MessageId && message.HiddenAt == null)
+            }).ToListAsync(ct);
+        var contenders = new List<TransferMatchReceipt> { new(payment.Id, payment.Amount, reading, account.DestinationKey) };
+        var hasUnknownCompetitor = false;
+        foreach (var other in possible)
+        {
+            var otherReading = other.ReadingJson is { } json ? JsonSerializer.Deserialize<ReceiptReading>(json) : null;
+            if (otherReading?.OperationDate is DateOnly otherDay && otherDay != day) continue;
+            if (other.AutoBlocked || otherReading is null || otherReading.OperationDate is null || otherReading.Status != "completed" ||
+                otherReading.Amount != payment.Amount || (otherReading.Minute is null && otherReading.Reference is null) || !other.Visible)
+            {
+                hasUnknownCompetitor = true;
+                continue;
+            }
+            contenders.Add(new(other.Id, payment.Amount, otherReading, Settings.Banks[other.BankId].DestinationKey));
+        }
+
+        var ids = alerts.Select(x => x.Id).ToArray();
+        var claimed = await Receipts.AsNoTracking().Where(x => x.Id != receipt.Id && x.AlertId != null && ids.Contains(x.AlertId.Value))
+            .Select(x => x.AlertId!.Value).ToListAsync(ct);
+        var candidateAlerts = alerts.Where(x => !claimed.Contains(x.Id)).Select(x => new TransferMatchAlert(x.Id, AsReading(x)));
+        var lastStage = hasUnknownCompetitor ? TransferMatchStage.ExactMinute : TransferMatchStage.SourceAccount;
+        var match = BankReconciliationRules.MatchInStages(account.LastFour, contenders, candidateAlerts, lastStage)
+            .SingleOrDefault(x => x.PaymentId == payment.Id);
+        if (payment.IsVerified)
+        {
+            receipt.Status = match?.AlertId == receipt.AlertId ? "verified" : "conflict";
+            return;
+        }
+        if (match is null)
+        {
+            receipt.Status = alerts.Any(alert => BankReconciliationRules.Stage(reading, payment.Amount,
+                account.LastFour, AsReading(alert), account.DestinationKey) is not null) ? "conflict" : "review";
+            return;
+        }
+
+        var format = alerts.Single(x => x.Id == match.AlertId).Format;
+        var mayAutoConfirm = !receipt.RequiresManualConfirmation &&
+            (receipt.ReceiptDeliverymanId is null || receipt.IsInferred) && match.Stage <= account.MaxAutomaticStage &&
+            account.AutomaticFormats.Contains(format, StringComparer.Ordinal);
+        await ApplyMatchAsync(payment, receipt, match.AlertId, match.Rule, mayAutoConfirm, ct, batchConfirmedBy);
+    }
+
+    private async Task ApplyMatchAsync(BankPayment payment, BankPaymentReceipt receipt, int alertId, string rule,
+        bool mayAutoConfirm, CancellationToken ct, int? batchConfirmedBy)
+    {
         if ((batchConfirmedBy is null && !mayAutoConfirm) ||
             !await db.Set<BankReconciliationMailbox>().AnyAsync(x => x.IsCaughtUp, ct))
         {
-            if (receipt.Status != "proposed" || receipt.Rule != match.Rule)
-                Audit(receipt, $"proposed:{match.Rule}", alertId: match.Alert.Id);
+            if (receipt.Status != "proposed" || receipt.Rule != rule)
+                Audit(receipt, $"proposed:{rule}", alertId: alertId);
             receipt.Status = "proposed";
-            receipt.Rule = match.Rule;
+            receipt.Rule = rule;
             return;
         }
-        Verify(payment, receipt, match.Alert.Id, match.Rule!, batchConfirmedBy,
+        Verify(payment, receipt, alertId, rule, batchConfirmedBy,
             batchConfirmedBy is null ? null : "batchConfirmed");
     }
 
@@ -593,7 +683,7 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
         ? JsonSerializer.Deserialize<ReceiptReading>(json) : null;
 
     private static TransferAlertReading AsReading(BankTransferAlert alert) =>
-        new(alert.Format, alert.Amount, alert.OperationDate, alert.Minute, alert.Account, alert.Payer, alert.Reference);
+        new(alert.Format, alert.Amount, alert.OperationDate, alert.Minute, alert.Account, alert.Payer, alert.Reference, alert.SourceAccountHash);
 
     private Task<bool> WhatsAppEvidenceStillVisibleAsync(int messageId, CancellationToken ct) =>
         db.WhatsAppMessages.AnyAsync(x => x.Id == messageId && x.HiddenAt == null, ct);

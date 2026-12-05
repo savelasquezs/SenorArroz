@@ -122,6 +122,50 @@ public sealed class BankReconciliationRuleTests
         Assert.Equal(expected, BankReconciliationRules.Match(receipt, 29500m, "1234", alert, "@tienda-test"));
         Assert.Null(BankReconciliationRules.Match(receipt, 29500m, "4321", alert, "@tienda-test"));
     }
+
+    [Fact]
+    public void Staged_matching_reserves_exact_matches_before_assigning_the_remaining_alerts()
+    {
+        var day = new DateOnly(2026, 12, 3);
+        var receipt = new ReceiptReading(25000m, "2026-12-03", "12:05", null, "1234", null, "completed");
+        var exact = new TransferAlertReading("direct", 25000m, day, 725, "1234", "Ana María Pérez", null);
+        var preceding = exact with { Minute = 723 };
+        var matches = BankReconciliationRules.MatchInStages("1234",
+            [new(11, 25000m, receipt with { Time = "12:04" }, null), new(10, 25000m, receipt, null)],
+            [new(1, exact), new(2, preceding)]);
+        Assert.Equal(new[] { new TransferMatch(10, 1, TransferMatchStage.ExactMinute),
+            new TransferMatch(11, 2, TransferMatchStage.OneMinute) }, matches);
+
+        var ambiguous = BankReconciliationRules.MatchInStages("1234",
+            [new(10, 25000m, receipt, null), new(12, 25000m, receipt, null),
+             new(11, 25000m, receipt with { Time = "12:04" }, null)], [new(1, exact)]);
+        Assert.Empty(ambiguous);
+    }
+
+    [Theory]
+    [InlineData("12:06", null, null, null, false, TransferMatchStage.OneMinute)]
+    [InlineData("12:07", null, null, null, false, null)]
+    [InlineData("12:07", "Ana María Pérez", null, null, false, TransferMatchStage.Payer)]
+    [InlineData("12:08", "Ana Pérez", null, null, false, null)]
+    [InlineData("12:09", "Ana María Pérez", null, null, false, null)]
+    [InlineData("12:10", null, null, null, true, TransferMatchStage.SourceAccount)]
+    [InlineData("12:11", null, null, null, true, null)]
+    [InlineData(null, null, "001234", "001234", false, TransferMatchStage.Reference)]
+    [InlineData("12:06", null, "001235", "001234", false, null)]
+    [InlineData("12:11", null, "001234", "001234", false, null)]
+    public void Staged_rules_require_corresponding_evidence_for_larger_time_differences(string? time, string? payer,
+        string? receiptReference, string? alertReference, bool sameSource, TransferMatchStage? expected)
+    {
+        var source = BankReconciliationRules.HashSourceAccount("123 - 000499");
+        var receipt = new ReceiptReading(25000m, "2026-12-03", time, receiptReference, "1234", payer, "completed",
+            SourceAccountHash: sameSource ? source : null);
+        var alert = new TransferAlertReading("direct", 25000m, new DateOnly(2026, 12, 3), 725, "1234", "ANA MARIA PEREZ",
+            alertReference, source);
+        Assert.Equal(expected, BankReconciliationRules.Stage(receipt, 25000m, "1234", alert, null));
+        Assert.Null(BankReconciliationRules.Stage(receipt with { Date = "2026-12-04" }, 25000m, "1234", alert, null));
+        Assert.Null(BankReconciliationRules.Stage(receipt with { DestinationLastFour = "4321" }, 25000m, "1234", alert, null));
+        Assert.Null(BankReconciliationRules.HashSourceAccount("***4991"));
+    }
 }
 
 public sealed class BankReconciliationPostgreSqlFactAttribute : FactAttribute
@@ -549,6 +593,30 @@ public sealed class BankReconciliationPostgreSqlTests
         storage.Verify(x => x.DownloadObjectFromUrlAsync(media, 8_000_000, It.IsAny<CancellationToken>()), Times.Once);
     }
 
+    [BankReconciliationPostgreSqlFact]
+    public async Task Staged_worker_waits_for_an_unread_competitor_and_only_then_confirms_a_unique_near_minute()
+    {
+        await using var database = await CreateDatabaseAsync();
+        await using var db = database.Context();
+        await SeedAsync(db);
+        using var http = new HttpClient();
+        var service = Service(db, http, automatic: true, staged: true);
+        await service.LinkAsync(10, 20, default);
+        await StoreReadingAsync(db, 10, time: "12:08");
+        await AddAlertAsync(db, "near", 729);
+        await service.ProcessAsync(default);
+        Assert.False((await service.DetailAsync(10, default))!.IsVerified);
+
+        await service.LinkAsync(11, 21, default);
+        await StoreReadingAsync(db, 11, time: "11:40");
+        await WakeAsync(db);
+        await service.ProcessAsync(default);
+        var verified = (await service.DetailAsync(10, default))!;
+        Assert.True(verified.IsVerified);
+        Assert.Equal("amountOneMinute", verified.Rule);
+        Assert.False((await service.DetailAsync(11, default))!.IsVerified);
+    }
+
     private static Task<int> WakeAsync(ApplicationDbContext db) =>
         db.Set<BankPaymentReceipt>().ExecuteUpdateAsync(set => set.SetProperty(x => x.NextCheckAt, Now));
 
@@ -688,7 +756,7 @@ public sealed class BankReconciliationPostgreSqlTests
     }
 
     private static BankReconciliationService Service(ApplicationDbContext db, HttpClient http, bool automatic, bool courier = false,
-        IFirebaseGcsStorage? keyStorage = null)
+        IFirebaseGcsStorage? keyStorage = null, bool staged = false)
     {
         var branch = new Mock<IBranchContext>();
         branch.SetupGet(x => x.EffectiveBranchId).Returns(1);
@@ -699,7 +767,8 @@ public sealed class BankReconciliationPostgreSqlTests
             {
                 Enabled = true, CourierLineId = courier ? 3 : null,
                 Banks = new() { [1] = new() { LastFour = "1234", DestinationKey = keyStorage is null ? null : "@tienda-test",
-                    AutomaticFormats = automatic ? ["direct", "key"] : [] },
+                    AutomaticFormats = automatic ? ["direct", "key"] : [], StagedMatchingEnabled = staged,
+                    MaxAutomaticStage = TransferMatchStage.SourceAccount },
                     [2] = new() { LastFour = "4321" } }
             } }
         }), Options.Create(new FirebaseStorageOptions()), keyStorage ?? Mock.Of<IFirebaseGcsStorage>(),
@@ -763,6 +832,10 @@ public sealed class BankReconciliationPostgreSqlTests
             "Scripts", "reopen_unverified_bank_payments.sql"));
         await db.Database.ExecuteSqlRawAsync(reopenScript);
         await db.Database.ExecuteSqlRawAsync(reopenScript);
+        var sourceAccountScript = await File.ReadAllTextAsync(Path.Combine(directory.FullName, "SenorArroz.Infrastructure",
+            "Scripts", "add_bank_reconciliation_source_account.sql"));
+        await db.Database.ExecuteSqlRawAsync(sourceAccountScript);
+        await db.Database.ExecuteSqlRawAsync(sourceAccountScript);
         return database;
     }
 

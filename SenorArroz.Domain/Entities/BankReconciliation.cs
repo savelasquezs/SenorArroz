@@ -12,6 +12,7 @@ public sealed class BankTransferAlert : TenantOwnedEntity
     public short Minute { get; set; }
     public string Payer { get; set; } = "";
     public string? Reference { get; set; }
+    public string? SourceAccountHash { get; set; }
 }
 
 public sealed class BankPaymentReceipt : TenantOwnedEntity

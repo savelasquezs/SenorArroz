@@ -119,3 +119,18 @@ Las credenciales y las imágenes permanecen fuera de Git. El piloto usa los chat
 
 - Configurar `BankReconciliation__Tenants__1__Banks__1__DestinationKey` con la llave autorizada y agregar `key` a `AutomaticFormats` de la misma cuenta. Los avisos autenticados de los pedidos `10752` y `10772` confirman la cuenta conectada a esa llave.
 - La conciliación exige leer la llave en el comprobante, un único abono a la cuenta configurada y el mismo valor, fecha y minuto de operación. Si el comprobante muestra un número de cuenta contradictorio, queda en revisión. Los pagos desverificados siguen requiriendo confirmación del cajero.
+- El 4 de diciembre de 2026, los pedidos `10752` y `10772` pasaron a listos para confirmar tras releer los comprobantes de DaviPlata y Nequi. Los avisos coincidieron en COP 34.000 a las 13:35 y COP 22.600 a las 16:27, respectivamente. Ambos pagos conservan la confirmación manual por haber sido desverificados. Pasaron las 35 pruebas de conciliación.
+
+## Conciliación por tandas
+
+- Las etapas evalúan referencia bancaria exacta, mismo minuto, un minuto de diferencia, dos a tres minutos con pagador completo coincidente y cuatro a cinco minutos con la cuenta de origen completa coincidente. Se consumen primero los pares únicos de cada tanda. Los conflictos de una tanda reservan sus pagos y abonos para impedir que se resuelvan con evidencia más débil.
+- La configuración por banco usa `StagedMatchingEnabled` y `MaxAutomaticStage`. El piloto histórico se ejecutó en local sin modificar los pagos ya verificados. `AutomaticFormats` conserva los formatos habilitados. La desverificación habitual conserva el requisito de una nueva decisión y los abonos agrupados quedan pendientes de soportar varias asignaciones auditadas.
+
+| Fecha | Pagos | Comprobantes leídos | Avisos reconocidos | Mismo minuto | Adicionales por nuevas reglas |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 28/11/2026 | 25 | 15 | 22 | 11 | 0 |
+| 29/11/2026 | 41 | 23 | 32 | 10 | 0 |
+
+- Se usaron comprobantes de chats con una sola imagen elegible y avisos de Outlook. Los 66 pagos ya estaban verificados. El estado previo del POS se usó para seleccionar la muestra, sin tomarlo como comprobación independiente de cada vínculo.
+- Se verificó la diferencia de un minuto con el caso real `10730` del 4 de diciembre. El comprobante de COP 27.000 indica 12:05 y el aviso bancario 12:06, con el mismo destino y sin otro pago compatible en la jornada. El motor lo clasificó como `amountOneMinute` sin cambiar el pago real.
+- En los 54 avisos del fin de semana no apareció una referencia comparable ni una cuenta de origen completa. Las pruebas automatizadas cubren las etapas que dependen de esos datos y los conflictos por importes repetidos.

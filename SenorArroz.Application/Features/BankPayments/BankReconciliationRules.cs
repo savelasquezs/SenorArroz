@@ -1,10 +1,13 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.RegularExpressions;
 
 namespace SenorArroz.Application.Features.BankPayments;
 
 public sealed record ReceiptReading(decimal? Amount, string? Date, string? Time, string? Reference,
-    string? DestinationLastFour, string? Payer, string Status, string? DestinationKey = null, int DestinationKeyReadVersion = 0)
+    string? DestinationLastFour, string? Payer, string Status, string? DestinationKey = null,
+    int DestinationKeyReadVersion = 0, string? SourceAccountHash = null)
 {
     public DateOnly? OperationDate => DateOnly.TryParseExact(Date, "yyyy-MM-dd", CultureInfo.InvariantCulture,
         DateTimeStyles.None, out var value) ? value : null;
@@ -14,7 +17,31 @@ public sealed record ReceiptReading(decimal? Amount, string? Date, string? Time,
 }
 
 public sealed record TransferAlertReading(string Format, decimal Amount, DateOnly Date, short Minute,
-    string Account, string Payer, string? Reference);
+    string Account, string Payer, string? Reference, string? SourceAccountHash = null);
+
+public enum TransferMatchStage
+{
+    Reference = 1,
+    ExactMinute,
+    OneMinute,
+    Payer,
+    SourceAccount
+}
+
+public sealed record TransferMatchReceipt(int PaymentId, decimal Amount, ReceiptReading Reading, string? AllowedKey);
+public sealed record TransferMatchAlert(int Id, TransferAlertReading Reading);
+public sealed record TransferMatch(int PaymentId, int AlertId, TransferMatchStage Stage)
+{
+    public string Rule => Stage switch
+    {
+        TransferMatchStage.Reference => "reference",
+        TransferMatchStage.ExactMinute => "amountMinute",
+        TransferMatchStage.OneMinute => "amountOneMinute",
+        TransferMatchStage.Payer => "amountPayerMinutes",
+        TransferMatchStage.SourceAccount => "amountSourceMinutes",
+        _ => throw new ArgumentOutOfRangeException(nameof(Stage))
+    };
+}
 
 public static partial class BankReconciliationRules
 {
@@ -45,6 +72,63 @@ public static partial class BankReconciliationRules
             : receipt.DestinationLastFour == account;
     }
 
+    public static TransferMatchStage? Stage(ReceiptReading receipt, decimal amount, string account,
+        TransferAlertReading alert, string? allowedKey)
+    {
+        if (receipt.Status != "completed" || receipt.Amount != amount || alert.Amount != amount ||
+            receipt.OperationDate != alert.Date || alert.Account != account ||
+            !DestinationMatches(receipt, account, alert.Format, allowedKey)) return null;
+
+        var difference = receipt.Minute is short minute ? Math.Abs(minute - alert.Minute) : (int?)null;
+        if (NormalizeReference(alert.Reference) is { } bankReference)
+            return bankReference == NormalizeReference(receipt.Reference) && (difference is null or <= 5)
+                ? TransferMatchStage.Reference : null;
+
+        return difference switch
+        {
+            0 => TransferMatchStage.ExactMinute,
+            1 => TransferMatchStage.OneMinute,
+            2 or 3 when SamePayer(receipt.Payer, alert.Payer) => TransferMatchStage.Payer,
+            4 or 5 when receipt.SourceAccountHash is { Length: 64 } source && source == alert.SourceAccountHash =>
+                TransferMatchStage.SourceAccount,
+            _ => null
+        };
+    }
+
+    public static IReadOnlyList<TransferMatch> MatchInStages(string account, IEnumerable<TransferMatchReceipt> receipts,
+        IEnumerable<TransferMatchAlert> alerts, TransferMatchStage lastStage = TransferMatchStage.SourceAccount)
+    {
+        var alertGroups = alerts.ToLookup(x => (x.Reading.Date, x.Reading.Amount));
+        var edges = (from receipt in receipts
+                     where receipt.Reading.OperationDate.HasValue
+                     from alert in alertGroups[(receipt.Reading.OperationDate.Value, receipt.Amount)]
+                     let stage = Stage(receipt.Reading, receipt.Amount, account, alert.Reading, receipt.AllowedKey)
+                     where stage.HasValue && stage.Value <= lastStage
+                     select new TransferMatch(receipt.PaymentId, alert.Id, stage.Value)).ToLookup(x => x.Stage);
+        var matched = new List<TransferMatch>();
+        var reservedPayments = new HashSet<int>();
+        var reservedAlerts = new HashSet<int>();
+        foreach (var stage in Enum.GetValues<TransferMatchStage>())
+        {
+            var available = edges[stage].Where(edge => !reservedPayments.Contains(edge.PaymentId) &&
+                !reservedAlerts.Contains(edge.AlertId)).ToArray();
+            var byPayment = available.ToLookup(x => x.PaymentId);
+            var byAlert = available.ToLookup(x => x.AlertId);
+            matched.AddRange(available.Where(edge => byPayment[edge.PaymentId].Count() == 1 && byAlert[edge.AlertId].Count() == 1));
+            reservedPayments.UnionWith(byPayment.Select(x => x.Key));
+            reservedAlerts.UnionWith(byAlert.Select(x => x.Key));
+        }
+        return matched;
+    }
+
+    public static string? HashSourceAccount(string? account)
+    {
+        if (account is null || account.Any(character => !char.IsAsciiDigit(character) && character is not (' ' or '.' or '-')))
+            return null;
+        var digits = string.Concat(account.Where(char.IsAsciiDigit));
+        return digits.Length is >= 8 and <= 20 ? Convert.ToHexString(SHA256.HashData(Encoding.ASCII.GetBytes(digits))) : null;
+    }
+
     public static string? NormalizeKey(string? value)
     {
         var key = value?.Trim();
@@ -64,6 +148,12 @@ public static partial class BankReconciliationRules
     {
         var names = NameWords(receiptPayer);
         return NameWords(alertPayer).Count(names.Contains) >= 2;
+    }
+
+    private static bool SamePayer(string? receiptPayer, string alertPayer)
+    {
+        var receiptWords = NameWords(receiptPayer);
+        return receiptWords.Count >= 2 && receiptWords.SetEquals(NameWords(alertPayer));
     }
 
     private static HashSet<string> NameWords(string? value) => (value ?? "").Normalize(System.Text.NormalizationForm.FormD)
@@ -94,7 +184,8 @@ public static partial class BankReconciliationRules
             var hour = period.Length == 0 ? time.Hour : time.Hour % 12 + (char.ToUpperInvariant(period[0]) == 'P' ? 12 : 0);
             var referenceMatch = Reference().Match(text, match.Index + match.Length);
             return new(format, amount, date, (short)(hour * 60 + time.Minute), groups["account"].Value,
-                groups["payer"].Value.Trim(), NormalizeReference(referenceMatch.Groups["reference"].Value));
+                groups["payer"].Value.Trim(), NormalizeReference(referenceMatch.Groups["reference"].Value),
+                HashSourceAccount(SourceAccount().Match(text, match.Index + match.Length).Groups["account"].Value));
         }
         return null;
     }
@@ -119,4 +210,7 @@ public static partial class BankReconciliationRules
 
     [GeneratedRegex(@"\G[\s.,]*(?:n[uú]mero de transacci[oó]n|referencia de la transferencia|referencia de la transacci[oó]n)\s*[:#]?\s*(?<reference>[A-Z0-9-]{4,80})\b", AlertOptions)]
     private static partial Regex Reference();
+
+    [GeneratedRegex(@"\bcuenta (?:de )?origen\s*[:#]?\s*(?<account>[0-9][0-9 .-]{6,32}[0-9])(?![\d*])", AlertOptions)]
+    private static partial Regex SourceAccount();
 }

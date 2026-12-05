@@ -267,8 +267,8 @@ public sealed partial class OutlookBankAlerts(HttpClient http, ApplicationDbCont
     private async Task RecordAsync(string messageKey, TransferAlertReading alert, CancellationToken ct)
     {
         var inserted = await db.Database.ExecuteSqlInterpolatedAsync($"""
-            INSERT INTO bank_transfer_alert(tenant_id, message_key, format, account, amount, operation_date, minute, payer, reference)
-            VALUES ({tenant.TenantId}, {messageKey}, {alert.Format}, {alert.Account}, {alert.Amount}, {alert.Date}, {alert.Minute}, {alert.Payer}, {alert.Reference})
+            INSERT INTO bank_transfer_alert(tenant_id, message_key, format, account, amount, operation_date, minute, payer, reference, source_account_hash)
+            VALUES ({tenant.TenantId}, {messageKey}, {alert.Format}, {alert.Account}, {alert.Amount}, {alert.Date}, {alert.Minute}, {alert.Payer}, {alert.Reference}, {alert.SourceAccountHash})
             ON CONFLICT DO NOTHING
             """, ct);
         if (inserted == 0) return;

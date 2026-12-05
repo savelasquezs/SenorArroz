@@ -16,9 +16,9 @@ public partial class OpenAiProvider
            "amount":{"type":["number","null"]},"date":{"type":["string","null"]},
            "time":{"type":["string","null"]},"reference":{"type":["string","null"]},
            "destinationLastFour":{"type":["string","null"]},"destinationKey":{"type":["string","null"]},
-           "payer":{"type":["string","null"]},
+           "payer":{"type":["string","null"]},"sourceAccount":{"type":["string","null"]},
            "status":{"type":"string","enum":["completed","pending","rejected","unreadable","notReceipt"]}},
-         "required":["amount","date","time","reference","destinationLastFour","destinationKey","payer","status"]}
+         "required":["amount","date","time","reference","destinationLastFour","destinationKey","payer","sourceAccount","status"]}
         """;
 
     public async Task<ReceiptReading> ReadReceiptAsync(byte[] image, string mimeType, string apiKey,
@@ -44,7 +44,9 @@ public partial class OpenAiProvider
                     labeled Llave or Llave destino, or appear as an @handle directly below the
                     recipient's name in a Bre-B transfer (including DaviPlata). Preserve the @.
                     Do not copy names, references, sender identifiers or notification text as the key.
-                    Payer is the account holder who sent it. Never infer missing text. Return null
+                    Payer is the full name of the person who sent it. SourceAccount is the sender's
+                    full bank account number if explicitly printed. Never expand masked digits or
+                    use a phone number or the receiving account. Never infer missing text. Return null
                     for unreadable fields. Use completed only if the document explicitly indicates
                     a successful transfer.
                     """ },
@@ -52,7 +54,7 @@ public partial class OpenAiProvider
                     { url = $"data:{mimeType};base64,{Convert.ToBase64String(image)}", detail = "high" } } } }
             },
             response_format = new { type = "json_schema", json_schema = new
-                { name = "bank_receipt_v2", strict = true, schema = JsonNode.Parse(ReceiptSchema) } }
+                { name = "bank_receipt_v3", strict = true, schema = JsonNode.Parse(ReceiptSchema) } }
         };
         using var request = new HttpRequestMessage(HttpMethod.Post, "https://api.openai.com/v1/chat/completions");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
@@ -67,12 +69,16 @@ public partial class OpenAiProvider
             !message.TryGetProperty("content", out var content) || content.ValueKind != JsonValueKind.String)
             return new(null, null, null, null, null, null, "unreadable", DestinationKeyReadVersion: ReceiptKeyReadingVersion);
 
-        var reading = JsonSerializer.Deserialize<ReceiptReading>(content.GetString()!, new JsonSerializerOptions
+        using var extracted = JsonDocument.Parse(content.GetString()!);
+        var fields = extracted.RootElement;
+        var reading = fields.Deserialize<ReceiptReading>(new JsonSerializerOptions
             { PropertyNameCaseInsensitive = true }) ?? throw new JsonException();
         return reading with
         {
             Reference = BankReconciliationRules.NormalizeReference(reading.Reference),
             Payer = reading.Payer is { Length: <= 160 } payer ? payer.Trim() : null,
+            SourceAccountHash = fields.TryGetProperty("sourceAccount", out var source) && source.ValueKind == JsonValueKind.String
+                ? BankReconciliationRules.HashSourceAccount(source.GetString()) : null,
             DestinationKey = BankReconciliationRules.NormalizeKey(reading.DestinationKey),
             DestinationKeyReadVersion = ReceiptKeyReadingVersion,
             DestinationLastFour = reading.DestinationLastFour is { Length: 4 } account
