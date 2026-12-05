@@ -200,12 +200,7 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
         if (!await ManualCandidates(payment, Reading(receipt), account).AnyAsync(x => x.Id == alertId, ct))
             throw new BusinessException("El abono ya no está disponible para este pago.");
 
-        if (receipt is null)
-        {
-            receipt = new BankPaymentReceipt { BankPaymentId = paymentId, TenantId = tenant.TenantId };
-            Receipts.Add(receipt);
-        }
-        Verify(payment, receipt, alertId, "manual", user.Id);
+        VerifyManually(payment, receipt, alertId, user.Id);
         await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
         return Change(payment);
@@ -668,15 +663,17 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
             .ThenByDescending(x => x.NameMatch).ThenBy(x => x.Date).ThenBy(x => x.Time).Take(30).ToArray();
     }
 
+    private IQueryable<BankTransferAlert> AssignableAlerts() => UnassignedAlerts().Where(alert =>
+        alert.Reference != null || !Alerts.Any(other => other.Id != alert.Id && other.Reference == null &&
+            other.Account == alert.Account && other.Amount == alert.Amount && other.OperationDate == alert.OperationDate &&
+            other.Minute == alert.Minute && other.Payer.ToUpper() == alert.Payer.ToUpper()));
+
     private IQueryable<BankTransferAlert> ManualCandidates(BankPayment payment, ReceiptReading? reading, ReconciliationAccount account)
     {
         var paymentDate = DateOnly.FromDateTime(ColombiaTimeHelper.ConvertUtcToColombiaCalendarDate(payment.CreatedAt));
         var receiptDate = reading?.Amount == payment.Amount ? reading.OperationDate : null;
-        return UnassignedAlerts().Where(alert => alert.Account == account.LastFour && alert.Amount == payment.Amount &&
-            (alert.OperationDate == paymentDate || alert.OperationDate == receiptDate) &&
-            (alert.Reference != null || !Alerts.Any(other => other.Id != alert.Id && other.Reference == null &&
-                other.Account == alert.Account && other.Amount == alert.Amount && other.OperationDate == alert.OperationDate &&
-                other.Minute == alert.Minute && other.Payer.ToUpper() == alert.Payer.ToUpper())));
+        return AssignableAlerts().Where(alert => alert.Account == account.LastFour && alert.Amount == payment.Amount &&
+            (alert.OperationDate == paymentDate || alert.OperationDate == receiptDate));
     }
 
     private Task<List<BankTransferAlert>> MatchingAmountAsync(BankPayment payment, ReceiptReading reading,
@@ -725,6 +722,17 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
 
     private Task<bool> WhatsAppEvidenceStillVisibleAsync(int? messageId, CancellationToken ct) => messageId is int id
         ? db.WhatsAppMessages.AnyAsync(x => x.Id == id && x.HiddenAt == null, ct) : Task.FromResult(false);
+
+    private void VerifyManually(BankPayment payment, BankPaymentReceipt? receipt, int alertId, int confirmedBy,
+        string? action = null)
+    {
+        if (receipt is null)
+        {
+            receipt = new BankPaymentReceipt { BankPaymentId = payment.Id, TenantId = tenant.TenantId };
+            Receipts.Add(receipt);
+        }
+        Verify(payment, receipt, alertId, "manual", confirmedBy, action);
+    }
 
     private void Verify(BankPayment payment, BankPaymentReceipt receipt, int alertId, string rule, int? userId,
         string? action = null)

@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using SenorArroz.Application.Common.Helpers;
+using SenorArroz.Application.Features.BankPayments;
 using SenorArroz.Domain.Entities;
 using SenorArroz.Domain.Enums;
 using SenorArroz.Domain.Exceptions;
@@ -37,7 +38,7 @@ public sealed partial class BankReconciliationService
     }
 
     public async Task<BankReconciliationRunStatus> RequestRunAsync(int bankId, DateOnly date, CancellationToken ct,
-        bool confirmMatches = false)
+        bool confirmMatches = false, bool confirmAmountGroups = false)
     {
         var branchId = await RunBranchAsync(bankId, date, ct);
         await using var transaction = await LockAsync(ct);
@@ -61,6 +62,7 @@ public sealed partial class BankReconciliationService
         {
             run.ConfirmRequestedById = user.Id;
             run.ReprocessExact = Roles.IsAdminOrSuperadmin(user.Role);
+            run.ConfirmAmountGroups = confirmAmountGroups;
             run.RequestedAt = clock.UtcNow;
         }
         await db.SaveChangesAsync(ct);
@@ -153,12 +155,108 @@ public sealed partial class BankReconciliationService
             await ConfirmRunPaymentsAsync(run, status.PaymentIds["ready"], confirmedBy, false, changes, ct, ensureAccess: false);
             if (run.ReprocessExact)
                 await ConfirmRunPaymentsAsync(run, status.ReopenedExactIds, confirmedBy, true, changes, ct, ensureAccess: false);
-            if (status.Reading == 0)
+            if (status.Reading == 0) await FinishRunAsync(run, confirmedBy, changes, ct);
+        }
+    }
+
+    private async Task FinishRunAsync(BankReconciliationRun run, int confirmedBy,
+        HashSet<BankReconciliationChange> changes, CancellationToken ct)
+    {
+        await using var transaction = await LockAsync(ct);
+        var current = await Runs.SingleOrDefaultAsync(x => x.Id == run.Id && x.RequestedAt == run.RequestedAt &&
+            x.ConfirmRequestedById == confirmedBy, ct);
+        if (current is null) return;
+        if (current.ConfirmAmountGroups)
+        {
+            if (!await db.Set<BankReconciliationMailbox>().AnyAsync(x => x.IsCaughtUp, ct))
             {
-                await Runs.Where(x => x.Id == run.Id && x.RequestedAt == run.RequestedAt && x.ConfirmRequestedById == confirmedBy)
-                    .ExecuteUpdateAsync(s => s.SetProperty(x => x.ConfirmRequestedById, (int?)null), ct);
+                db.ChangeTracker.Clear();
+                return;
+            }
+            await AssignAmountGroupsAsync(current, confirmedBy, changes, ct);
+        }
+        current.ConfirmRequestedById = null;
+        current.ConfirmAmountGroups = false;
+        await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+        db.ChangeTracker.Clear();
+    }
+
+    private async Task AssignAmountGroupsAsync(BankReconciliationRun run, int confirmedBy,
+        HashSet<BankReconciliationChange> changes, CancellationToken ct)
+    {
+        if (!Settings!.Banks.TryGetValue(run.BankId, out var account) ||
+            Settings.Banks.Any(x => x.Key != run.BankId && x.Value.LastFour == account.LastFour)) return;
+
+        var assignable = AssignableAlerts();
+        var alerts = await UnassignedAlerts().Where(a => a.Account == account.LastFour && a.OperationDate == run.PaymentDate)
+            .OrderBy(a => a.Minute).ThenBy(a => a.Id)
+            .Select(a => new { Alert = a, Assignable = assignable.Any(candidate => candidate.Id == a.Id) }).ToListAsync(ct);
+        if (alerts.Count == 0) return;
+
+        var amounts = alerts.Select(x => x.Alert.Amount).Distinct().ToArray();
+        var dayPayments = ScopedBankPayments(run).Where(p => amounts.Contains(p.Amount));
+        var ids = await dayPayments.Select(p => p.Id).OrderBy(id => id).ToArrayAsync(ct);
+        foreach (var id in ids) await LockPaymentAsync(id, ct);
+
+        var payments = await (from payment in dayPayments.Include(x => x.Bank).Include(x => x.Order)
+            join receipt in Receipts on payment.Id equals receipt.BankPaymentId into receipts
+            from receipt in receipts.DefaultIfEmpty()
+            where !payment.IsVerified || receipt == null || receipt.AlertId == null
+            orderby payment.Id
+            select new
+            {
+                Payment = payment,
+                Receipt = receipt,
+                FullOrder = payment.Amount == payment.Order.Total && !payment.Order.PaidInStoreCash &&
+                    !payment.Order.BankPayments.Any(p => p.Id != payment.Id) &&
+                    !payment.Order.AppPayments.Any(p => !p.IsReversed) && !payment.Order.Deposits.Any()
+            }).AsTracking().ToListAsync(ct);
+
+        var bankGroups = alerts.ToLookup(x => x.Alert.Amount);
+        foreach (var group in payments.GroupBy(x => x.Payment.Amount))
+        {
+            var bankGroup = bankGroups[group.Key].ToArray();
+            var deposits = bankGroup.Select(x => x.Alert).ToArray();
+            if (group.Count() != deposits.Length || bankGroup.Any(x => !x.Assignable) ||
+                deposits.Where(x => x.Reference != null).GroupBy(x => x.Reference).Any(x => x.Count() > 1) ||
+                group.Any(x => !x.FullOrder || x.Payment.IsVerified || x.Payment.Id > run.LastPaymentId ||
+                    !Eligible(x.Payment) || !SupportsAmountGroup(x.Receipt, deposits, account, run.PaymentDate))) continue;
+
+            var evidenceStillApplies = true;
+            foreach (var entry in group.Where(x => x.Receipt?.MessageId != null))
+            {
+                if (await WhatsAppEvidenceStillVisibleAsync(entry.Receipt!.MessageId, ct) &&
+                    await ReceiptStillAppliesAsync(entry.Payment, entry.Receipt, ct)) continue;
+                evidenceStillApplies = false;
+                break;
+            }
+            if (!evidenceStillApplies) continue;
+
+            foreach (var (entry, deposit) in group.Zip(deposits))
+            {
+                VerifyManually(entry.Payment, entry.Receipt, deposit.Id, confirmedBy, "manualAmountGroup");
+                changes.Add(Change(entry.Payment));
             }
         }
+    }
+
+    private static bool SupportsAmountGroup(BankPaymentReceipt? receipt, BankTransferAlert[] alerts,
+        ReconciliationAccount account, DateOnly date)
+    {
+        if (receipt is null) return true;
+        if (receipt.AutoBlocked || receipt.RequiresManualConfirmation || receipt.AlertId != null) return false;
+        if (receipt.MessageId is null) return true;
+        if (receipt.Status is not ("review" or "waitingAlert") ||
+            Reading(receipt) is not { Status: "completed" } reading ||
+            reading.OperationDate != date || reading.Amount != alerts[0].Amount) return false;
+
+        var reference = BankReconciliationRules.NormalizeReference(reading.Reference);
+        return alerts.All(alert =>
+            BankReconciliationRules.DestinationMatches(reading, account.LastFour, AsReading(alert),
+                account.DestinationKey, account.QrMerchantCode) &&
+            (BankReconciliationRules.NormalizeReference(alert.Reference) is not { } bankReference || bankReference == reference) &&
+            (reading.SourceAccountHash is null || alert.SourceAccountHash is null || reading.SourceAccountHash == alert.SourceAccountHash));
     }
 
     private async Task<int> RunBranchAsync(int bankId, DateOnly date, CancellationToken ct)
@@ -174,16 +272,18 @@ public sealed partial class BankReconciliationService
         return branchId;
     }
 
-    private IQueryable<BankPayment> RunPayments(BankReconciliationRun run)
+    private IQueryable<BankPayment> ScopedBankPayments(BankReconciliationRun run)
     {
         var from = ColombiaTimeHelper.ConvertColombiaToUtc(run.PaymentDate.ToDateTime(TimeOnly.MinValue));
         var until = ColombiaTimeHelper.ConvertColombiaToUtc(run.PaymentDate.AddDays(1).ToDateTime(TimeOnly.MinValue));
         return db.BankPayments.AsNoTracking().Where(p => p.BankId == run.BankId &&
             p.Bank.BranchId == run.BranchId && p.Bank.Active && p.Bank.Type == BankType.Normal &&
-            p.Order.BranchId == run.BranchId && p.CreatedAt >= from && p.CreatedAt < until &&
-            !p.IsAppSettlement && p.SourceReservationDepositId == null &&
-            p.Order.Type != OrderType.Reservation && p.Order.Status != OrderStatus.Cancelled);
+            p.Order.BranchId == run.BranchId && p.CreatedAt >= from && p.CreatedAt < until);
     }
+
+    private IQueryable<BankPayment> RunPayments(BankReconciliationRun run) => ScopedBankPayments(run)
+        .Where(p => !p.IsAppSettlement && p.SourceReservationDepositId == null &&
+            p.Order.Type != OrderType.Reservation && p.Order.Status != OrderStatus.Cancelled);
 
     private async Task<BankReconciliationRunStatus> RunStatusAsync(BankReconciliationRun run, CancellationToken ct)
     {

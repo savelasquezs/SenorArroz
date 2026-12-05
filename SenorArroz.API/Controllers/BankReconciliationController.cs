@@ -9,7 +9,8 @@ using SenorArroz.Shared.Models;
 
 namespace SenorArroz.API.Controllers;
 
-public sealed record BankReconciliationRunRequest(int BankId, DateOnly Date, bool ConfirmMatches = false);
+public sealed record BankReconciliationRunRequest(int BankId, DateOnly Date, bool ConfirmMatches = false,
+    bool ConfirmAmountGroups = false);
 public sealed record BankReconciliationRunConfirmRequest(int BankId, DateOnly Date, int[] PaymentIds, bool ExactReprocess = false);
 
 [ApiController]
@@ -30,7 +31,8 @@ public sealed class BankReconciliationController(BankReconciliationService recon
 
     [HttpPost("reprocess")]
     public async Task<ActionResult<BankReconciliationRunStatus>> Reprocess(BankReconciliationRunRequest request, CancellationToken ct) =>
-        Accepted(await reconciliation.RequestRunAsync(request.BankId, request.Date, ct, request.ConfirmMatches));
+        Accepted(await reconciliation.RequestRunAsync(request.BankId, request.Date, ct, request.ConfirmMatches,
+            request.ConfirmAmountGroups));
 
     [HttpGet("reprocess")]
     public async Task<ActionResult<BankReconciliationRunStatus>> ReprocessStatus(int bankId, DateOnly date, CancellationToken ct) =>

@@ -413,6 +413,58 @@ public sealed class BankReconciliationPostgreSqlTests
     }
 
     [BankReconciliationPostgreSqlFact]
+    public async Task Processing_balanced_amount_groups_confirms_complete_orders_and_keeps_unbalanced_or_mixed_groups_pending()
+    {
+        await using var database = await CreateDatabaseAsync();
+        await using var db = database.Context();
+        using var http = new HttpClient();
+        await SeedAsync(db);
+        var service = Service(db, http, automatic: false);
+        var day = new DateOnly(2026, 12, 3);
+        var orders = new (int Id, int Total, decimal Amount, bool Verified)[]
+        {
+            (20, 20000, 20000, false), (21, 20000, 20000, false), (22, 20000, 20000, false),
+            (23, 5000, 5000, false), (24, 30000, 30000, false), (25, 30000, 30000, false),
+            (26, 45000, 25000, false), (27, 18000, 18000, true), (28, 18000, 18000, false),
+            (29, 13000, 13000, false), (30, 13000, 13000, false), (31, 8000, 8000, false)
+        };
+        foreach (var order in orders)
+        {
+            db.Orders.Add(new Order { Id = order.Id, BranchId = 1, TakenById = 1, Total = order.Total,
+                Type = OrderType.Delivery, Status = OrderStatus.Delivered, StatusTimes = "{}" });
+            db.BankPayments.Add(new BankPayment { Id = order.Id, BankId = 1, OrderId = order.Id,
+                Amount = order.Amount, IsVerified = order.Verified, CreatedAt = Now });
+        }
+        var notices = new (decimal Amount, short Minute)[]
+        {
+            (20000, 721), (20000, 724), (20000, 726), (5000, 725), (30000, 727),
+            (25000, 728), (18000, 729), (13000, 731), (13000, 731), (8000, 733), (8000, 737)
+        };
+        for (var i = 0; i < notices.Length; i++)
+            db.Set<BankTransferAlert>().Add(new BankTransferAlert { MessageKey = $"group-{i}", Format = "direct",
+                Account = "1234", Amount = notices[i].Amount, OperationDate = day, Minute = notices[i].Minute });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        await service.RequestRunAsync(1, day, default, confirmMatches: true, confirmAmountGroups: true);
+        await using var workerDb = database.Context();
+        var worker = Service(workerDb, http, automatic: false);
+        Assert.Empty(await worker.ProcessAsync(default));
+        var changes = await worker.ProcessAsync(default);
+        Assert.Equal([20, 21, 22, 23], changes.Select(x => x.OrderId).Order().ToArray());
+        Assert.Empty(await worker.ProcessAsync(default));
+        var status = await service.GetRunAsync(1, day, default);
+        Assert.False(status.Confirming);
+        Assert.Equal([20, 21, 22, 23, 27], status.PaymentIds["verified"]);
+        var audit = await db.Set<BankReconciliationAudit>().Where(x => x.Action == "manualAmountGroup")
+            .OrderBy(x => x.BankPaymentId).ToListAsync();
+        Assert.Equal([20, 21, 22, 23], audit.Select(x => x.BankPaymentId).ToArray());
+        Assert.Equal(4, audit.Select(x => x.AlertId).Distinct().Count());
+        Assert.All(audit, x => Assert.Equal(1, x.UserId));
+        Assert.Equal(7, (await service.ListUnassignedAsync(1, day, 1, default)).TotalCount);
+    }
+
+    [BankReconciliationPostgreSqlFact]
     public async Task Confirming_ready_transfers_rechecks_conflicts_and_only_verified_rows_enter_the_verified_filter()
     {
         await using var database = await CreateDatabaseAsync();
@@ -1050,6 +1102,10 @@ public sealed class BankReconciliationPostgreSqlTests
             "Scripts", "add_bank_reconciliation_batch_confirmation.sql"));
         await db.Database.ExecuteSqlRawAsync(batchScript);
         await db.Database.ExecuteSqlRawAsync(batchScript);
+        var amountGroupsScript = await File.ReadAllTextAsync(Path.Combine(directory.FullName, "SenorArroz.Infrastructure",
+            "Scripts", "add_bank_reconciliation_amount_groups.sql"));
+        await db.Database.ExecuteSqlRawAsync(amountGroupsScript);
+        await db.Database.ExecuteSqlRawAsync(amountGroupsScript);
         return database;
     }
 
