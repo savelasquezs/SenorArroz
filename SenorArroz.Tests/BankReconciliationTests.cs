@@ -411,6 +411,10 @@ public sealed class BankReconciliationPostgreSqlTests
         using var http = new HttpClient();
         var service = Service(db, http, automatic: false);
         await db.BankPayments.Where(x => x.Id == 11).ExecuteDeleteAsync();
+        await db.Orders.Where(x => x.Id == 10)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.CreatedAt, Now.AddHours(-1)));
+        await db.Orders.Where(x => x.Id == 11)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.WhatsAppConversationId, (int?)null));
         await service.ProcessAsync(default);
         Assert.Equal("missingReceipt", (await service.DetailAsync(10, default))!.Status);
 
@@ -422,6 +426,48 @@ public sealed class BankReconciliationPostgreSqlTests
         Assert.True((await db.Set<BankPaymentReceipt>().SingleAsync()).IsInferred);
         await service.LinkAsync(10, 20, default);
         Assert.False((await db.Set<BankPaymentReceipt>().SingleAsync()).IsInferred);
+    }
+
+    [BankReconciliationPostgreSqlFact]
+    public async Task Delayed_payment_finds_the_photo_and_matches_the_operation_minute_instead_of_the_message_minute()
+    {
+        await using var database = await CreateDatabaseAsync();
+        await using var db = database.Context();
+        await SeedAsync(db);
+        await db.Orders.Where(x => x.Id == 10)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.CreatedAt, Now.AddHours(-4)));
+        await db.Orders.Where(x => x.Id == 11)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.WhatsAppConversationId, (int?)null));
+        await db.WhatsAppMessages.Where(x => x.Id == 21).ExecuteDeleteAsync();
+        await db.WhatsAppMessages.Where(x => x.Id == 20)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.Timestamp, Now.AddHours(-3).AddMinutes(2)));
+
+        using var http = new HttpClient();
+        var service = Service(db, http, automatic: false);
+        await service.ProcessAsync(default);
+        Assert.Equal(20, (await service.DetailAsync(10, default))!.MessageId);
+
+        var reading = JsonSerializer.Serialize(new ReceiptReading(29500m, "2026-12-03", "10:01",
+            null, "1234", "Ana María", "completed"));
+        await db.Set<BankPaymentReceipt>().Where(x => x.BankPaymentId == 10)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.ReadingJson, reading));
+        await AddAlertAsync(db, "operation-minute", 601);
+        await AddAlertAsync(db, "message-minute", 602);
+        await WakeAsync(db);
+        await service.ProcessAsync(default);
+
+        var proposed = (await service.DetailAsync(10, default))!;
+        Assert.Equal("proposed", proposed.Status);
+        Assert.Equal("amountMinute", proposed.Rule);
+        Assert.Equal("10:01", Assert.Single(proposed.Candidates, x => x.ExactMinute).Time);
+        Assert.False(proposed.IsVerified);
+
+        await db.Orders.Where(x => x.Id == 11)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.WhatsAppConversationId, 1)
+                .SetProperty(x => x.CreatedAt, Now.AddHours(-2)));
+        await WakeAsync(db);
+        await service.ProcessAsync(default);
+        Assert.Equal("receiptReview", (await service.DetailAsync(10, default))!.Status);
     }
 
     private static Task<int> WakeAsync(ApplicationDbContext db) =>

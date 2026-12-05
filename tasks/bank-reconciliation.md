@@ -3,7 +3,7 @@
 ## Piloto de Santander
 
 - [x] Reconocer transferencias directas, pagos por llave y QR en las alertas de Outlook.
-- [x] Proponer comprobantes de conversaciones vinculadas cuando haya una sola imagen entrante y un solo pago bancario reciente. La búsqueda considera dos horas alrededor del registro del pago. Cuando hay más de una opción, el cajero selecciona la imagen desde el chat.
+- [x] Proponer comprobantes del chat vinculado cuando la jornada tenga un solo pedido compatible, una sola imagen entrante y un solo pago del pedido. Si falta la imagen, revisar el día siguiente únicamente si el chat sigue sin otro pedido. La hora de registro del pago no acota esta búsqueda. Cuando hay más de una opción, el cajero selecciona la imagen desde el chat.
 - [x] Ofrecer candidatos por importe en **Verificar transferencias**. El nombre ordena sugerencias. La fecha y el minuto corresponden a la operación.
 - [x] Registrar una sola decisión por abono con auditoría. Mantener en revisión los anticipos, las liquidaciones de aplicaciones y los pagos con evidencia en conflicto.
 - [x] Validar el buzón real por Microsoft Graph y confirmar la importación del aviso del pedido 10778.
@@ -102,3 +102,8 @@ Las credenciales y las imágenes permanecen fuera de Git. El piloto usa los chat
 - Los contadores del lote filtran la lista por coincidencias listas para confirmar, pagos verificados, pendientes o en revisión. La lista conserva la paginación del servidor y el mismo alcance de banco, día de registro y sucursal.
 - **Confirmar coincidencias exactas** se ofrece al filtrar por listos. La acción requiere una confirmación del operador y vuelve a cotejar la evidencia visible, los candidatos rivales y la sincronización de Outlook. El check corresponde a `BankPayment.IsVerified`; una alerta tardía o ambigua puede devolver una propuesta a revisión.
 - El pedido `10732` tenía asociado un pago de COP 43.000 y una imagen de COP 28.000 del 27 de noviembre. Se confirmó que la imagen no correspondía a ese pago. El diálogo muestra ambos importes cuando detecta este caso.
+
+## Detección de comprobantes registrados con retraso
+
+- La fecha y hora de verificación provienen del comprobante y del aviso bancario. La fecha de registro del POS sigue sirviendo para seleccionar el lote y no reemplaza una fecha de operación ausente.
+- El pedido `10755` tenía una foto entrante a las 13:56 y un pago registrado a las 16:55 del 4 de diciembre. La ventana anterior de dos horas impedía descubrir la foto aunque ya existía un único aviso bancario de COP 37.000 con operación a las 13:56.

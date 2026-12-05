@@ -220,7 +220,8 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
     {
         const int limit = 32;
         var courierEnabled = Settings!.CourierLineId is not null;
-        var customerSince = clock.UtcNow.AddHours(-2);
+        var customerSince = ColombiaTimeHelper.ConvertColombiaToUtc(
+            ColombiaTimeHelper.ConvertUtcToColombiaCalendarDate(clock.UtcNow).AddDays(-1));
         var courierSince = clock.UtcNow.AddHours(-48);
         var mentioned = await RecentlyMentionedOrdersAsync(courierSince, ct);
         var configuredBanks = Settings!.Banks.Keys.ToArray();
@@ -228,7 +229,8 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
                 configuredBanks.Contains(payment.BankId) && !payment.IsVerified && !payment.IsAppSettlement &&
                 payment.SourceReservationDepositId == null && payment.Order.Status != OrderStatus.Cancelled &&
                 payment.Order.Type != OrderType.Reservation &&
-                ((payment.Order.WhatsAppConversationId != null && payment.CreatedAt >= customerSince) ||
+                ((payment.Order.WhatsAppConversationId != null &&
+                    (payment.Order.CreatedAt >= customerSince || payment.CreatedAt >= customerSince)) ||
                     (courierEnabled && payment.Order.DeliveryManId != null &&
                         payment.Order.Type == OrderType.Delivery && payment.Order.Status == OrderStatus.Delivered &&
                         (payment.CreatedAt >= courierSince || mentioned.Contains(payment.OrderId)))) &&
@@ -285,18 +287,30 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
     private async Task<WhatsAppMessage?> SingleImageAsync(BankPayment payment, CancellationToken ct)
     {
         if (payment.Order.WhatsAppConversationId is not int conversationId) return null;
-        var from = payment.CreatedAt.AddHours(-2);
-        var to = payment.CreatedAt.AddHours(2);
-        if (await db.BankPayments.AnyAsync(other => other.Id != payment.Id && other.CreatedAt >= from &&
-            other.CreatedAt <= to && !other.IsAppSettlement && other.SourceReservationDepositId == null &&
-            other.Order.Status != OrderStatus.Cancelled && other.Order.WhatsAppConversationId == conversationId, ct))
+        if (await db.BankPayments.AnyAsync(other => other.Id != payment.Id && other.OrderId == payment.OrderId &&
+            !other.IsAppSettlement && other.SourceReservationDepositId == null, ct))
             return null;
-        var images = await db.WhatsAppMessages.AsNoTracking().Where(x => x.ConversationId == conversationId &&
-            x.Timestamp >= from && x.Timestamp <= to && x.HiddenAt == null &&
+        var day = ColombiaTimeHelper.ConvertUtcToColombiaCalendarDate(payment.Order.CreatedAt);
+        var start = ColombiaTimeHelper.ConvertColombiaToUtc(day);
+        var nextDay = ColombiaTimeHelper.ConvertColombiaToUtc(day.AddDays(1));
+        var followingDay = ColombiaTimeHelper.ConvertColombiaToUtc(day.AddDays(2));
+        var competingOrders = db.Orders.AsNoTracking().Where(o => o.Id != payment.OrderId &&
+            o.WhatsAppConversationId == conversationId && o.Status != OrderStatus.Cancelled &&
+            o.Type != OrderType.Reservation && o.CreatedAt >= start);
+        if (await competingOrders.AnyAsync(o => o.CreatedAt < nextDay, ct)) return null;
+
+        var images = db.WhatsAppMessages.AsNoTracking().Where(x => x.ConversationId == conversationId &&
+            x.HiddenAt == null &&
             x.Direction == WhatsAppMessageDirection.Inbound && x.Type == WhatsAppMessageType.Image && x.MediaUrl != null &&
-            !x.Conversation.IsSupplier && (x.Conversation.OperationalBranchId ?? x.Conversation.BranchId) == payment.Order.BranchId)
+            !x.Conversation.IsSupplier && (x.Conversation.OperationalBranchId ?? x.Conversation.BranchId) == payment.Order.BranchId);
+        var candidates = await images.Where(x => x.Timestamp >= start && x.Timestamp < nextDay)
             .OrderBy(x => x.Id).Take(2).ToListAsync(ct);
-        return images.Count == 1 ? images[0] : null;
+        if (candidates.Count == 0 && !await competingOrders.AnyAsync(o => o.CreatedAt < followingDay, ct))
+        {
+            candidates = await images.Where(x => x.Timestamp >= nextDay && x.Timestamp < followingDay)
+                .OrderBy(x => x.Id).Take(2).ToListAsync(ct);
+        }
+        return candidates.Count == 1 ? candidates[0] : null;
     }
 
     private async Task<BankReconciliationChange?> ProcessOneAsync(int id, CancellationToken ct)
@@ -500,7 +514,7 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
     private Task<List<BankTransferAlert>> MatchingAmountAsync(BankPayment payment, ReceiptReading reading,
         ReconciliationAccount account, CancellationToken ct)
     {
-        var date = reading.OperationDate ?? DateOnly.FromDateTime(payment.CreatedAt.AddHours(-5));
+        if (reading.OperationDate is not DateOnly date) return Task.FromResult(new List<BankTransferAlert>());
         return Alerts.AsNoTracking().Where(x => x.Account == account.LastFour && x.Amount == payment.Amount &&
             x.OperationDate == date).ToListAsync(ct);
     }
