@@ -10,7 +10,7 @@ namespace SenorArroz.Infrastructure.Integrations;
 
 public sealed record BankReconciliationRunStatus(int BankId, DateOnly Date, bool Scanned,
     int Ready, int Pending, int Review, int Reading, int Verified, IReadOnlyDictionary<string, int[]> PaymentIds,
-    int[] ReopenedExactIds, bool Confirming);
+    int[] ReopenedExactIds, bool Confirming, DateTime? RequestedAt, int CompletedStages, bool WaitingForOutlook);
 
 public sealed record BankReconciliationRunConfirmation(int Confirmed, int Skipped, BankReconciliationRunStatus Run);
 public sealed record UnassignedBankAlert(int Id, decimal Amount, string Time, string? Payer, string Format);
@@ -55,6 +55,7 @@ public sealed partial class BankReconciliationService
             run.AfterPaymentId = 0;
             run.LastPaymentId = await RunPayments(run).Where(p => !p.IsVerified).MaxAsync(p => (int?)p.Id, ct) ?? 0;
             run.ReviewPaymentIds = [];
+            run.CompletedStages = 0;
             run.RequestedAt = clock.UtcNow;
             run.ScannedAt = run.LastPaymentId == 0 ? clock.UtcNow : null;
         }
@@ -63,6 +64,7 @@ public sealed partial class BankReconciliationService
             run.ConfirmRequestedById = user.Id;
             run.ReprocessExact = Roles.IsAdminOrSuperadmin(user.Role);
             run.ConfirmAmountGroups = confirmAmountGroups;
+            run.CompletedStages = 0;
             run.RequestedAt = clock.UtcNow;
         }
         await db.SaveChangesAsync(ct);
@@ -152,29 +154,49 @@ public sealed partial class BankReconciliationService
         {
             if (run.ConfirmRequestedById is not int confirmedBy) continue;
             var status = await RunStatusAsync(run, ct);
+            if (status.Reading == 0)
+            {
+                await AdvanceRunAsync(run, 3, ct);
+                if (run.ConfirmAmountGroups && !await OutlookCaughtUpAsync(ct)) continue;
+            }
             await ConfirmRunPaymentsAsync(run, status.PaymentIds["ready"], confirmedBy, false, changes, ct, ensureAccess: false);
             if (run.ReprocessExact)
                 await ConfirmRunPaymentsAsync(run, status.ReopenedExactIds, confirmedBy, true, changes, ct, ensureAccess: false);
-            if (status.Reading == 0) await FinishRunAsync(run, confirmedBy, changes, ct);
+            if (status.Reading > 0) continue;
+
+            await AdvanceRunAsync(run, 4, ct);
+            var amounts = run.ConfirmAmountGroups ? await FindBalancedAmountsAsync(run, ct) : [];
+            await AdvanceRunAsync(run, 5, ct);
+            await FinishRunAsync(run, confirmedBy, amounts, changes, ct);
         }
     }
 
-    private async Task FinishRunAsync(BankReconciliationRun run, int confirmedBy,
+    private IQueryable<BankReconciliationRun> ActiveRun(BankReconciliationRun run) =>
+        Runs.Where(x => x.Id == run.Id && x.RequestedAt == run.RequestedAt && x.ConfirmRequestedById == run.ConfirmRequestedById);
+
+    private Task<int> AdvanceRunAsync(BankReconciliationRun run, short completedStages, CancellationToken ct) =>
+        ActiveRun(run).Where(x => x.CompletedStages < completedStages)
+            .ExecuteUpdateAsync(set => set.SetProperty(x => x.CompletedStages, completedStages), ct);
+
+    private Task<bool> OutlookCaughtUpAsync(CancellationToken ct) =>
+        db.Set<BankReconciliationMailbox>().AnyAsync(x => x.IsCaughtUp, ct);
+
+    private async Task FinishRunAsync(BankReconciliationRun run, int confirmedBy, decimal[] amounts,
         HashSet<BankReconciliationChange> changes, CancellationToken ct)
     {
         await using var transaction = await LockAsync(ct);
-        var current = await Runs.SingleOrDefaultAsync(x => x.Id == run.Id && x.RequestedAt == run.RequestedAt &&
-            x.ConfirmRequestedById == confirmedBy, ct);
+        var current = await ActiveRun(run).SingleOrDefaultAsync(ct);
         if (current is null) return;
         if (current.ConfirmAmountGroups)
         {
-            if (!await db.Set<BankReconciliationMailbox>().AnyAsync(x => x.IsCaughtUp, ct))
+            if (!await OutlookCaughtUpAsync(ct))
             {
                 db.ChangeTracker.Clear();
                 return;
             }
-            await AssignAmountGroupsAsync(current, confirmedBy, changes, ct);
+            if (amounts.Length > 0) await AssignAmountGroupsAsync(current, confirmedBy, amounts, changes, ct);
         }
+        current.CompletedStages = 6;
         current.ConfirmRequestedById = null;
         current.ConfirmAmountGroups = false;
         await db.SaveChangesAsync(ct);
@@ -182,19 +204,34 @@ public sealed partial class BankReconciliationService
         db.ChangeTracker.Clear();
     }
 
-    private async Task AssignAmountGroupsAsync(BankReconciliationRun run, int confirmedBy,
-        HashSet<BankReconciliationChange> changes, CancellationToken ct)
+    private async Task<decimal[]> FindBalancedAmountsAsync(BankReconciliationRun run, CancellationToken ct)
     {
         if (!Settings!.Banks.TryGetValue(run.BankId, out var account) ||
-            Settings.Banks.Any(x => x.Key != run.BankId && x.Value.LastFour == account.LastFour)) return;
+            Settings.Banks.Any(x => x.Key != run.BankId && x.Value.LastFour == account.LastFour)) return [];
 
-        var assignable = AssignableAlerts();
         var alerts = await UnassignedAlerts().Where(a => a.Account == account.LastFour && a.OperationDate == run.PaymentDate)
+            .GroupBy(a => a.Amount).Select(g => new { Amount = g.Key, Count = g.Count() })
+            .ToDictionaryAsync(g => g.Amount, g => g.Count, ct);
+        if (alerts.Count == 0) return [];
+
+        var amounts = alerts.Keys.ToArray();
+        var payments = await ScopedBankPayments(run).Where(p => amounts.Contains(p.Amount) &&
+                (!p.IsVerified || !Receipts.Any(r => r.BankPaymentId == p.Id && r.AlertId != null)))
+            .GroupBy(p => p.Amount).Select(g => new { Amount = g.Key, Count = g.Count() }).ToListAsync(ct);
+        return payments.Where(p => alerts[p.Amount] == p.Count).Select(p => p.Amount).ToArray();
+    }
+
+    private async Task AssignAmountGroupsAsync(BankReconciliationRun run, int confirmedBy, decimal[] amounts,
+        HashSet<BankReconciliationChange> changes, CancellationToken ct)
+    {
+        var account = Settings!.Banks[run.BankId];
+        var assignable = AssignableAlerts();
+        var alerts = await UnassignedAlerts().Where(a => a.Account == account.LastFour && a.OperationDate == run.PaymentDate &&
+                amounts.Contains(a.Amount))
             .OrderBy(a => a.Minute).ThenBy(a => a.Id)
             .Select(a => new { Alert = a, Assignable = assignable.Any(candidate => candidate.Id == a.Id) }).ToListAsync(ct);
         if (alerts.Count == 0) return;
 
-        var amounts = alerts.Select(x => x.Alert.Amount).Distinct().ToArray();
         var dayPayments = ScopedBankPayments(run).Where(p => amounts.Contains(p.Amount));
         var ids = await dayPayments.Select(p => p.Id).OrderBy(id => id).ToArrayAsync(ct);
         foreach (var id in ids) await LockPaymentAsync(id, ct);
@@ -307,11 +344,14 @@ public sealed partial class BankReconciliationService
             ["ready"] = InGroup("ready"), ["verified"] = InGroup("verified"),
             ["pending"] = InGroup("pending"), ["review"] = InGroup("review")
         };
+        var confirming = run.ConfirmRequestedById is not null;
+        var completedStages = run.ScannedAt is null ? 1 : confirming ? Math.Max(2, (int)run.CompletedStages) : 6;
+        var waitingForOutlook = confirming && run.ConfirmAmountGroups && completedStages >= 3 && !await OutlookCaughtUpAsync(ct);
         return new(run.BankId, run.PaymentDate, run.ScannedAt is not null, paymentIds["ready"].Length,
             paymentIds["pending"].Length, paymentIds["review"].Length,
             states.Count(x => x.Id <= run.LastPaymentId && x.State == "pending"),
             paymentIds["verified"].Length, paymentIds, states.Where(x => x.ReopenedExact).Select(x => x.Id).Order().ToArray(),
-            run.ConfirmRequestedById is not null);
+            confirming, run.Id == 0 ? null : run.RequestedAt, completedStages, waitingForOutlook);
     }
 
     private static string Group(string state) => state switch

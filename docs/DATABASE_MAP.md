@@ -276,7 +276,7 @@ El mapping reside exclusivamente en `WompiPaymentConfigurations.cs` mediante Flu
 | BankTransferAlert | Sí | Abonos autenticados de Outlook, con deduplicación por mensaje y evidencia bancaria |
 | BankPaymentReceipt | Sí | Comprobante y abono utilizados por un pago. `receipt_deliveryman_id` identifica la evidencia enviada desde un chat del domiciliario. `requires_manual_confirmation` conserva la solicitud de confirmar de nuevo después de desverificar |
 | BankReconciliationMailbox | Sí | Suscripción, cursor incremental y credencial OAuth protegida |
-| BankReconciliationRun | Sí | Solicitud durable de reproceso y cursor por sucursal, banco y fecha de registro |
+| BankReconciliationRun | Sí | Solicitud durable de reproceso, cursor y avance de etapas por sucursal, banco y fecha de registro. `completed_stages` registra el último hito del worker |
 | BankReconciliationAudit | Sí | Historial de asociaciones, verificaciones y cambios de pago |
 | CashClosureInformalLoan | Sí | Desde cierre de caja o préstamo |
 | CashVaultMovement | Sí | Desde `Branch.TenantId` |

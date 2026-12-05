@@ -446,15 +446,26 @@ public sealed class BankReconciliationPostgreSqlTests
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
 
-        await service.RequestRunAsync(1, day, default, confirmMatches: true, confirmAmountGroups: true);
+        var queued = await service.RequestRunAsync(1, day, default, confirmMatches: true, confirmAmountGroups: true);
+        Assert.Equal(1, queued.CompletedStages);
+        Assert.Equal(Now, queued.RequestedAt);
+        await db.Set<BankReconciliationMailbox>().ExecuteUpdateAsync(s => s.SetProperty(x => x.IsCaughtUp, false));
         await using var workerDb = database.Context();
         var worker = Service(workerDb, http, automatic: false);
         Assert.Empty(await worker.ProcessAsync(default));
+        Assert.Empty(await worker.ProcessAsync(default));
+        var waiting = await service.GetRunAsync(1, day, default);
+        Assert.True(waiting.Confirming);
+        Assert.True(waiting.WaitingForOutlook);
+        Assert.Equal(3, waiting.CompletedStages);
+        await db.Set<BankReconciliationMailbox>().ExecuteUpdateAsync(s => s.SetProperty(x => x.IsCaughtUp, true));
         var changes = await worker.ProcessAsync(default);
         Assert.Equal([20, 21, 22, 23], changes.Select(x => x.OrderId).Order().ToArray());
         Assert.Empty(await worker.ProcessAsync(default));
         var status = await service.GetRunAsync(1, day, default);
         Assert.False(status.Confirming);
+        Assert.False(status.WaitingForOutlook);
+        Assert.Equal(6, status.CompletedStages);
         Assert.Equal([20, 21, 22, 23, 27], status.PaymentIds["verified"]);
         var audit = await db.Set<BankReconciliationAudit>().Where(x => x.Action == "manualAmountGroup")
             .OrderBy(x => x.BankPaymentId).ToListAsync();
@@ -1157,6 +1168,10 @@ public sealed class BankReconciliationPostgreSqlTests
             "Scripts", "add_bank_reconciliation_amount_groups.sql"));
         await db.Database.ExecuteSqlRawAsync(amountGroupsScript);
         await db.Database.ExecuteSqlRawAsync(amountGroupsScript);
+        var progressScript = await File.ReadAllTextAsync(Path.Combine(directory.FullName, "SenorArroz.Infrastructure",
+            "Scripts", "add_bank_reconciliation_run_progress.sql"));
+        await db.Database.ExecuteSqlRawAsync(progressScript);
+        await db.Database.ExecuteSqlRawAsync(progressScript);
         return database;
     }
 
