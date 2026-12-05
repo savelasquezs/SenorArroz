@@ -128,7 +128,6 @@ public class PrintTicketPayloadBuilderTests
             AddressAdditionalInfo = "Casa azul",
             NeighborhoodName = "Centro",
             Subtotal = 40000,
-            Total = 45000,
             DeliveryFee = 5000,
             Notes = "Nota general",
             ReservedFor = reservedFor,
@@ -145,23 +144,12 @@ public class PrintTicketPayloadBuilderTests
                     Notes = "Sin cebolla",
                 },
             ],
-            BankPayments =
-            [
-                new DeliveryPrintBankPaymentSnapshot
-                {
-                    BankName = "Banco",
-                    Amount = 10000,
-                    IsVerified = true,
-                },
-            ],
-            AppPayments =
-            [
-                new DeliveryPrintAppPaymentSnapshot
-                {
-                    AppName = "App",
-                    Amount = 5000,
-                },
-            ],
+            PaymentOrder = new Order
+            {
+                Total = 45000,
+                BankPayments = [new BankPayment { Bank = new Bank { Name = "Banco" }, Amount = 10000, IsVerified = true }],
+                AppPayments = [new AppPayment { App = new App { Name = "App" }, Amount = 5000 }],
+            },
         };
 
         var order = DeliveryPrintPayloadBuilder
@@ -189,7 +177,7 @@ public class PrintTicketPayloadBuilderTests
                     BranchId = 1,
                     Status = OrderStatus.OnTheWay,
                     Type = OrderType.Delivery,
-                    Total = 1000,
+                    PaymentOrder = new Order { Total = 1000 },
                     CreatedAt = DateTime.UtcNow,
                 },
             ],

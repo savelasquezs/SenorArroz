@@ -18,18 +18,34 @@ namespace SenorArroz.Tests;
 public class PrintQueueServiceTests
 {
     [Fact]
-    public async Task Delivery_job_is_saved_before_notification()
+    public async Task Delivery_job_saves_outstanding_cash_before_notification()
     {
         await using var db = CreateDb();
         SeedDelivery(db);
+        var order = await db.Orders.SingleAsync();
+        order.Total = 378000;
+        order.PaidInStoreCash = true;
+        order.PaidInStoreCashAmount = 3000;
+        var bank = new Bank { Name = "Banco", BranchId = order.BranchId };
+        db.ReservationDeposits.AddRange(
+            new ReservationDeposit { Id = 56, OrderId = order.Id, BranchId = order.BranchId, Bank = bank, Amount = 50000 },
+            new ReservationDeposit { Id = 57, OrderId = order.Id, BranchId = order.BranchId, IsEffective = true, CashAppliedToOrder = true, Amount = 3000 });
+        db.BankPayments.Add(new BankPayment
+        {
+            OrderId = order.Id, Bank = bank, Amount = 50000, IsVerified = true, SourceReservationDepositId = 56,
+        });
+        await db.SaveChangesAsync();
         var notifier = new RecordingNotifier(db);
         var service = CreateService(db, notifier);
 
-        var job = await service.EnqueueDeliveryAsync(1, [10]);
+        var job = await service.EnqueueDeliveryAsync(1, [10], deliverymanUserId: 5);
 
         Assert.True(job.Id > 0);
         Assert.Equal(job.Id, notifier.JobId);
         Assert.True(notifier.JobWasPersistedWhenCalled);
+        var payload = JsonSerializer.Deserialize<PrintTicketPayloadBatchV1>(
+            job.PayloadJson, new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+        Assert.Equal(325000, Assert.Single(payload.Orders).Totals.CashToCollect);
     }
 
     [Fact]
@@ -98,7 +114,7 @@ public class PrintQueueServiceTests
 
     [PostgreSqlIntegrationFact]
     [Trait("Category", "PostgreSqlIntegration")]
-    public async Task Kitchen_enqueue_queries_batch_loyalty_and_notes_on_PostgreSql()
+    public async Task Kitchen_and_delivery_enqueue_use_the_same_outstanding_cash_on_PostgreSql()
     {
         await using var postgres = new PostgreSqlBuilder("postgres:16-alpine").Build();
         await postgres.StartAsync();
@@ -122,7 +138,7 @@ public class PrintQueueServiceTests
         db.Customers.Add(customer);
         db.BranchPrintSettings.Add(new BranchPrintSettings
         {
-            BranchId = branch.Id, EnableKitchenJobs = true,
+            BranchId = branch.Id, EnableKitchenJobs = true, EnableDeliveryJobs = true,
         });
         db.LoyaltyCycleSteps.Add(new LoyaltyCycleStep
         {
@@ -134,6 +150,7 @@ public class PrintQueueServiceTests
             BranchId = branch.Id, TakenById = cashier.Id, CustomerId = customer.Id,
             Status = OrderStatus.Taken, Type = OrderType.Onsite,
             Notes = "Sin cebolla", StatusTimes = "{}", CreatedAt = DateTime.UtcNow,
+            Total = 30000, PaidInStoreCash = true, PaidInStoreCashAmount = 3000,
         };
         db.Orders.AddRange(order, new Order
         {
@@ -142,15 +159,27 @@ public class PrintQueueServiceTests
             StatusTimes = "{}", CreatedAt = DateTime.UtcNow,
         });
         await db.SaveChangesAsync();
+        db.ReservationDeposits.Add(new ReservationDeposit
+        {
+            OrderId = order.Id, BranchId = branch.Id, ReceivedById = cashier.Id,
+            ReceivedAt = DateTime.UtcNow, IsEffective = true, Amount = 2000,
+        });
+        await db.SaveChangesAsync();
 
-        var job = await CreateService(db, new RecordingNotifier(db))
-            .EnqueueAsync(branch.Id, PrintJobKind.Kitchen, [order.Id]);
+        var service = CreateService(db, new RecordingNotifier(db));
+        var job = await service.EnqueueAsync(branch.Id, PrintJobKind.Kitchen, [order.Id]);
         var payload = JsonSerializer.Deserialize<PrintTicketPayloadBatchV1>(
             job.PayloadJson, new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
         var printed = Assert.Single(payload.Orders);
         Assert.Equal("Sin cebolla", printed.OrderNotes);
         Assert.Equal(1, printed.LoyaltyDeliveredCount);
         Assert.Equal("Premio", printed.LoyaltyNextRewardLabel);
+        Assert.Equal(25000, printed.Totals.CashToCollect);
+
+        var delivery = await service.EnqueueDeliveryAsync(branch.Id, [order.Id]);
+        var deliveryPayload = JsonSerializer.Deserialize<PrintTicketPayloadBatchV1>(
+            delivery.PayloadJson, new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+        Assert.Equal(printed.Totals.CashToCollect, Assert.Single(deliveryPayload.Orders).Totals.CashToCollect);
     }
 
     private static ApplicationDbContext CreateDb()
