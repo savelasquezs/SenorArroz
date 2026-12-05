@@ -361,7 +361,97 @@ public sealed class BankReconciliationPostgreSqlTests
         await db.SaveChangesAsync();
     }
 
-    private static BankReconciliationService Service(ApplicationDbContext db, HttpClient http, bool automatic)
+    [BankReconciliationPostgreSqlFact]
+    public async Task Courier_suffix_includes_verified_orders_and_batch_resumes_without_double_claiming()
+    {
+        await using var database = await CreateDatabaseAsync();
+        await using var db = database.Context();
+        await SeedAsync(db);
+        await SeedCourierAsync(db);
+        var order = await db.Orders.SingleAsync(o => o.Id == 10);
+        db.Orders.Add(new Order { Id = 110, BranchId = 1, TakenById = 1, DeliveryManId = 2,
+            Type = OrderType.Delivery, Status = OrderStatus.Delivered, StatusTimes = "{}", CreatedAt = order.CreatedAt });
+        db.BankPayments.Add(new BankPayment { Id = 110, BankId = 1, OrderId = 110, Amount = 29500,
+            CreatedAt = Now, IsVerified = true, VerifiedAt = Now.AddHours(-1) });
+        await db.SaveChangesAsync();
+        using var http = new HttpClient();
+        var service = Service(db, http, automatic: false, courier: true);
+        var ambiguous = (await service.DetailAsync(10, default))!;
+        Assert.Equal(3, ambiguous.CourierConversationId);
+        Assert.Equal("courierReview", ambiguous.Status);
+        var day = new DateOnly(2026, 12, 3);
+        Assert.False((await service.RequestRunAsync(1, day, default)).Scanned);
+        await service.RequestRunAsync(1, day, default);
+        Assert.Single(await db.Set<BankReconciliationRun>().ToListAsync());
+
+        await using var workerDb = database.Context();
+        var worker = Service(workerDb, http, automatic: false, courier: true);
+        await worker.ProcessAsync(default);
+        var result = (await service.GetRunAsync(1, day, default))!;
+        Assert.True(result.Scanned);
+        Assert.Equal(1, result.Review);
+        Assert.Empty(await db.Set<BankPaymentReceipt>().ToListAsync());
+
+        await db.WhatsAppMessages.Where(m => m.Id == 30).ExecuteUpdateAsync(s => s.SetProperty(m => m.TextBody, "Pedido #010"));
+        db.ChangeTracker.Clear();
+        await service.RequestRunAsync(1, day, default);
+        await worker.ProcessAsync(default);
+        var receipt = Assert.Single(await db.Set<BankPaymentReceipt>().AsNoTracking().ToListAsync());
+        Assert.Equal(2, receipt.ReceiptDeliverymanId);
+        await StoreReadingAsync(db, 10);
+        await AddAlertAsync(db, "courier", 729);
+        await WakeAsync(db);
+        await worker.ProcessAsync(default);
+        result = (await service.GetRunAsync(1, day, default))!;
+        Assert.Equal(1, result.Ready);
+        Assert.False((await db.BankPayments.AsNoTracking().SingleAsync(p => p.Id == 10)).IsVerified);
+    }
+
+    [BankReconciliationPostgreSqlFact]
+    public async Task Shared_courier_phone_uses_the_message_shift_and_reassignment_invalidates_inference()
+    {
+        await using var database = await CreateDatabaseAsync();
+        await using var db = database.Context();
+        await SeedAsync(db);
+        await SeedCourierAsync(db);
+        db.Set<DeliveryWorkPhone>().Add(new DeliveryWorkPhone { BranchId = 1, Phone = "573000000002", DeviceInstallationId = "shared-test" });
+        db.DeliveryWorkSessions.Add(new DeliveryWorkSession { BranchId = 1, DeliverymanId = 2, DeviceInstallationId = "shared-test",
+            StartedAt = Now.AddHours(-1), EndedAt = Now.AddMinutes(1), AutoCloseAt = Now.AddHours(3) });
+        await db.SaveChangesAsync();
+        using var http = new HttpClient();
+        var service = Service(db, http, automatic: false, courier: true);
+        Assert.Equal(3, (await service.DetailAsync(10, default))!.CourierConversationId);
+        await service.ProcessAsync(default);
+        Assert.Equal(2, (await db.Set<BankPaymentReceipt>().SingleAsync()).ReceiptDeliverymanId);
+        var order = await db.Orders.SingleAsync(o => o.Id == 10);
+        order.TouchDeliveryManAssignedAtUtc(Now.AddMinutes(2));
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        await WakeAsync(db);
+        await service.ProcessAsync(default);
+        Assert.Equal("courierReview", (await service.DetailAsync(10, default))!.Status);
+    }
+
+    private static async Task SeedCourierAsync(ApplicationDbContext db)
+    {
+        db.Users.Add(new User { Id = 2, BranchId = 1, Name = "Domiciliario", Email = "driver@example.test",
+            Phone = "3000000002", PasswordHash = "hash", Role = UserRole.Deliveryman, Active = true });
+        db.WhatsAppBranchSettings.Add(new WhatsAppBranchSetting { Id = 3, BranchId = 1, PhoneNumberId = "pilot-line",
+            CoexistenceEnabled = true, IsActive = true });
+        db.WhatsAppConversations.Add(new WhatsAppConversation { Id = 3, BranchId = 1, BranchLineId = 3, PhoneNumber = "573000000002" });
+        db.WhatsAppMessages.Add(new WhatsAppMessage { Id = 30, ConversationId = 3, Type = WhatsAppMessageType.Image,
+            Direction = WhatsAppMessageDirection.Inbound, MediaUrl = "https://example.test/30", TextBody = "Pedido 10", Timestamp = Now });
+        var order = await db.Orders.SingleAsync(o => o.Id == 10);
+        order.Type = OrderType.Delivery;
+        order.Status = OrderStatus.Delivered;
+        order.DeliveryManId = 2;
+        order.WhatsAppConversationId = null;
+        await db.SaveChangesAsync();
+        await db.Orders.Where(o => o.Id == 10).ExecuteUpdateAsync(s => s.SetProperty(o => o.CreatedAt, Now.Date.AddHours(4)));
+        db.ChangeTracker.Clear();
+    }
+
+    private static BankReconciliationService Service(ApplicationDbContext db, HttpClient http, bool automatic, bool courier = false)
     {
         var branch = new Mock<IBranchContext>();
         branch.SetupGet(x => x.EffectiveBranchId).Returns(1);
@@ -369,7 +459,8 @@ public sealed class BankReconciliationPostgreSqlTests
         {
             Tenants = new() { [1] = new()
             {
-                Enabled = true, Banks = new() { [1] = new() { LastFour = "1234", AutomaticFormats = automatic ? ["direct"] : [] } }
+                Enabled = true, CourierLineId = courier ? 3 : null,
+                Banks = new() { [1] = new() { LastFour = "1234", AutomaticFormats = automatic ? ["direct"] : [] } }
             } }
         }), Options.Create(new FirebaseStorageOptions()), Mock.Of<IFirebaseGcsStorage>(),
             new OpenAiProvider(http, NullLogger<OpenAiProvider>.Instance), Mock.Of<IAiApiKeyProvider>(), new TestClock());
@@ -410,7 +501,7 @@ public sealed class BankReconciliationPostgreSqlTests
         await using var db = database.Context();
         await db.Database.EnsureCreatedAsync();
         await db.Database.ExecuteSqlRawAsync("""
-            DROP TABLE bank_payment_receipt, bank_transfer_alert, bank_reconciliation_mailbox, bank_reconciliation_audit;
+            DROP TABLE bank_payment_receipt, bank_transfer_alert, bank_reconciliation_mailbox, bank_reconciliation_audit, bank_reconciliation_run;
             CREATE SCHEMA IF NOT EXISTS app;
             CREATE OR REPLACE FUNCTION app.current_tenant_id() RETURNS integer LANGUAGE sql STABLE
               AS 'SELECT NULLIF(current_setting(''app.current_tenant_id'',true),'''')::integer';
@@ -422,6 +513,10 @@ public sealed class BankReconciliationPostgreSqlTests
         var script = await File.ReadAllTextAsync(Path.Combine(directory.FullName, "SenorArroz.Infrastructure", "Scripts", "add_bank_reconciliation.sql"));
         await db.Database.ExecuteSqlRawAsync(script);
         await db.Database.ExecuteSqlRawAsync(script);
+        var courierScript = await File.ReadAllTextAsync(Path.Combine(directory.FullName, "SenorArroz.Infrastructure",
+            "Scripts", "add_bank_reconciliation_couriers.sql"));
+        await db.Database.ExecuteSqlRawAsync(courierScript);
+        await db.Database.ExecuteSqlRawAsync(courierScript);
         return database;
     }
 

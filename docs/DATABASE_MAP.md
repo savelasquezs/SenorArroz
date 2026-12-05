@@ -268,8 +268,9 @@ El mapping reside exclusivamente en `WompiPaymentConfigurations.cs` mediante Flu
 | CashRegisterClosure | Sí | Desde `Branch.TenantId` |
 | CashClosureBankReconciliation | Sí | Desde cierre de caja |
 | BankTransferAlert | Sí | Abonos autenticados de Outlook, con deduplicación por mensaje y evidencia bancaria |
-| BankPaymentReceipt | Sí | Comprobante y abono utilizados por un pago. Conserva el uso cuando el pago se elimina |
+| BankPaymentReceipt | Sí | Comprobante y abono utilizados por un pago. `receipt_deliveryman_id` identifica la evidencia enviada desde un chat del domiciliario. Conserva el uso cuando el pago se elimina |
 | BankReconciliationMailbox | Sí | Suscripción, cursor incremental y credencial OAuth protegida |
+| BankReconciliationRun | Sí | Solicitud durable de reproceso y cursor por sucursal, banco y fecha de registro |
 | BankReconciliationAudit | Sí | Historial de asociaciones, verificaciones y cambios de pago |
 | CashClosureInformalLoan | Sí | Desde cierre de caja o préstamo |
 | CashVaultMovement | Sí | Desde `Branch.TenantId` |

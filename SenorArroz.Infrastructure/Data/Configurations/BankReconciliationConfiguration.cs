@@ -11,6 +11,8 @@ internal static partial class BankReconciliationConfiguration
     {
         Map<BankTransferAlert>(model, "bank_transfer_alert");
         Map<BankPaymentReceipt>(model, "bank_payment_receipt");
+        Map<BankReconciliationRun>(model, "bank_reconciliation_run");
+        model.Entity<BankReconciliationRun>().HasIndex(x => new { x.TenantId, x.BranchId, x.BankId, x.PaymentDate }).IsUnique();
         Map<BankReconciliationMailbox>(model, "bank_reconciliation_mailbox");
         model.Entity<BankReconciliationMailbox>().Property(x => x.OAuthStateHash).HasColumnName("oauth_state_hash");
         model.Entity<BankReconciliationMailbox>().Property(x => x.OAuthExpiresAt).HasColumnName("oauth_expires_at");

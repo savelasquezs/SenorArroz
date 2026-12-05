@@ -28,6 +28,19 @@ public sealed class BankPaymentReceipt : TenantOwnedEntity
     public DateTime NextCheckAt { get; set; }
     public bool AutoBlocked { get; set; }
     public bool IsInferred { get; set; }
+    public int? ReceiptDeliverymanId { get; set; }
+}
+
+public sealed class BankReconciliationRun : TenantOwnedEntity
+{
+    public int BranchId { get; set; }
+    public int BankId { get; set; }
+    public DateOnly PaymentDate { get; set; }
+    public int AfterPaymentId { get; set; }
+    public int LastPaymentId { get; set; }
+    public int[] ReviewPaymentIds { get; set; } = [];
+    public DateTime RequestedAt { get; set; }
+    public DateTime? ScannedAt { get; set; }
 }
 
 public sealed class BankReconciliationMailbox : TenantOwnedEntity

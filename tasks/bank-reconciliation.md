@@ -6,11 +6,11 @@
 - [x] Proponer comprobantes de conversaciones vinculadas cuando haya una sola imagen entrante y un solo pago bancario reciente. La búsqueda considera dos horas alrededor del registro del pago. Cuando hay más de una opción, el cajero selecciona la imagen desde el chat.
 - [x] Ofrecer candidatos por importe en **Verificar transferencias**. El nombre ordena sugerencias. La fecha y el minuto corresponden a la operación.
 - [x] Registrar una sola decisión por abono con auditoría. Mantener en revisión los anticipos, las liquidaciones de aplicaciones y los pagos con evidencia en conflicto.
-- [ ] Validar el buzón y la carpeta reales con consentimiento de Microsoft Graph. Confirmar qué encabezados devuelve Outlook.com en el buzón.
+- [x] Validar el buzón real por Microsoft Graph y confirmar la importación del aviso del pedido 10778.
 - [x] Cruzar el 3 de diciembre de 2026 los chats de Santander con las alertas de Outlook en modo observación.
-- [ ] Validar el lector visual del backend con una credencial funcional de OpenAI. El servicio devolvió HTTP 401 y la reproducción usó OCR local.
+- [x] Validar el lector visual del backend con la credencial actual de OpenAI y un comprobante sintético.
 - [ ] Medir los aciertos y los casos pendientes durante la operación del piloto.
-- [ ] Solicitar aprobación para aplicar el SQL y habilitar cualquier operación en producción.
+- [ ] Solicitar aprobación para activar la confirmación automática en producción después de la aceptación.
 
 ## Pruebas del 3 de diciembre de 2026
 
@@ -72,6 +72,19 @@ Las credenciales y las imágenes permanecen fuera de Git. El piloto usa los chat
 ## Diagnóstico de autorización
 
 - Outlook del piloto usa una cuenta personal. El backend pide el consentimiento delegado `Mail.Read`, `User.Read` y `offline_access`. `Mail.Read` cubre el buzón y la configuración del piloto acota la lectura a la carpeta elegida.
-- El registro inicial devolvía `AADSTS16000` porque la cuenta personal no tenía un directorio propio. Se creó el directorio y ahora está registrada la aplicación Web **Señor Arroz - Conciliación Santander** para cuentas personales, con `Mail.Read` y `User.Read` delegados. El consentimiento y la validación del buzón siguen pendientes.
+- El registro inicial devolvía `AADSTS16000` porque la cuenta personal no tenía un directorio propio. Se creó el directorio y se registró la aplicación Web **Señor Arroz - Conciliación Santander** para cuentas personales, con `Mail.Read` y `User.Read` delegados.
 - Para el backend público actual de Railway, la redirección Web que debe registrarse en Microsoft Entra es `https://senorarrozapi.up.railway.app/api/bankpayments/reconciliation/outlook/callback` si el piloto se sirve desde ese entorno. El consentimiento se inicia cuando la ruta esté desplegada y la aplicación esté configurada.
 - Prueba del 4 de diciembre de 2026. La credencial configurada como `OPENAI_API_KEY` en el servicio `SenorArroz` devolvió `401 invalid_api_key` al consultar el modelo `gpt-6.1-terra`. La corrección es reemplazar la variable de servidor con una clave activa del proyecto de OpenAI que se usará para el piloto y validar `POST /v1/chat/completions` con un comprobante sintético.
+
+## Verificación en producción del 4 de diciembre de 2026
+
+- El callback de Microsoft Graph devolvió HTTP 200 a las 21:10 de Bogotá. El buzón quedó autorizado, al día por consulta delta y con una suscripción activa.
+- Se importaron 33 avisos con fecha de operación del 3 y 4 de diciembre. Para el pedido `10778` hubo un único aviso de COP 69.000 a las 18:01 del día 4. El comprobante guardado coincidió en valor, fecha, minuto y cuenta de destino. El aviso llegó a Outlook a las 18:02 y se importó a las 21:10 tras conectar el buzón.
+- El pago ya figuraba verificado a las 18:39, antes de conectar Outlook. La prueba observó la coincidencia de valor y minuto sin crear una verificación adicional.
+- La credencial actual de OpenAI en Railway devolvió HTTP 200 con `gpt-6.1-terra` y un comprobante sintético. Se recuperaron el valor, el minuto de operación y la referencia con ceros iniciales.
+
+## Comprobantes de domiciliarios
+
+- La línea de coexistencia de Santander se identifica con `BankReconciliation__Tenants__1__CourierLineId`. El destinatario debe enviar una imagen individual con el texto `Pedido 032`, donde los dígitos corresponden al pedido visible en el POS. Si el sufijo coincide con varios pedidos, se solicita un número más largo.
+- Aplicar `add_bank_reconciliation_couriers.sql` antes de desplegar el backend. Para observar el piloto, habilitar la conciliación y mantener vacía la lista `AutomaticFormats` de la cuenta.
+- En Pedidos, **Procesar pendientes** crea o retoma un lote por banco y día de registro en Bogotá. Durante la observación, **Listos** cuenta las propuestas exactas. El botón **Revisar manualmente** abre el mismo listado sin programar un lote.

@@ -27,6 +27,7 @@ public sealed class BankReconciliationWorker(IServiceScopeFactory scopes, IOptio
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        var scanCursors = new Dictionary<int, int>();
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(10));
         do
         {
@@ -40,7 +41,8 @@ public sealed class BankReconciliationWorker(IServiceScopeFactory scopes, IOptio
                 if (!configuration.Enabled) continue;
                 await RunAsync(tenantId, async services =>
                 {
-                    var changes = await services.GetRequiredService<BankReconciliationService>().ProcessAsync(stoppingToken);
+                    var changes = await services.GetRequiredService<BankReconciliationService>()
+                        .ProcessAsync(stoppingToken, scanCursors.GetValueOrDefault(tenantId), next => scanCursors[tenantId] = next);
                     var realtime = services.GetRequiredService<BankReconciliationRealtime>();
                     foreach (var change in changes) await realtime.PublishAsync(change, stoppingToken);
                 }, stoppingToken);

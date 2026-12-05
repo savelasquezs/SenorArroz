@@ -8,6 +8,8 @@ using SenorArroz.Infrastructure.Integrations;
 
 namespace SenorArroz.API.Controllers;
 
+public sealed record BankReconciliationRunRequest(int BankId, DateOnly Date);
+
 [ApiController]
 [Route("api/bankpayments/reconciliation")]
 [Authorize(Roles = "Admin,Superadmin,Cashier")]
@@ -18,6 +20,17 @@ public sealed class BankReconciliationController(BankReconciliationService recon
     [HttpGet("availability")]
     public async Task<ActionResult<int[]>> Availability(CancellationToken ct) =>
         Ok(await reconciliation.AvailableBanksAsync(ct));
+
+    [HttpPost("reprocess")]
+    public async Task<ActionResult<BankReconciliationRunStatus>> Reprocess(BankReconciliationRunRequest request, CancellationToken ct) =>
+        Accepted(await reconciliation.RequestRunAsync(request.BankId, request.Date, ct));
+
+    [HttpGet("reprocess")]
+    public async Task<ActionResult<BankReconciliationRunStatus>> ReprocessStatus(int bankId, DateOnly date, CancellationToken ct)
+    {
+        var result = await reconciliation.GetRunAsync(bankId, date, ct);
+        return result is null ? NoContent() : Ok(result);
+    }
 
     [HttpGet("{paymentId:int}")]
     public async Task<ActionResult<BankReconciliationDetail>> Get(int paymentId, CancellationToken ct)
