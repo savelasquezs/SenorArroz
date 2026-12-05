@@ -221,7 +221,8 @@ public sealed partial class BankReconciliationService
             if (group.Count() != deposits.Length || bankGroup.Any(x => !x.Assignable) ||
                 deposits.Where(x => x.Reference != null).GroupBy(x => x.Reference).Any(x => x.Count() > 1) ||
                 group.Any(x => !x.FullOrder || x.Payment.IsVerified || x.Payment.Id > run.LastPaymentId ||
-                    !Eligible(x.Payment) || !SupportsAmountGroup(x.Receipt, deposits, account, run.PaymentDate))) continue;
+                    !Eligible(x.Payment) || !SupportsAmountGroup(x.Receipt, deposits, account, run.PaymentDate, run.ReprocessExact)))
+                continue;
 
             var evidenceStillApplies = true;
             foreach (var entry in group.Where(x => x.Receipt?.MessageId != null))
@@ -242,12 +243,12 @@ public sealed partial class BankReconciliationService
     }
 
     private static bool SupportsAmountGroup(BankPaymentReceipt? receipt, BankTransferAlert[] alerts,
-        ReconciliationAccount account, DateOnly date)
+        ReconciliationAccount account, DateOnly date, bool canReconfirm)
     {
         if (receipt is null) return true;
-        if (receipt.AutoBlocked || receipt.RequiresManualConfirmation || receipt.AlertId != null) return false;
+        if (receipt.AutoBlocked || (receipt.RequiresManualConfirmation && !canReconfirm) || receipt.AlertId != null) return false;
         if (receipt.MessageId is null) return true;
-        if (receipt.Status is not ("review" or "waitingAlert") ||
+        if (receipt.Status is not ("proposed" or "review" or "waitingAlert") ||
             Reading(receipt) is not { Status: "completed" } reading ||
             reading.OperationDate != date || reading.Amount != alerts[0].Amount) return false;
 

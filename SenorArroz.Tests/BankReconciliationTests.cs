@@ -465,6 +465,57 @@ public sealed class BankReconciliationPostgreSqlTests
     }
 
     [BankReconciliationPostgreSqlFact]
+    public async Task Administrator_can_reconfirm_reopened_amount_groups_without_overriding_an_inconsistent_receipt()
+    {
+        await using var database = await CreateDatabaseAsync();
+        await using var db = database.Context();
+        using var http = new HttpClient();
+        await SeedAsync(db);
+        var day = new DateOnly(2026, 12, 3);
+        var cashier = Service(db, http, automatic: false, staged: true);
+        var admin = Service(db, http, automatic: false, staged: true, role: "admin");
+        await db.Orders.Where(o => o.Id == 10).ExecuteUpdateAsync(s => s.SetProperty(o => o.Total, 29500));
+        await db.Orders.Where(o => o.Id == 11).ExecuteUpdateAsync(s => s.SetProperty(o => o.Total, 43000));
+        await db.BankPayments.Where(p => p.Id == 11).ExecuteUpdateAsync(s => s.SetProperty(p => p.Amount, 43000m));
+        db.Orders.Add(new Order { Id = 12, BranchId = 1, TakenById = 1, Total = 48000,
+            Type = OrderType.Delivery, Status = OrderStatus.Delivered, StatusTimes = "{}" });
+        db.BankPayments.Add(new BankPayment { Id = 12, BankId = 1, OrderId = 12, Amount = 48000m, CreatedAt = Now });
+        await db.SaveChangesAsync();
+
+        await admin.LinkAsync(10, 20, default);
+        await StoreReadingAsync(db, 10);
+        await admin.LinkAsync(11, 21, default);
+        await StoreReadingAsync(db, 11);
+        db.Set<BankPaymentReceipt>().Add(new BankPaymentReceipt { BankPaymentId = 12,
+            RequiresManualConfirmation = true, NextCheckAt = Now });
+        db.Set<BankTransferAlert>().AddRange(
+            new BankTransferAlert { MessageKey = "mismatch", Format = "direct", Account = "1234",
+                Amount = 43000m, OperationDate = day, Minute = 727 },
+            new BankTransferAlert { MessageKey = "reopened-no-photo", Format = "direct", Account = "1234",
+                Amount = 48000m, OperationDate = day, Minute = 731 });
+        await AddAlertAsync(db, "reopened-one-minute", 730);
+        await db.Set<BankPaymentReceipt>().Where(x => x.BankPaymentId == 10 || x.BankPaymentId == 11)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.RequiresManualConfirmation, true));
+        db.ChangeTracker.Clear();
+
+        await cashier.RequestRunAsync(1, day, default, confirmMatches: true, confirmAmountGroups: true);
+        await using var workerDb = database.Context();
+        var worker = Service(workerDb, http, automatic: false, staged: true);
+        await worker.ProcessAsync(default);
+        Assert.Empty((await cashier.GetRunAsync(1, day, default)).PaymentIds["verified"]);
+        Assert.Equal("amountOneMinute", (await cashier.DetailAsync(10, default))!.Rule);
+
+        db.ChangeTracker.Clear();
+        await admin.RequestRunAsync(1, day, default, confirmMatches: true, confirmAmountGroups: true);
+        await worker.ProcessAsync(default);
+        var status = await admin.GetRunAsync(1, day, default);
+        Assert.Equal([10, 12], status.PaymentIds["verified"]);
+        Assert.Equal("amountMismatch", (await admin.DetailAsync(11, default))!.Status);
+        Assert.Equal(1, (await admin.ListUnassignedAsync(1, day, 1, default)).TotalCount);
+        Assert.Equal(2, await db.Set<BankReconciliationAudit>().CountAsync(x => x.Action == "manualAmountGroup"));
+    }
+
+    [BankReconciliationPostgreSqlFact]
     public async Task Confirming_ready_transfers_rechecks_conflicts_and_only_verified_rows_enter_the_verified_filter()
     {
         await using var database = await CreateDatabaseAsync();
