@@ -49,7 +49,7 @@ public sealed record ReconciliationCandidate(int Id, decimal Amount, string Date
 public sealed record BankReconciliationDetail(bool Enabled, string Status, string? Rule,
     int? ConversationId, int? MessageId, bool IsVerified, DateTime? VerifiedAt,
     ReceiptReading? Receipt, IReadOnlyList<ReconciliationCandidate> Candidates,
-    int? CourierConversationId = null, string? ReceiptSource = null);
+    int? CourierConversationId = null, string? ReceiptSource = null, bool RequiresManualConfirmation = false);
 
 public sealed record BankReconciliationChange(int TenantId, int BranchId, int OrderId);
 
@@ -100,7 +100,8 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
             receipt?.ConversationId ?? payment.Order.WhatsAppConversationId, receipt?.MessageId,
             payment.IsVerified, payment.VerifiedAt, reading, candidates,
             receipt?.ReceiptDeliverymanId is not null ? receipt.ConversationId : courier?.ConversationId,
-            receipt is null ? null : receipt.ReceiptDeliverymanId is null ? "customer" : "courier");
+            receipt is null ? null : receipt.ReceiptDeliverymanId is null ? "customer" : "courier",
+            !payment.IsVerified && receipt?.RequiresManualConfirmation == true);
     }
 
     public async Task<BankReconciliationChange?> LinkAsync(int paymentId, int messageId, CancellationToken ct)
@@ -423,7 +424,7 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
             return;
         }
 
-        if ((receipt.ReceiptDeliverymanId is not null && !receipt.IsInferred) ||
+        if (receipt.RequiresManualConfirmation || (receipt.ReceiptDeliverymanId is not null && !receipt.IsInferred) ||
             !account.AutomaticFormats.Contains(match.Alert.Format, StringComparer.Ordinal) ||
             !await db.Set<BankReconciliationMailbox>().AnyAsync(x => x.IsCaughtUp, ct))
         {
@@ -534,6 +535,8 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
         receipt.AlertId = alertId;
         receipt.Status = "verified";
         receipt.Rule = rule;
+        receipt.AutoBlocked = false;
+        receipt.RequiresManualConfirmation = false;
         Audit(receipt, rule, userId);
     }
 

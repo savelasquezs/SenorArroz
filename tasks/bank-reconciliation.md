@@ -90,3 +90,8 @@ Las credenciales y las imágenes permanecen fuera de Git. El piloto usa los chat
 - En Pedidos, **Procesar pendientes** crea o retoma un lote por banco y día de registro en Bogotá. Durante la observación, **Listos** cuenta las propuestas exactas. El botón **Revisar manualmente** abre el mismo listado sin programar un lote.
 - El lote de Santander del 4 de diciembre de 2026 finalizó con 20 pagos evaluados. Siete esperaban comprobante y 13 requerían revisión por cambios previos del pago. Se comprobó el modo manual y el reproceso desde Pedidos, y la existencia de 33 avisos bancarios importados para el 3 y 4 de diciembre. La auditoría de producción registró cero confirmaciones automáticas desde el despliegue.
 - En la línea del piloto todavía no había imágenes directas con el pie de foto acordado. Queda pendiente cruzar comprobantes reales de domiciliarios con sus abonos antes de evaluar cualquier activación automática.
+
+## Reapertura de pagos desverificados
+
+- Aplicar `reopen_unverified_bank_payments.sql` antes de desplegar el backend. Desverificar conserva el mensaje, el hash y la lectura, libera la asociación bancaria anterior y programa una nueva evaluación. La confirmación exige una decisión del cajero.
+- En **Revisar transferencia**, el cajero puede seleccionar el aviso bancario o marcar **Revisé el abono en el banco** y verificar con el flujo habitual del POS. Los cambios de importe, banco o pedido conservan el tratamiento administrativo.

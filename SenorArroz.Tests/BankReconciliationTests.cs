@@ -157,10 +157,51 @@ public sealed class BankReconciliationPostgreSqlTests
         await db.BankPayments.Where(x => x.Id == 10).ExecuteUpdateAsync(set => set.SetProperty(x => x.IsVerified, false));
         var reopened = (await active.DetailAsync(10, default))!;
         Assert.False(reopened.IsVerified);
-        Assert.Equal("paymentChanged", reopened.Status);
+        Assert.True(reopened.RequiresManualConfirmation);
+        Assert.Equal("pending", reopened.Status);
         await active.ProcessAsync(default);
         Assert.False((await active.DetailAsync(10, default))!.IsVerified);
         Assert.Contains(await db.Set<BankReconciliationAudit>().Select(x => x.Action).ToListAsync(), x => x == "conflict");
+    }
+
+    [BankReconciliationPostgreSqlFact]
+    public async Task Unverifying_reuses_the_receipt_and_requires_a_new_decision_while_amount_changes_stay_blocked()
+    {
+        await using var database = await CreateDatabaseAsync();
+        await using var db = database.Context();
+        using var http = new HttpClient();
+        await SeedAsync(db);
+        var service = Service(db, http, automatic: true);
+        await service.LinkAsync(10, 20, default);
+        await StoreReadingAsync(db, 10);
+        await AddAlertAsync(db, "reopen", 729);
+        await service.ProcessAsync(default);
+        Assert.True((await service.DetailAsync(10, default))!.IsVerified);
+
+        await db.BankPayments.Where(x => x.Id == 10)
+            .ExecuteUpdateAsync(set => set.SetProperty(x => x.IsVerified, false));
+        var reopened = await db.Set<BankPaymentReceipt>().AsNoTracking().SingleAsync();
+        Assert.True(reopened.RequiresManualConfirmation);
+        Assert.False(reopened.AutoBlocked);
+        Assert.NotNull(reopened.ReadingJson);
+        Assert.Null(reopened.AlertId);
+
+        await WakeAsync(db);
+        await service.ProcessAsync(default);
+        var proposal = (await service.DetailAsync(10, default))!;
+        Assert.Equal("proposed", proposal.Status);
+        Assert.False(proposal.IsVerified);
+        await service.ConfirmAsync(10, Assert.Single(proposal.Candidates).Id, default);
+        Assert.True((await service.DetailAsync(10, default))!.IsVerified);
+        Assert.False((await db.Set<BankPaymentReceipt>().AsNoTracking().SingleAsync()).RequiresManualConfirmation);
+
+        await db.BankPayments.Where(x => x.Id == 10)
+            .ExecuteUpdateAsync(set => set.SetProperty(x => x.Amount, 30000m));
+        var changed = await db.Set<BankPaymentReceipt>().AsNoTracking().SingleAsync();
+        Assert.True(changed.AutoBlocked);
+        Assert.False(changed.RequiresManualConfirmation);
+        Assert.Equal("paymentChanged", changed.Status);
+        Assert.False((await service.DetailAsync(10, default))!.IsVerified);
     }
 
     [BankReconciliationPostgreSqlFact]
@@ -544,6 +585,10 @@ public sealed class BankReconciliationPostgreSqlTests
             "Scripts", "add_bank_reconciliation_couriers.sql"));
         await db.Database.ExecuteSqlRawAsync(courierScript);
         await db.Database.ExecuteSqlRawAsync(courierScript);
+        var reopenScript = await File.ReadAllTextAsync(Path.Combine(directory.FullName, "SenorArroz.Infrastructure",
+            "Scripts", "reopen_unverified_bank_payments.sql"));
+        await db.Database.ExecuteSqlRawAsync(reopenScript);
+        await db.Database.ExecuteSqlRawAsync(reopenScript);
         return database;
     }
 

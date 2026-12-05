@@ -27,6 +27,7 @@ public sealed class BankPaymentReceipt : TenantOwnedEntity
     public string? Rule { get; set; }
     public DateTime NextCheckAt { get; set; }
     public bool AutoBlocked { get; set; }
+    public bool RequiresManualConfirmation { get; set; }
     public bool IsInferred { get; set; }
     public int? ReceiptDeliverymanId { get; set; }
 }
