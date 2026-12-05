@@ -44,6 +44,8 @@ public sealed class BankReconciliationRun : TenantOwnedEntity
     public int[] ReviewPaymentIds { get; set; } = [];
     public DateTime RequestedAt { get; set; }
     public DateTime? ScannedAt { get; set; }
+    public int? ConfirmRequestedById { get; set; }
+    public bool ReprocessExact { get; set; }
 }
 
 public sealed class BankReconciliationMailbox : TenantOwnedEntity

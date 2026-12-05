@@ -227,6 +227,7 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
             if (change is not null) changes.Add(change);
             db.ChangeTracker.Clear();
         }
+        await ConfirmPendingRunAsync(changes, ct);
         return changes.ToArray();
     }
 

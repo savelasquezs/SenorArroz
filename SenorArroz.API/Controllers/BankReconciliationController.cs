@@ -9,7 +9,7 @@ using SenorArroz.Shared.Models;
 
 namespace SenorArroz.API.Controllers;
 
-public sealed record BankReconciliationRunRequest(int BankId, DateOnly Date);
+public sealed record BankReconciliationRunRequest(int BankId, DateOnly Date, bool ConfirmMatches = false);
 public sealed record BankReconciliationRunConfirmRequest(int BankId, DateOnly Date, int[] PaymentIds, bool ExactReprocess = false);
 
 [ApiController]
@@ -30,14 +30,11 @@ public sealed class BankReconciliationController(BankReconciliationService recon
 
     [HttpPost("reprocess")]
     public async Task<ActionResult<BankReconciliationRunStatus>> Reprocess(BankReconciliationRunRequest request, CancellationToken ct) =>
-        Accepted(await reconciliation.RequestRunAsync(request.BankId, request.Date, ct));
+        Accepted(await reconciliation.RequestRunAsync(request.BankId, request.Date, ct, request.ConfirmMatches));
 
     [HttpGet("reprocess")]
-    public async Task<ActionResult<BankReconciliationRunStatus>> ReprocessStatus(int bankId, DateOnly date, CancellationToken ct)
-    {
-        var result = await reconciliation.GetRunAsync(bankId, date, ct);
-        return result is null ? NoContent() : Ok(result);
-    }
+    public async Task<ActionResult<BankReconciliationRunStatus>> ReprocessStatus(int bankId, DateOnly date, CancellationToken ct) =>
+        Ok(await reconciliation.GetRunAsync(bankId, date, ct));
 
     [HttpPost("reprocess/confirm")]
     public async Task<ActionResult<BankReconciliationRunConfirmation>> ConfirmReprocess(BankReconciliationRunConfirmRequest request, CancellationToken ct)

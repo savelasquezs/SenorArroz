@@ -384,6 +384,35 @@ public sealed class BankReconciliationPostgreSqlTests
     }
 
     [BankReconciliationPostgreSqlFact]
+    public async Task Processing_a_day_confirms_its_unique_matches_in_the_worker_after_the_request_ends()
+    {
+        await using var database = await CreateDatabaseAsync();
+        await using var db = database.Context();
+        using var http = new HttpClient();
+        await SeedAsync(db);
+        var service = Service(db, http, automatic: false);
+        await service.LinkAsync(10, 20, default);
+        await StoreReadingAsync(db, 10);
+        await AddAlertAsync(db, "batch-match", 729);
+        var day = new DateOnly(2026, 12, 3);
+        Assert.False((await service.GetRunAsync(1, day, default)).Confirming);
+        Assert.True((await service.RequestRunAsync(1, day, default, confirmMatches: true)).Confirming);
+        await service.RequestRunAsync(1, day, default, confirmMatches: true);
+        Assert.Single(await db.Set<BankReconciliationRun>().ToListAsync());
+
+        await using var workerDb = database.Context();
+        var worker = Service(workerDb, http, automatic: false);
+        await worker.ProcessAsync(default);
+        await worker.ProcessAsync(default);
+
+        var status = await service.GetRunAsync(1, day, default);
+        Assert.False(status.Confirming);
+        Assert.Equal([10], status.PaymentIds["verified"]);
+        var audit = Assert.Single(await db.Set<BankReconciliationAudit>().Where(x => x.Action == "batchConfirmed").ToListAsync());
+        Assert.Equal(1, audit.UserId);
+    }
+
+    [BankReconciliationPostgreSqlFact]
     public async Task Confirming_ready_transfers_rechecks_conflicts_and_only_verified_rows_enter_the_verified_filter()
     {
         await using var database = await CreateDatabaseAsync();
@@ -1017,6 +1046,10 @@ public sealed class BankReconciliationPostgreSqlTests
         var bankAlertScript = await File.ReadAllTextAsync(Path.Combine(directory.FullName, "SenorArroz.Infrastructure",
             "Scripts", "allow_bank_alert_without_receipt.sql"));
         await db.Database.ExecuteSqlRawAsync(bankAlertScript);
+        var batchScript = await File.ReadAllTextAsync(Path.Combine(directory.FullName, "SenorArroz.Infrastructure",
+            "Scripts", "add_bank_reconciliation_batch_confirmation.sql"));
+        await db.Database.ExecuteSqlRawAsync(batchScript);
+        await db.Database.ExecuteSqlRawAsync(batchScript);
         return database;
     }
 
