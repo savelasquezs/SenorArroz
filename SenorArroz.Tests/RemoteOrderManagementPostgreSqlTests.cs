@@ -483,7 +483,7 @@ public sealed class RemoteOrderManagementPostgreSqlTests : IAsyncLifetime
             .Returns(Task.CompletedTask);
 
         var handler = new TransferOrderBranchHandler(db, new OrderRepository(db, new Clock()),
-            actor, branch, mutation, notifications.Object, Mapper(), new Clock());
+            actor, branch, mutation, notifications.Object, Mapper(), new Clock(), Mock.Of<IDeliveryRouteWorkflowService>());
         var pipeline = new OrderMutationBehavior<TransferOrderBranchCommand, OrderDto>(
             db, actor, branch, notifications.Object,
             NullLogger<OrderMutationBehavior<TransferOrderBranchCommand, OrderDto>>.Instance,
@@ -548,7 +548,7 @@ public sealed class RemoteOrderManagementPostgreSqlTests : IAsyncLifetime
             .Returns(Task.CompletedTask);
 
         var handler = new TransferOrderBranchHandler(db, new OrderRepository(db, new Clock()),
-            actor, branch, mutation, notifications.Object, Mapper(), new Clock());
+            actor, branch, mutation, notifications.Object, Mapper(), new Clock(), Mock.Of<IDeliveryRouteWorkflowService>());
         var pipeline = new OrderMutationBehavior<TransferOrderBranchCommand, OrderDto>(
             db, actor, branch, notifications.Object,
             NullLogger<OrderMutationBehavior<TransferOrderBranchCommand, OrderDto>>.Instance,
@@ -614,7 +614,8 @@ public sealed class RemoteOrderManagementPostgreSqlTests : IAsyncLifetime
         var request = new TransferOrderBranchCommand { Id = 10, TargetBranchId = 1,
             BankPaymentChanges = [new(payment.Id, destination.Id)] };
         var handler = new TransferOrderBranchHandler(db, new OrderRepository(db, new Clock()), actor,
-            branch, mutation, Mock.Of<IOrderNotificationService>(), Mapper(), new Clock());
+            branch, mutation, Mock.Of<IOrderNotificationService>(), Mapper(), new Clock(),
+            Mock.Of<IDeliveryRouteWorkflowService>());
         var pipeline = new OrderMutationBehavior<TransferOrderBranchCommand, OrderDto>(
             db, actor, branch, Mock.Of<IOrderNotificationService>(),
             NullLogger<OrderMutationBehavior<TransferOrderBranchCommand, OrderDto>>.Instance,

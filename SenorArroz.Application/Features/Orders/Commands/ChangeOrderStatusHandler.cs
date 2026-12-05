@@ -4,6 +4,7 @@ using MediatR;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using SenorArroz.Application.Common.Interfaces;
+using SenorArroz.Application.Common.Services;
 using SenorArroz.Application.Features.Orders;
 using SenorArroz.Application.Features.Orders.DTOs;
 using SenorArroz.Domain.Entities;
@@ -105,28 +106,7 @@ public class ChangeOrderStatusHandler : IRequestHandler<ChangeOrderStatusCommand
             || existingOrder.DeliveryManId != _currentUser.Id)
             OrderAccessRules.EnsureAccess(existingOrder, _currentUser);
 
-        EnsureRappiCancellationOrigin(existingOrder, request.StatusChange.Status);
-
-        if (Roles.IsDeliveryman(_currentUser.Role))
-        {
-            if (!existingOrder.DeliveryManId.HasValue || existingOrder.DeliveryManId.Value != _currentUser.Id)
-                throw new BusinessException("Solo puedes cambiar el estado de pedidos asignados a ti");
-
-            var allowedTransitions =
-                new[]
-                {
-                    (OrderStatus.OnTheWay, OrderStatus.Delivered),
-                    (OrderStatus.Delivered, OrderStatus.OnTheWay),
-                };
-
-            var transition = (existingOrder.Status, request.StatusChange.Status);
-            if (request.RouteCompletionSource is null && !allowedTransitions.Contains(transition))
-                throw new BusinessException("Los domiciliarios solo pueden cambiar entre estados OnTheWay y Delivered");
-        }
-        else if (!_businessRules.IsStatusTransitionValid(existingOrder, request.StatusChange.Status, _currentUser.Role))
-        {
-            throw new BusinessException($"No puedes cambiar el estado de {existingOrder.Status} a {request.StatusChange.Status}");
-        }
+        EnsureStatusTransition(existingOrder, request.StatusChange.Status, request.RouteCompletionSource is not null);
 
         await using var tx = _context.Database.CurrentTransaction is null
             ? await _context.Database.BeginTransactionAsync(cancellationToken)
@@ -187,8 +167,7 @@ public class ChangeOrderStatusHandler : IRequestHandler<ChangeOrderStatusCommand
                 routeStop.AutoDeliveryDepartureDistanceMeters = request.AutoDeliveryDepartureDistanceMeters.Value;
             }
 
-            if (previousStatus == OrderStatus.Delivered
-                && request.StatusChange.Status == OrderStatus.Ready)
+            if (ShouldClearDeliveryAssignment(previousStatus, request.StatusChange.Status))
             {
                 await ClearDeliveryAssignmentAsync(request.Id, cancellationToken);
             }
@@ -224,6 +203,7 @@ public class ChangeOrderStatusHandler : IRequestHandler<ChangeOrderStatusCommand
             }
             var orderForResponse = await _orderRepository.GetByIdWithFullDetailsAsync(order.Id, cancellationToken) ?? order;
             var orderDto = _mapper.Map<OrderDto>(orderForResponse);
+            await NotifyKitchenOfCashierRollbackAsync(orderDto, previousStatus);
 
             if (request.StatusChange.Status == OrderStatus.Ready)
             {
@@ -289,28 +269,7 @@ public class ChangeOrderStatusHandler : IRequestHandler<ChangeOrderStatusCommand
 
         OrderAccessRules.EnsureAccess(existingOrder, _currentUser);
 
-        EnsureRappiCancellationOrigin(existingOrder, request.StatusChange.Status);
-
-        if (Roles.IsDeliveryman(_currentUser.Role))
-        {
-            if (!existingOrder.DeliveryManId.HasValue || existingOrder.DeliveryManId.Value != _currentUser.Id)
-                throw new BusinessException("Solo puedes cambiar el estado de pedidos asignados a ti");
-
-            var allowedTransitions =
-                new[]
-                {
-                    (OrderStatus.OnTheWay, OrderStatus.Delivered),
-                    (OrderStatus.Delivered, OrderStatus.OnTheWay),
-                };
-
-            var transition = (existingOrder.Status, request.StatusChange.Status);
-            if (!allowedTransitions.Contains(transition))
-                throw new BusinessException("Los domiciliarios solo pueden cambiar entre estados OnTheWay y Delivered");
-        }
-        else if (!_businessRules.IsStatusTransitionValid(existingOrder, request.StatusChange.Status, _currentUser.Role))
-        {
-            throw new BusinessException($"No puedes cambiar el estado de {existingOrder.Status} a {request.StatusChange.Status}");
-        }
+        EnsureStatusTransition(existingOrder, request.StatusChange.Status);
 
         if (existingOrder.Type == OrderType.Reservation
             && request.StatusChange.Status == OrderStatus.Ready)
@@ -333,8 +292,7 @@ public class ChangeOrderStatusHandler : IRequestHandler<ChangeOrderStatusCommand
         var routeIdSnapshot = existingOrder.DeliveryRouteId;
         var previousStatus = existingOrder.Status;
 
-        if (previousStatus == OrderStatus.Delivered
-            && request.StatusChange.Status == OrderStatus.Ready)
+        if (ShouldClearDeliveryAssignment(previousStatus, request.StatusChange.Status))
         {
             await ClearDeliveryAssignmentAsync(request.Id, cancellationToken);
         }
@@ -356,6 +314,7 @@ public class ChangeOrderStatusHandler : IRequestHandler<ChangeOrderStatusCommand
         }
 
         var orderDto = _mapper.Map<OrderDto>(order);
+        await NotifyKitchenOfCashierRollbackAsync(orderDto, previousStatus);
 
         if (request.StatusChange.Status == OrderStatus.Ready)
         {
@@ -395,9 +354,9 @@ public class ChangeOrderStatusHandler : IRequestHandler<ChangeOrderStatusCommand
         return orderDto;
     }
 
-    private static void EnsureRappiCancellationOrigin(Order order, OrderStatus targetStatus)
+    private void EnsureStatusTransition(Order order, OrderStatus target, bool isRouteCompletion = false)
     {
-        if (targetStatus == OrderStatus.Cancelled
+        if (target == OrderStatus.Cancelled
             && order.ExternalFulfillmentProvider?.Equals(
                 "rappi",
                 StringComparison.OrdinalIgnoreCase) == true)
@@ -405,6 +364,19 @@ public class ChangeOrderStatusHandler : IRequestHandler<ChangeOrderStatusCommand
             throw new BusinessException(
                 "Las órdenes Rappi aceptadas solo se cancelan desde Rappi y se sincronizan por webhook");
         }
+
+        if (Roles.IsDeliveryman(_currentUser.Role))
+        {
+            if (order.DeliveryManId != _currentUser.Id)
+                throw new BusinessException("Solo puedes cambiar el estado de pedidos asignados a ti.");
+            if (!isRouteCompletion && !OrderBusinessRulesService.CanTransition(
+                order.Status, target, order.Type, order.ExternalFulfillmentProvider, _currentUser.Role))
+                throw new BusinessException("Solo puedes cambiar el estado entre En camino y Entregado.");
+            return;
+        }
+
+        if (!_businessRules.IsStatusTransitionValid(order, target, _currentUser.Role))
+            throw new BusinessException("El cambio de estado no está permitido para este pedido. Actualiza el detalle y elige un estado disponible.");
     }
 
     private async Task TryEnqueueKitchenPrintWhenReadyAsync(
@@ -453,6 +425,22 @@ public class ChangeOrderStatusHandler : IRequestHandler<ChangeOrderStatusCommand
                 order.BranchId);
         }
     }
+
+    private Task NotifyKitchenOfCashierRollbackAsync(OrderDto order, OrderStatus previous)
+    {
+        var returnedToKitchen = (order.Status == OrderStatus.Taken && previous == OrderStatus.InPreparation)
+            || ((order.Status is OrderStatus.Taken or OrderStatus.InPreparation)
+                && (previous is OrderStatus.Ready or OrderStatus.OnTheWay));
+        return Roles.IsCashier(_currentUser.Role) && returnedToKitchen
+            ? OrderPostCommitNotifications.Publish(_mutationContext,
+                () => _notificationService.NotifyOrderModifiedToKitchen(order, "status"))
+            : Task.CompletedTask;
+    }
+
+    private bool ShouldClearDeliveryAssignment(OrderStatus previous, OrderStatus next) =>
+        (previous == OrderStatus.Delivered && next == OrderStatus.Ready)
+        || (Roles.IsCashier(_currentUser.Role) && previous == OrderStatus.OnTheWay
+            && next is OrderStatus.Taken or OrderStatus.InPreparation or OrderStatus.Ready);
 
     private async Task ClearDeliveryAssignmentAsync(int orderId, CancellationToken cancellationToken)
     {

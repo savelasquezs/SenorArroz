@@ -2,6 +2,14 @@ using SenorArroz.Application.Common.Services;
 using SenorArroz.Domain.Entities;
 using SenorArroz.Domain.Enums;
 using SenorArroz.Shared.Constants;
+using MediatR;
+using Microsoft.AspNetCore.Mvc;
+using Moq;
+using SenorArroz.API.Controllers;
+using SenorArroz.Application.Common.Interfaces;
+using SenorArroz.Application.Features.Orders.DTOs;
+using SenorArroz.Application.Features.Orders.Queries;
+using SenorArroz.Domain.Interfaces.Repositories;
 
 namespace SenorArroz.Tests;
 
@@ -132,15 +140,59 @@ public class OrderBusinessRulesServiceTests
     }
 
     [Theory]
-    [InlineData(Roles.Cashier)]
     [InlineData(Roles.Kitchen)]
     [InlineData(Roles.Deliveryman)]
-    public void IsStatusTransitionValid_blocks_non_admins_from_returning_ready_to_in_preparation(string role)
+    public void IsStatusTransitionValid_blocks_operational_roles_from_returning_ready_to_in_preparation(string role)
     {
         var sut = new OrderBusinessRulesService(new FakeClock(DateTime.UtcNow));
         var order = new Order { Status = OrderStatus.Ready };
 
         Assert.False(sut.IsStatusTransitionValid(order, OrderStatus.InPreparation, role));
+    }
+
+    [Theory]
+    [InlineData(OrderStatus.InPreparation, OrderStatus.Taken, true)]
+    [InlineData(OrderStatus.Ready, OrderStatus.InPreparation, true)]
+    [InlineData(OrderStatus.OnTheWay, OrderStatus.Ready, true)]
+    [InlineData(OrderStatus.OnTheWay, OrderStatus.Taken, true)]
+    [InlineData(OrderStatus.Delivered, OrderStatus.OnTheWay, false)]
+    [InlineData(OrderStatus.Delivered, OrderStatus.Ready, false)]
+    [InlineData(OrderStatus.Ready, OrderStatus.Taken, false, "rappi")]
+    public void Cashier_can_correct_active_orders(OrderStatus from, OrderStatus to, bool allowed, string? provider = null)
+    {
+        var sut = new OrderBusinessRulesService(new FakeClock(DateTime.UtcNow));
+        var order = new Order { Status = from, ExternalFulfillmentProvider = provider };
+        Assert.Equal(allowed, sut.IsStatusTransitionValid(order, to, Roles.Cashier));
+        Assert.Equal(allowed, OrderBusinessRulesService.GetAllowedStatusTransitions(from, order.Type, provider, Roles.Cashier).Contains(to));
+    }
+
+    [Theory]
+    [InlineData(Roles.Cashier, OrderStatus.Ready, null, null, OrderStatus.InPreparation, true)]
+    [InlineData(Roles.Cashier, OrderStatus.Delivered, null, null, OrderStatus.OnTheWay, false)]
+    [InlineData(Roles.Cashier, OrderStatus.Ready, "rappi", null, OrderStatus.OnTheWay, false)]
+    [InlineData(Roles.Admin, OrderStatus.Ready, "rappi", null, OrderStatus.Cancelled, false)]
+    [InlineData(Roles.Kitchen, OrderStatus.Ready, null, null, OrderStatus.InPreparation, false)]
+    [InlineData(Roles.Deliveryman, OrderStatus.OnTheWay, null, 4, OrderStatus.Delivered, true)]
+    [InlineData(Roles.Deliveryman, OrderStatus.OnTheWay, null, 5, OrderStatus.Delivered, false)]
+    public async Task Order_detail_lists_only_transitions_available_to_the_session(
+        string role, OrderStatus current, string? provider, int? deliveryManId, OrderStatus target, bool allowed)
+    {
+        var actor = new Mock<ICurrentUser>();
+        actor.SetupGet(user => user.Role).Returns(role);
+        actor.SetupGet(user => user.Id).Returns(4);
+        var mediator = new Mock<IMediator>();
+        mediator.Setup(m => m.Send(It.IsAny<GetOrderWithDetailsQuery>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new OrderWithDetailsDto { Id = 1, BranchId = 1, Status = current, Type = OrderType.Delivery,
+                DeliveryManId = deliveryManId, ExternalFulfillmentProvider = provider });
+        var controller = new OrdersController(mediator.Object, new FakeClock(DateTime.UtcNow), Mock.Of<IUserRepository>(),
+            actor.Object, new TestBranchContext(), TestTenantContext.Default, null!);
+
+        var result = await controller.GetOrderWithDetails(1);
+
+        var body = Assert.IsType<OrderWithDetailsDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.NotNull(body.AllowedStatusTransitions);
+        Assert.DoesNotContain(current, body.AllowedStatusTransitions);
+        Assert.Equal(allowed, body.AllowedStatusTransitions.Contains(target));
     }
 
     [Theory]

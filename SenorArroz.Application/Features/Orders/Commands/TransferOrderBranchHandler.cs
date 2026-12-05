@@ -26,11 +26,12 @@ public sealed class TransferOrderBranchHandler(
     IOrderMutationContext mutation,
     IOrderNotificationService notifications,
     IMapper mapper,
-    IClock clock) : IRequestHandler<TransferOrderBranchCommand, OrderDto>
+    IClock clock,
+    IDeliveryRouteWorkflowService deliveryRouteWorkflow) : IRequestHandler<TransferOrderBranchCommand, OrderDto>
 {
     public async Task<OrderDto> Handle(TransferOrderBranchCommand request, CancellationToken ct)
     {
-        if (!Roles.IsSuperadmin(currentUser.Role))
+        if (!OrderAccessRules.IsManagementRole(currentUser.Role))
             throw new BranchAccessDeniedException();
 
         if (mutation.Expected is not { } expected || expected.OrderId != request.Id)
@@ -41,9 +42,12 @@ public sealed class TransferOrderBranchHandler(
             ?? throw new NotFoundException("Pedido no encontrado");
         OrderAccessRules.EnsureAccess(order, currentUser, branchContext);
 
-        if (order.Status is not (OrderStatus.AwaitingPayment or OrderStatus.Taken
-            or OrderStatus.InPreparation or OrderStatus.Ready))
-            throw new BusinessException("Solo se pueden cambiar de sucursal los pedidos pendientes, tomados, en preparación o listos.");
+        if (order.Status is OrderStatus.Delivered or OrderStatus.Cancelled)
+            throw new BusinessException("Solo se pueden cambiar de sucursal los pedidos activos.");
+
+        var wasOnTheWay = order.Status == OrderStatus.OnTheWay;
+        if (wasOnTheWay && string.Equals(order.ExternalFulfillmentProvider, "rappi", StringComparison.OrdinalIgnoreCase))
+            throw new BusinessException("Los pedidos de Rappi en camino se gestionan desde Rappi.");
 
         var previousBranchId = order.BranchId;
         if (request.TargetBranchId <= 0 || request.TargetBranchId == previousBranchId)
@@ -55,6 +59,9 @@ public sealed class TransferOrderBranchHandler(
             throw new BusinessException("La sucursal de destino no existe o está inactiva.");
 
         var changes = request.BankPaymentChanges ?? [];
+        if (changes.Count > 0 && !Roles.IsSuperadmin(currentUser.Role))
+            throw new BranchAccessDeniedException();
+
         if (changes.Any(x => x is null || x.PaymentId <= 0 || x.TargetBankId <= 0)
             || changes.Select(x => x.PaymentId).Distinct().Count() != changes.Count)
             throw new BusinessException("La selección de bancos contiene pagos duplicados o inválidos.");
@@ -120,6 +127,14 @@ public sealed class TransferOrderBranchHandler(
                         previousBranchId, targetBranchId = request.TargetBranchId, manualBankTransferRequired = true })
                 });
             }
+        }
+
+        if (wasOnTheWay)
+        {
+            await deliveryRouteWorkflow.OnOrderUnassignedAsync(order.Id, ct);
+            await orders.UnassignDeliveryManAsync(order.Id, ct);
+            order.Status = OrderStatus.Ready;
+            order.AddStatusTime(OrderStatus.Ready, clock.UtcNow);
         }
 
         // An old kitchen voice event remains immutable and is ignored once its order moves.

@@ -6,6 +6,7 @@ using Microsoft.EntityFrameworkCore;
 using MediatR;
 using SenorArroz.Application.Common.Helpers;
 using SenorArroz.Application.Common.Interfaces;
+using SenorArroz.Application.Common.Services;
 using SenorArroz.Application.Features.Orders.Commands;
 using SenorArroz.Application.Features.Orders.DTOs;
 using SenorArroz.Application.Features.Orders.Queries;
@@ -84,7 +85,7 @@ public class OrdersController : ControllerBase
         };
 
         var result = await _mediator.Send(query);
-        return Ok(result);
+        return Ok(WithStatusTransitions(result));
     }
 
     /// <summary>
@@ -99,7 +100,7 @@ public class OrdersController : ControllerBase
         if (result == null)
             return NotFound();
         OrderAccessRules.EnsureReturnedScope(result.BranchId, result.OriginBranchId, _currentUser, _branchContext);
-        return Ok(result);
+        return Ok(WithStatusTransitions(result));
     }
 
     /// <summary>
@@ -114,7 +115,7 @@ public class OrdersController : ControllerBase
         if (result == null)
             return NotFound();
         OrderAccessRules.EnsureReturnedScope(result.BranchId, result.OriginBranchId, _currentUser, _branchContext);
-        return Ok(result);
+        return Ok(WithStatusTransitions(result));
     }
 
     /// <summary>
@@ -140,7 +141,7 @@ public class OrdersController : ControllerBase
         };
 
         var result = await _mediator.Send(query);
-        return Ok(result);
+        return Ok(WithStatusTransitions(result));
     }
 
     /// <summary>
@@ -235,7 +236,7 @@ public class OrdersController : ControllerBase
         };
 
         var result = await _mediator.Send(query, cancellationToken);
-        return Ok(result);
+        return Ok(WithStatusTransitions(result));
     }
 
     [HttpGet("deliveryman-options")]
@@ -286,15 +287,15 @@ public class OrdersController : ControllerBase
         
         var result = await _mediator.Send(command);
         OrderAccessRules.EnsureReturnedScope(result.BranchId, result.OriginBranchId, _currentUser, _branchContext);
-        return Ok(result);
+        return Ok(WithStatusTransitions(result));
     }
 
     /// <summary>
-    /// Cambia de sucursal pedidos hasta el estado Listo. Opcionalmente reasigna pagos
+    /// Cambia de sucursal pedidos activos. Superadmin puede reasignar pagos
     /// bancarios ordinarios aún no cerrados, sin mover dinero físicamente.
     /// </summary>
     [HttpPut("{id}/transfer-branch")]
-    [Authorize(Roles = "Superadmin")]
+    [Authorize(Roles = "Superadmin,Admin,Cashier")]
     public async Task<ActionResult<OrderDto>> TransferOrderBranch(
         int id, [FromBody] TransferOrderBranchDto transfer)
     {
@@ -304,7 +305,7 @@ public class OrdersController : ControllerBase
             TargetBranchId = transfer.TargetBranchId,
             BankPaymentChanges = transfer.BankPaymentChanges ?? []
         });
-        return Ok(result);
+        return Ok(WithStatusTransitions(result));
     }
 
     /// <summary>
@@ -322,7 +323,7 @@ public class OrdersController : ControllerBase
         
         var result = await _mediator.Send(command);
         OrderAccessRules.EnsureReturnedScope(result.BranchId, result.OriginBranchId, _currentUser, _branchContext);
-        return Ok(result);
+        return Ok(WithStatusTransitions(result));
     }
 
     /// <summary>
@@ -340,7 +341,7 @@ public class OrdersController : ControllerBase
         
         var result = await _mediator.Send(command);
         OrderAccessRules.EnsureReturnedScope(result.BranchId, result.OriginBranchId, _currentUser, _branchContext);
-        return Ok(result);
+        return Ok(WithStatusTransitions(result));
     }
 
     /// <summary>
@@ -353,7 +354,7 @@ public class OrdersController : ControllerBase
         var command = new UnassignDeliveryManCommand { Id = id };
         var result = await _mediator.Send(command);
         OrderAccessRules.EnsureReturnedScope(result.BranchId, result.OriginBranchId, _currentUser, _branchContext);
-        return Ok(result);
+        return Ok(WithStatusTransitions(result));
     }
 
     /// <summary>
@@ -389,7 +390,7 @@ public class OrdersController : ControllerBase
         
         var result = await _mediator.Send(command);
         OrderAccessRules.EnsureReturnedScope(result.BranchId, result.OriginBranchId, _currentUser, _branchContext);
-        return Ok(result);
+        return Ok(WithStatusTransitions(result));
     }
 
     /// <summary>
@@ -736,5 +737,22 @@ public class OrdersController : ControllerBase
             return Forbid();
 
         return null;
+    }
+
+    private T WithStatusTransitions<T>(T order) where T : OrderDto
+    {
+        order.AllowedStatusTransitions = Roles.IsDeliveryman(_currentUser.Role)
+            && order.DeliveryManId != _currentUser.Id
+            ? []
+            : OrderBusinessRulesService.GetAllowedStatusTransitions(order.Status, order.Type,
+                order.ExternalFulfillmentProvider, _currentUser.Role);
+        return order;
+    }
+
+    private PagedResult<OrderDto> WithStatusTransitions(PagedResult<OrderDto> page)
+    {
+        foreach (var order in page.Items)
+            WithStatusTransitions(order);
+        return page;
     }
 }

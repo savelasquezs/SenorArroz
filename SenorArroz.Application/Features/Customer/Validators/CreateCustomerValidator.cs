@@ -12,7 +12,7 @@ public class CreateCustomerValidator : AbstractValidator<CreateCustomerCommand>
             .NotEmpty().WithMessage("El nombre es requerido")
             .MinimumLength(3).WithMessage("El nombre debe tener al menos 3 caracteres")
             .MaximumLength(150).WithMessage("El nombre no puede exceder 150 caracteres")
-            .Matches(@"^[a-zA-ZáéíóúÁÉÍÓÚñÑüÜ\s]+$").WithMessage("El nombre solo puede contener letras y espacios");
+            .Matches(@"^[a-zA-ZáéíóúÁÉÍÓÚñÑüÜ\s]+$").WithMessage("Usa solo letras y espacios en el nombre. Quita los números, símbolos o emojis.");
 
         RuleFor(x => x.Phone1)
             .Matches(@"^\d{10}$").WithMessage("El teléfono debe tener exactamente 10 dígitos")

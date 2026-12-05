@@ -2,6 +2,7 @@ using SenorArroz.Domain.Enums;
 using SenorArroz.Application.Features.BankPayments.DTOs;
 using SenorArroz.Application.Features.AppPayments.DTOs;
 using SenorArroz.Application.Features.ReservationDeposits.DTOs;
+using System.Text.Json.Serialization;
 
 namespace SenorArroz.Application.Features.Orders.DTOs;
 
@@ -64,6 +65,8 @@ public class OrderDto
     public DateTime? PrepareAt { get; set; }
     public string? InventoryIssue { get; set; }
     public OrderStatus Status { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<OrderStatus>? AllowedStatusTransitions { get; set; }
     public string? StatusDisplayName { get; set; }
     public Dictionary<string, DateTime> StatusTimes { get; set; } = new();
     public int Subtotal { get; set; }

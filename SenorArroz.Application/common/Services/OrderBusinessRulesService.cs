@@ -60,31 +60,40 @@ public class OrderBusinessRulesService : IOrderBusinessRulesService
         return IsStatusTransitionValid(order, newStatus, userRole);
     }
 
-    public bool IsStatusTransitionValid(Order order, OrderStatus newStatus, string userRole)
-    {
-        if (order.Status == newStatus)
-            return true;
+    public bool IsStatusTransitionValid(Order order, OrderStatus newStatus, string userRole) =>
+        order.Status == newStatus
+        || CanTransition(order.Status, newStatus, order.Type, order.ExternalFulfillmentProvider, userRole);
 
-        if (order.Status == OrderStatus.AwaitingPayment || newStatus == OrderStatus.AwaitingPayment)
+    public static IReadOnlyList<OrderStatus> GetAllowedStatusTransitions(
+        OrderStatus current, OrderType? type, string? provider, string role) =>
+        Statuses.Where(next => CanTransition(current, next, type, provider, role)).ToArray();
+
+    private static readonly OrderStatus[] Statuses = Enum.GetValues<OrderStatus>();
+
+    public static bool CanTransition(
+        OrderStatus current, OrderStatus next, OrderType? type, string? provider, string role)
+    {
+        if (current == next || current == OrderStatus.AwaitingPayment || next == OrderStatus.AwaitingPayment
+            || !Enum.IsDefined(next))
+            return false;
+
+        var isRappi = string.Equals(provider, "rappi", StringComparison.OrdinalIgnoreCase);
+        if (isRappi && next == OrderStatus.Cancelled)
             return false;
 
         // Admin y Superadmin pueden corregir libremente el estado, incluso si el
         // pedido ya fue entregado o cancelado.
-        if (Roles.IsAdminOrSuperadmin(userRole))
+        if (Roles.IsAdminOrSuperadmin(role))
             return true;
 
-        if (order.Status == OrderStatus.Cancelled)
+        if (current == OrderStatus.Cancelled || next == OrderStatus.Cancelled)
             return false;
 
-        if (newStatus == OrderStatus.Cancelled)
-            return false;
-
-        var role = userRole.ToLowerInvariant();
-        return role switch
+        return role.ToLowerInvariant() switch
         {
-            Roles.Cashier => IsValidCashierTransition(order, newStatus),
-            Roles.Kitchen => IsValidKitchenTransition(order.Status, newStatus),
-            Roles.Deliveryman => IsValidDeliverymanTransition(order.Status, newStatus),
+            Roles.Cashier when !isRappi => IsValidCashierTransition(current, next, type),
+            Roles.Cashier or Roles.Kitchen => IsValidKitchenTransition(current, next),
+            Roles.Deliveryman => IsValidDeliverymanTransition(current, next),
             _ => false,
         };
     }
@@ -94,23 +103,25 @@ public class OrderBusinessRulesService : IOrderBusinessRulesService
 
     #region Private Helper Methods
 
-    private bool IsValidCashierTransition(Order order, OrderStatus next)
+    private static bool IsValidCashierTransition(OrderStatus current, OrderStatus next, OrderType? type)
     {
-        var current = order.Status;
 
         return (current, next) switch
         {
             (OrderStatus.Taken, OrderStatus.InPreparation) => true,
             (OrderStatus.InPreparation, OrderStatus.Ready) => true,
             (OrderStatus.Ready, OrderStatus.OnTheWay) => true,
-            (OrderStatus.Ready, OrderStatus.Delivered) => order.Type == OrderType.Onsite,
+            (OrderStatus.Ready, OrderStatus.Delivered) => type == OrderType.Onsite,
             (OrderStatus.OnTheWay, OrderStatus.Delivered) => true,
-            (OrderStatus.Delivered, OrderStatus.OnTheWay) => true,
+            (OrderStatus.InPreparation, OrderStatus.Taken)
+                or (OrderStatus.Ready, OrderStatus.Taken or OrderStatus.InPreparation)
+                or (OrderStatus.OnTheWay, OrderStatus.Taken or OrderStatus.InPreparation or OrderStatus.Ready)
+                => true,
             _ => false
         };
     }
 
-    private bool IsValidKitchenTransition(OrderStatus current, OrderStatus next)
+    private static bool IsValidKitchenTransition(OrderStatus current, OrderStatus next)
     {
         return (current, next) switch
         {
@@ -120,7 +131,7 @@ public class OrderBusinessRulesService : IOrderBusinessRulesService
         };
     }
 
-    private bool IsValidDeliverymanTransition(OrderStatus current, OrderStatus next)
+    private static bool IsValidDeliverymanTransition(OrderStatus current, OrderStatus next)
     {
         return (current, next) switch
         {
