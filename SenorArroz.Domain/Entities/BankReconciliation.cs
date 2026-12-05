@@ -13,6 +13,7 @@ public sealed class BankTransferAlert : TenantOwnedEntity
     public string Payer { get; set; } = "";
     public string? Reference { get; set; }
     public string? SourceAccountHash { get; set; }
+    public string? DestinationCode { get; set; }
 }
 
 public sealed class BankPaymentReceipt : TenantOwnedEntity

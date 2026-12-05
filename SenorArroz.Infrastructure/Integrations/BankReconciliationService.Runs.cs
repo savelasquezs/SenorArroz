@@ -7,7 +7,8 @@ using SenorArroz.Domain.Exceptions;
 namespace SenorArroz.Infrastructure.Integrations;
 
 public sealed record BankReconciliationRunStatus(int BankId, DateOnly Date, bool Scanned,
-    int Ready, int Pending, int Review, int Reading, int Verified, IReadOnlyDictionary<string, int[]> PaymentIds);
+    int Ready, int Pending, int Review, int Reading, int Verified, IReadOnlyDictionary<string, int[]> PaymentIds,
+    int[] ReopenedExactIds);
 
 public sealed record BankReconciliationRunConfirmation(int Confirmed, int Skipped, BankReconciliationRunStatus Run);
 
@@ -49,9 +50,11 @@ public sealed partial class BankReconciliationService
     }
 
     public async Task<(BankReconciliationRunConfirmation Result, IReadOnlyCollection<BankReconciliationChange> Changes)>
-        ConfirmRunAsync(int bankId, DateOnly date, int[] paymentIds, CancellationToken ct)
+        ConfirmRunAsync(int bankId, DateOnly date, int[] paymentIds, CancellationToken ct, bool exactReprocess = false)
     {
         var branchId = await RunBranchAsync(bankId, date, ct);
+        if (exactReprocess && !Roles.IsAdminOrSuperadmin(user.Role))
+            throw new UnauthorizedAccessException("Solo un administrador puede reprocesar pagos desverificados.");
         var run = await Runs.AsNoTracking().SingleOrDefaultAsync(x =>
             x.BranchId == branchId && x.BankId == bankId && x.PaymentDate == date, ct);
         if (run?.ScannedAt is null) throw new BusinessException("Espera a que termine el lote de este banco y fecha.");
@@ -60,7 +63,8 @@ public sealed partial class BankReconciliationService
         var candidates = await (from payment in RunPayments(run)
             join receipt in Receipts.AsNoTracking() on payment.Id equals receipt.BankPaymentId
             where requested.Contains(payment.Id) && payment.Id <= run.LastPaymentId && !payment.IsVerified &&
-                receipt.Status == "proposed" && !receipt.AutoBlocked && receipt.AlertId == null
+                receipt.Status == "proposed" && !receipt.AutoBlocked && receipt.AlertId == null &&
+                (!exactReprocess || receipt.RequiresManualConfirmation && receipt.Rule == "amountMinute")
             orderby payment.Id
             select payment.Id).ToArrayAsync(ct);
         var changes = new HashSet<BankReconciliationChange>();
@@ -76,6 +80,7 @@ public sealed partial class BankReconciliationService
                 continue;
             var receipt = await Receipts.SingleOrDefaultAsync(x => x.BankPaymentId == id, ct);
             if (receipt is not { Status: "proposed", AutoBlocked: false, AlertId: null } ||
+                exactReprocess && !receipt.RequiresManualConfirmation ||
                 Reading(receipt) is not { } reading || !await WhatsAppEvidenceStillVisibleAsync(receipt.MessageId, ct) ||
                 !await ReceiptStillAppliesAsync(payment, receipt, ct))
             {
@@ -84,7 +89,7 @@ public sealed partial class BankReconciliationService
             }
 
             EnsureAccess(payment);
-            await EvaluateAsync(payment, receipt, reading, account, ct, user.Id);
+            await EvaluateAsync(payment, receipt, reading, account, ct, user.Id, exactReprocess);
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
             if (payment.IsVerified) confirmed++;
@@ -128,6 +133,8 @@ public sealed partial class BankReconciliationService
             select new
             {
                 payment.Id,
+                ReopenedExact = !payment.IsVerified && receipt != null && receipt.Status == "proposed" &&
+                    receipt.RequiresManualConfirmation && receipt.Rule == "amountMinute" && !receipt.AutoBlocked && receipt.AlertId == null,
                 State = payment.IsVerified ? "verified" : receipt == null
                     ? (reviewIds.Contains(payment.Id) ? "review" : "missingReceipt") : receipt.Status
             }).ToListAsync(ct);
@@ -140,7 +147,7 @@ public sealed partial class BankReconciliationService
         };
         return new(run.BankId, run.PaymentDate, run.ScannedAt is not null, paymentIds["ready"].Length,
             paymentIds["pending"].Length, paymentIds["review"].Length, states.Count(x => x.State == "pending"),
-            paymentIds["verified"].Length, paymentIds);
+            paymentIds["verified"].Length, paymentIds, states.Where(x => x.ReopenedExact).Select(x => x.Id).Order().ToArray());
     }
 
     private static string Group(string state) => state switch

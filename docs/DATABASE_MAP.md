@@ -2,6 +2,8 @@
 
 `add_bank_reconciliation_source_account.sql` agrega un hash opcional de la cuenta de origen a los avisos bancarios. La conciliación por tandas conserva la auditoría y las restricciones de un abono por pago.
 
+`add_bank_reconciliation_qr_destination.sql` agrega el código de comercio de las alertas QR. Outlook lo recupera del mensaje original autenticado y mantiene el mismo registro del abono.
+
 `add_whatsapp_message_interactions.sql` agrega a `whatsapp_message` el ocultamiento del POS y la última reacción por lado. Las citas, ubicaciones y contactos se proyectan del mensaje de WhatsApp almacenado.
 
 Los borradores de carta Rappi se guardan en `rappi_menu_publication` con estado `draft`; los anteriores pasan a `draft_replaced`. Las publicaciones agrupadas conservan `posMappings` en `payload_json` para mantener el snapshot de cada producto interno aunque en Rappi se vea como opción de tamaño o adición. Ese metadato no se envía al proveedor. Las líneas normalizadas de `external_delivery_order.lines_json` pueden incluir `approvedUnitPrice`, calculado exclusivamente desde la publicación aprobada; el parser público ignora cualquier valor enviado por el cliente para ese campo. No hay cambios de esquema.

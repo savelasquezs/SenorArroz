@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using SenorArroz.Application.Common.Helpers;
@@ -39,7 +40,7 @@ public sealed partial class BankReconciliationService
             c.BranchLine.BranchId == order.BranchId), normalized);
     }
 
-    private async Task<bool> IsCourierAsync(Order order, WhatsAppMessage message, CancellationToken ct)
+    private async Task<bool> IsCourierAsync(Order order, WhatsAppMessage message, CancellationToken ct, bool requireShift = false)
     {
         var conversation = message.Conversation;
         if (order.Status != OrderStatus.Delivered || order.Type != OrderType.Delivery ||
@@ -60,7 +61,10 @@ public sealed partial class BankReconciliationService
 
         var contact = await WhatsAppOperationalContacts.FindAsync(db, conversation, ct);
         if (contact?.Kind != WhatsAppOperationalContacts.Deliveryman) return false;
-        if (contact.DeviceInstallationId is not string device) return contact.Id == driverId;
+        if (contact.DeviceInstallationId is not string device)
+            return contact.Id == driverId && (!requireShift || await db.DeliveryWorkSessions.AsNoTracking().AnyAsync(s =>
+                s.BranchId == order.BranchId && s.DeliverymanId == driverId && s.StartedAt <= message.Timestamp &&
+                (s.EndedAt ?? s.AutoCloseAt) > message.Timestamp, ct));
         if (contact.BranchId != order.BranchId) return false;
 
         var drivers = await db.DeliveryWorkSessions.AsNoTracking().Where(s => s.BranchId == order.BranchId &&
@@ -95,7 +99,7 @@ public sealed partial class BankReconciliationService
         !await db.BankPayments.AnyAsync(p => p.OrderId == payment.OrderId && p.Id != payment.Id &&
             !p.IsAppSettlement && p.SourceReservationDepositId == null, ct);
 
-    private async Task<CourierEvidence> FindCourierEvidenceAsync(BankPayment payment, CancellationToken ct)
+    private async Task<CourierEvidence> FindCourierEvidenceAsync(BankPayment payment, CancellationToken ct, bool searchWithoutCaption = false)
     {
         var order = payment.Order;
         if (Settings?.CourierLineId is null || order.DeliveryManId is null || order.Type != OrderType.Delivery)
@@ -138,9 +142,76 @@ public sealed partial class BankReconciliationService
             }
         }
 
-        chatId ??= await chats.OrderByDescending(c => c.LastMessageAt).Select(c => (int?)c.Id).FirstOrDefaultAsync(ct);
+        if (searchWithoutCaption && chosen is null && !needsReview)
+        {
+            var fallback = await FindCourierMessagePairAsync(order, chats, images, ct);
+            chatId = fallback.ConversationId ?? chatId;
+            chosen = fallback.Message;
+            needsReview = fallback.NeedsReview;
+        }
         if (chosen is not null && !await CourierHasSinglePaymentAsync(payment, ct)) needsReview = true;
         return new(chatId, needsReview ? null : chosen, needsReview);
+    }
+
+    private async Task<CourierEvidence> FindCourierMessagePairAsync(Order order, IQueryable<WhatsAppConversation> chats,
+        IQueryable<WhatsAppMessage> images, CancellationToken ct)
+    {
+        var localDay = ColombiaTimeHelper.ConvertUtcToColombiaCalendarDate(order.CreatedAt);
+        var until = ColombiaTimeHelper.ConvertColombiaToUtc(localDay.AddDays(2));
+        var photos = await images.Where(x => x.Timestamp < until).Include(x => x.Conversation)
+            .OrderByDescending(x => x.Timestamp).ThenByDescending(x => x.Id).Take(121).ToListAsync(ct);
+        var onShift = new List<WhatsAppMessage>();
+        foreach (var photo in photos.Where(x => CourierOrderNumber(x.TextBody) is null))
+            if (await IsCourierAsync(order, photo, ct, requireShift: true)) onShift.Add(photo);
+        if (onShift.Count == 0) return new(null, null, false);
+        if (photos.Count == 121) return new(onShift[0].ConversationId, null, true);
+
+        var chatIds = onShift.Select(x => x.ConversationId).Distinct().ToArray();
+        var prompts = await db.WhatsAppMessages.AsNoTracking().Where(x => x.Timestamp >= order.CreatedAt && x.Timestamp < until &&
+                x.HiddenAt == null && x.Type == WhatsAppMessageType.Text && x.Direction == WhatsAppMessageDirection.Inbound &&
+                chatIds.Contains(x.ConversationId) && chats.Any(c => c.Id == x.ConversationId) &&
+                x.TextBody.Trim().ToLower().StartsWith("pedido"))
+            .Include(x => x.Conversation).OrderBy(x => x.Timestamp).ThenBy(x => x.Id).Take(121).ToListAsync(ct);
+        if (prompts.Count == 121) return new(onShift[0].ConversationId, null, true);
+        var mentions = prompts.Where(x => CourierOrderNumber(x.TextBody) is not null).ToArray();
+        var linked = new Dictionary<int, WhatsAppMessage>();
+        foreach (var mention in mentions)
+        {
+            if (!await IdentifiesCourierOrderAsync(order, mention, ct) ||
+                !await IsCourierAsync(order, mention, ct, requireShift: true)) continue;
+            var quote = QuotedExternalId(mention.RawPayload);
+            var pair = onShift.Where(photo => photo.ConversationId == mention.ConversationId &&
+                (quote is not null ? photo.WhatsAppMessageId == quote : Near(photo.Timestamp, mention.Timestamp))).ToArray();
+            if (pair is not [var photo]) continue;
+            if (quote is null && (photos.Count(x => x.ConversationId == mention.ConversationId && Near(x.Timestamp, mention.Timestamp)) != 1 ||
+                mentions.Count(x => x.ConversationId == photo.ConversationId && Near(x.Timestamp, photo.Timestamp)) != 1)) continue;
+            if (quote is not null && mentions.Any(x => x.ConversationId == photo.ConversationId &&
+                QuotedExternalId(x.RawPayload) == quote && !MatchesOrderNumber(order.Id, CourierOrderNumber(x.TextBody)!))) continue;
+            linked.TryAdd(photo.Id, photo);
+        }
+
+        return linked.Values.ToArray() is [var unique]
+            ? new(unique.ConversationId, unique, false)
+            : new(onShift[0].ConversationId, null, true);
+    }
+
+    private static bool Near(DateTime a, DateTime b) => (a - b).Duration() <= TimeSpan.FromMinutes(2);
+
+    private static string? QuotedExternalId(string? payload)
+    {
+        if (string.IsNullOrWhiteSpace(payload)) return null;
+        try
+        {
+            using var json = JsonDocument.Parse(payload);
+            if (json.RootElement.ValueKind != JsonValueKind.Object ||
+                !json.RootElement.TryGetProperty("context", out var context) || context.ValueKind != JsonValueKind.Object) return null;
+            if (!context.TryGetProperty("id", out var id) && !context.TryGetProperty("message_id", out id)) return null;
+            return id.ValueKind == JsonValueKind.String ? id.GetString() : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     private async Task<int[]> RecentlyMentionedOrdersAsync(DateTime since, CancellationToken ct)
@@ -148,7 +219,7 @@ public sealed partial class BankReconciliationService
         if (Settings?.CourierLineId is not int lineId) return [];
         var captions = await db.WhatsAppMessages.AsNoTracking().Where(m => m.Timestamp >= since &&
             m.Conversation.BranchLineId == lineId && m.Direction == WhatsAppMessageDirection.Inbound &&
-            m.Type == WhatsAppMessageType.Image && m.HiddenAt == null && m.MediaUrl != null &&
+            (m.Type == WhatsAppMessageType.Image && m.MediaUrl != null || m.Type == WhatsAppMessageType.Text) && m.HiddenAt == null &&
             m.TextBody.Trim().ToLower().StartsWith("pedido")).Select(m => m.TextBody).Distinct().ToListAsync(ct);
         return captions.Select(CourierOrderNumber).Where(x => x is { Length: > 3 })
             .Select(x => int.TryParse(x, out var id) ? id : 0).Where(x => x > 0).Distinct().ToArray();

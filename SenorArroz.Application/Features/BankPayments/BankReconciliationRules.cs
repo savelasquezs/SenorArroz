@@ -17,7 +17,7 @@ public sealed record ReceiptReading(decimal? Amount, string? Date, string? Time,
 }
 
 public sealed record TransferAlertReading(string Format, decimal Amount, DateOnly Date, short Minute,
-    string Account, string Payer, string? Reference, string? SourceAccountHash = null);
+    string Account, string Payer, string? Reference, string? SourceAccountHash = null, string? DestinationCode = null);
 
 public enum TransferMatchStage
 {
@@ -28,7 +28,8 @@ public enum TransferMatchStage
     SourceAccount
 }
 
-public sealed record TransferMatchReceipt(int PaymentId, decimal Amount, ReceiptReading Reading, string? AllowedKey);
+public sealed record TransferMatchReceipt(int PaymentId, decimal Amount, ReceiptReading Reading, string? AllowedKey,
+    string? QrMerchantCode = null);
 public sealed record TransferMatchAlert(int Id, TransferAlertReading Reading);
 public sealed record TransferMatch(int PaymentId, int AlertId, TransferMatchStage Stage)
 {
@@ -46,7 +47,7 @@ public sealed record TransferMatch(int PaymentId, int AlertId, TransferMatchStag
 public static partial class BankReconciliationRules
 {
     public static string? Match(ReceiptReading receipt, decimal amount, string account, TransferAlertReading alert,
-        string? allowedKey = null)
+        string? allowedKey = null, string? qrMerchantCode = null)
     {
         if (receipt.Status != "completed" || receipt.Amount != amount || alert.Amount != amount ||
             account != alert.Account || receipt.OperationDate != alert.Date ||
@@ -55,8 +56,8 @@ public static partial class BankReconciliationRules
 
         var receiptReference = NormalizeReference(receipt.Reference);
         var alertReference = NormalizeReference(alert.Reference);
-        var destinationMatches = DestinationMatches(receipt, account, alert.Format, allowedKey);
-        if (alert.Format == "key" && !destinationMatches) return null;
+        var destinationMatches = DestinationMatches(receipt, account, alert, allowedKey, qrMerchantCode);
+        if ((alert.Format == "key" || alert.Format == "qr" && qrMerchantCode is not null) && !destinationMatches) return null;
         if (alertReference is not null)
             return receiptReference == alertReference && (receipt.Minute is null || receipt.Minute == alert.Minute)
                 ? "reference" : null;
@@ -72,12 +73,20 @@ public static partial class BankReconciliationRules
             : receipt.DestinationLastFour == account;
     }
 
+    public static bool DestinationMatches(ReceiptReading receipt, string account, TransferAlertReading alert,
+        string? allowedKey, string? qrMerchantCode) =>
+        alert.Format == "qr" && qrMerchantCode is not null
+            ? (receipt.DestinationLastFour is null || receipt.DestinationLastFour == account) &&
+                NormalizeMerchantCode(qrMerchantCode) is { } code && code == NormalizeMerchantCode(receipt.DestinationKey) &&
+                code == NormalizeMerchantCode(alert.DestinationCode)
+            : DestinationMatches(receipt, account, alert.Format, allowedKey);
+
     public static TransferMatchStage? Stage(ReceiptReading receipt, decimal amount, string account,
-        TransferAlertReading alert, string? allowedKey)
+        TransferAlertReading alert, string? allowedKey, string? qrMerchantCode = null)
     {
         if (receipt.Status != "completed" || receipt.Amount != amount || alert.Amount != amount ||
             receipt.OperationDate != alert.Date || alert.Account != account ||
-            !DestinationMatches(receipt, account, alert.Format, allowedKey)) return null;
+            !DestinationMatches(receipt, account, alert, allowedKey, qrMerchantCode)) return null;
 
         var difference = receipt.Minute is short minute ? Math.Abs(minute - alert.Minute) : (int?)null;
         if (NormalizeReference(alert.Reference) is { } bankReference)
@@ -102,7 +111,7 @@ public static partial class BankReconciliationRules
         var edges = (from receipt in receipts
                      where receipt.Reading.OperationDate.HasValue
                      from alert in alertGroups[(receipt.Reading.OperationDate.Value, receipt.Amount)]
-                     let stage = Stage(receipt.Reading, receipt.Amount, account, alert.Reading, receipt.AllowedKey)
+                     let stage = Stage(receipt.Reading, receipt.Amount, account, alert.Reading, receipt.AllowedKey, receipt.QrMerchantCode)
                      where stage.HasValue && stage.Value <= lastStage
                      select new TransferMatch(receipt.PaymentId, alert.Id, stage.Value)).ToLookup(x => x.Stage);
         var matched = new List<TransferMatch>();
@@ -136,6 +145,12 @@ public static partial class BankReconciliationRules
         return key is { Length: > 0 and <= 40 } &&
             key.All(character => char.IsAsciiLetterOrDigit(character) || character is '_' or '-' or '.')
             ? key.ToLowerInvariant() : null;
+    }
+
+    public static string? NormalizeMerchantCode(string? value)
+    {
+        var code = value?.Trim();
+        return code is { Length: >= 6 and <= 24 } && code.All(char.IsAsciiDigit) ? code : null;
     }
 
     public static string? NormalizeReference(string? value)
@@ -185,7 +200,8 @@ public static partial class BankReconciliationRules
             var referenceMatch = Reference().Match(text, match.Index + match.Length);
             return new(format, amount, date, (short)(hour * 60 + time.Minute), groups["account"].Value,
                 groups["payer"].Value.Trim(), NormalizeReference(referenceMatch.Groups["reference"].Value),
-                HashSourceAccount(SourceAccount().Match(text, match.Index + match.Length).Groups["account"].Value));
+                HashSourceAccount(SourceAccount().Match(text, match.Index + match.Length).Groups["account"].Value),
+                NormalizeMerchantCode(groups["destinationCode"].Value));
         }
         return null;
     }
@@ -205,7 +221,7 @@ public static partial class BankReconciliationRules
     [GeneratedRegex(@"Bancolombia:\s*(?:[^:,$]{1,100},\s*)?recibiste una transferencia de\s+" + Payer + @"\s+por\s+" + Amount + @"\s+" + Account + @"\s+conectad[ao]\s+a la llave\s+\S+" + OperationTime, AlertOptions)]
     private static partial Regex Key();
 
-    [GeneratedRegex(@"Bancolombia:\s*(?:[^:,$]{1,100},\s*)?recibiste un pago de\s+" + Payer + @"\s+por\s+" + Amount + @"\s+" + Account + @"\s+conectad[ao]\s+a la llave\s+\S+" + OperationTime, AlertOptions)]
+    [GeneratedRegex(@"Bancolombia:\s*(?:[^:,$]{1,100},\s*)?recibiste un pago de\s+" + Payer + @"\s+por\s+" + Amount + @"\s+" + Account + @"\s+conectad[ao]\s+a la llave\s+(?<destinationCode>\S+?)" + OperationTime, AlertOptions)]
     private static partial Regex Qr();
 
     [GeneratedRegex(@"\G[\s.,]*(?:n[uú]mero de transacci[oó]n|referencia de la transferencia|referencia de la transacci[oó]n)\s*[:#]?\s*(?<reference>[A-Z0-9-]{4,80})\b", AlertOptions)]

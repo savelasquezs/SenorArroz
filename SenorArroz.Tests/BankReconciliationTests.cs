@@ -124,6 +124,23 @@ public sealed class BankReconciliationRuleTests
     }
 
     [Fact]
+    public void Qr_matching_requires_the_same_configured_merchant_code_in_both_sources()
+    {
+        const string merchant = "0080372808";
+        var alert = BankReconciliationRules.ParseAlert("Bancolombia: TIENDA, recibiste un pago de ANA MARIA PRUEBA " +
+            "por $21,000.00 en tu cuenta *1234 conectada a la llave 0080372808, el 03/12/26 a las 12:09. Con código QR.");
+        Assert.NotNull(alert);
+        Assert.Equal(merchant, alert.DestinationCode);
+        var receipt = new ReceiptReading(21000m, "2026-12-03", "12:09", null, null, null, "completed", merchant);
+        Assert.Equal("amountMinute", BankReconciliationRules.Match(receipt, 21000m, "1234", alert, null, merchant));
+        Assert.Null(BankReconciliationRules.Match(receipt, 21000m, "1234", alert with { DestinationCode = null }, null, merchant));
+        Assert.Null(BankReconciliationRules.Match(receipt, 21000m, "1234", alert with { DestinationCode = "80372808" }, null, merchant));
+        Assert.Null(BankReconciliationRules.Match(receipt with { DestinationLastFour = "4321" }, 21000m, "1234", alert, null, merchant));
+        Assert.Equal(TransferMatchStage.OneMinute, BankReconciliationRules.Stage(receipt with { Time = "12:10" },
+            21000m, "1234", alert, null, merchant));
+    }
+
+    [Fact]
     public void Staged_matching_reserves_exact_matches_before_assigning_the_remaining_alerts()
     {
         var day = new DateOnly(2026, 12, 3);
@@ -362,13 +379,18 @@ public sealed class BankReconciliationPostgreSqlTests
         await using var database = await CreateDatabaseAsync();
         await using var db = database.Context();
         await SeedAsync(db);
+        var oldQrKey = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes("old-qr-alert")));
+        db.Set<BankTransferAlert>().Add(new BankTransferAlert { MessageKey = oldQrKey, Format = "qr", Account = "1234",
+            Amount = 21000m, OperationDate = new DateOnly(2026, 12, 3), Minute = 729, Payer = "ANA PRUEBA" });
+        await db.SaveChangesAsync();
         var settings = Options.Create(new BankReconciliationOptions
         {
             ClientId = "test-app", ClientSecret = "test-secret", PublicBaseUrl = "https://pos.example.test",
             Tenants = new() { [1] = new()
             {
                 OutlookSyncEnabled = true, FolderId = "bank-folder", ClientState = new string('x', 40),
-                MailboxAddress = "cash@example.test", Banks = new() { [1] = new() { LastFour = "1234" } }
+                MailboxAddress = "cash@example.test", Banks = new() { [1] = new() { LastFour = "1234", QrMerchantCode = "0080372808" } }
             } }
         });
         using var http = new HttpClient(new GraphFixture());
@@ -386,7 +408,9 @@ public sealed class BankReconciliationPostgreSqlTests
 
         db.ChangeTracker.Clear();
         await outlook.SynchronizeAsync(default);
-        Assert.Single(await db.Set<BankTransferAlert>().ToListAsync());
+        var alerts = await db.Set<BankTransferAlert>().AsNoTracking().ToListAsync();
+        Assert.Equal(2, alerts.Count);
+        Assert.Equal("0080372808", Assert.Single(alerts, x => x.Format == "qr").DestinationCode);
         var mailbox = await db.Set<BankReconciliationMailbox>().AsNoTracking().SingleAsync();
         Assert.True(mailbox.IsCaughtUp);
         Assert.NotNull(mailbox.DeltaLink);
@@ -401,7 +425,7 @@ public sealed class BankReconciliationPostgreSqlTests
         Assert.True(await outlook.SignalAsync(notification.RootElement, default));
         db.ChangeTracker.Clear();
         await outlook.SynchronizeAsync(default);
-        Assert.Single(await db.Set<BankTransferAlert>().ToListAsync());
+        Assert.Equal(2, await db.Set<BankTransferAlert>().CountAsync());
     }
 
     [BankReconciliationPostgreSqlFact]
@@ -447,18 +471,25 @@ public sealed class BankReconciliationPostgreSqlTests
                       {"id":"fake","internetMessageId":"fake-alert","from":{"emailAddress":{"address":"notice@an.notificacionesbancolombia.com"}}}
                     ],"@odata.deltaLink":"https://graph.microsoft.com/v1.0/me/mailFolders/bank-folder/messages/delta?$deltatoken=fixture"}
                     """,
+                "/v1.0/me/mailFolders/bank-folder/messages" => """
+                    {"value":[{"id":"historical-qr","internetMessageId":"old-qr-alert",
+                    "from":{"emailAddress":{"address":"notice@an.notificacionesbancolombia.com"}}}]}
+                    """,
                 "/v1.0/me/messages/authentic" => Mail("pass"),
                 "/v1.0/me/messages/fake" => Mail("fail"),
+                "/v1.0/me/messages/historical-qr" => Mail("pass", qr: true),
                 _ => throw new InvalidOperationException(path)
             };
             return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
                 { Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json") });
         }
 
-        private static string Mail(string result) => JsonSerializer.Serialize(new
+        private static string Mail(string result, bool qr = false) => JsonSerializer.Serialize(new
         {
             from = new { emailAddress = new { address = "notice@an.notificacionesbancolombia.com" } },
-            body = new { contentType = "text", content = "Bancolombia: Recibiste una transferencia por $29,500 de ANA PRUEBA en tu cuenta **1234, el 03/12/2026 a las 12:09." },
+            body = new { contentType = "text", content = qr
+                ? "Bancolombia: TIENDA, recibiste un pago de ANA PRUEBA por $21,000.00 en tu cuenta *1234 conectada a la llave 0080372808 el 03/12/26 a las 12:09. Con código QR."
+                : "Bancolombia: Recibiste una transferencia por $29,500 de ANA PRUEBA en tu cuenta **1234, el 03/12/2026 a las 12:09." },
             internetMessageHeaders = new[] { new { name = "Authentication-Results", value = $"dmarc={result} header.from=an.notificacionesbancolombia.com" } }
         });
     }
@@ -711,6 +742,96 @@ public sealed class BankReconciliationPostgreSqlTests
     }
 
     [BankReconciliationPostgreSqlFact]
+    public async Task Courier_photo_and_separate_order_number_are_paired_only_during_the_driver_shift()
+    {
+        await using var database = await CreateDatabaseAsync();
+        await using var db = database.Context();
+        await SeedAsync(db);
+        await SeedCourierAsync(db);
+        await db.WhatsAppMessages.Where(m => m.Id == 30).ExecuteUpdateAsync(s => s.SetProperty(m => m.TextBody, "")
+            .SetProperty(m => m.WhatsAppMessageId, "courier-photo"));
+        var mention = new WhatsAppMessage { Id = 31, ConversationId = 3, Type = WhatsAppMessageType.Text,
+            Direction = WhatsAppMessageDirection.Inbound, TextBody = "Pedido 010", Timestamp = Now.AddMinutes(1) };
+        db.WhatsAppMessages.Add(mention);
+        await db.SaveChangesAsync();
+        using var http = new HttpClient();
+        var service = Service(db, http, automatic: false, courier: true);
+        Assert.Null((await service.DetailAsync(10, default))!.CourierConversationId);
+        db.DeliveryWorkSessions.Add(new DeliveryWorkSession { BranchId = 1, DeliverymanId = 2,
+            DeviceInstallationId = "shift-test", StartedAt = Now.AddHours(-2), AutoCloseAt = Now.AddHours(2) });
+        db.WhatsAppMessages.Add(new WhatsAppMessage { Id = 32, ConversationId = 3, Type = WhatsAppMessageType.Image,
+            Direction = WhatsAppMessageDirection.Inbound, MediaUrl = "https://example.test/32", Timestamp = Now.AddMinutes(1) });
+        await db.SaveChangesAsync();
+        var ambiguous = (await service.DetailAsync(10, default))!;
+        Assert.Equal("courierReview", ambiguous.Status);
+        Assert.Equal(3, ambiguous.CourierConversationId);
+        await service.ProcessAsync(default);
+        Assert.Empty(await db.Set<BankPaymentReceipt>().ToListAsync());
+
+        await db.WhatsAppMessages.Where(m => m.Id == 31).ExecuteUpdateAsync(s =>
+            s.SetProperty(m => m.RawPayload, "{\"context\":{\"id\":\"courier-photo\"}}"));
+        await service.ProcessAsync(default);
+        var receipt = Assert.Single(await db.Set<BankPaymentReceipt>().AsNoTracking().ToListAsync());
+        Assert.Equal(30, receipt.MessageId);
+        Assert.Equal(2, receipt.ReceiptDeliverymanId);
+    }
+
+    [BankReconciliationPostgreSqlFact]
+    public async Task Administrator_can_reprocess_a_reopened_exact_match_and_cashier_cannot()
+    {
+        await using var database = await CreateDatabaseAsync();
+        await using var db = database.Context();
+        await SeedAsync(db);
+        using var http = new HttpClient();
+        var admin = Service(db, http, automatic: true, role: "admin");
+        await admin.LinkAsync(10, 20, default);
+        await StoreReadingAsync(db, 10);
+        await AddAlertAsync(db, "reprocess-exact", 729);
+        await admin.ProcessAsync(default);
+        Assert.True((await admin.DetailAsync(10, default))!.IsVerified);
+        await db.BankPayments.Where(x => x.Id == 10).ExecuteUpdateAsync(s => s.SetProperty(x => x.IsVerified, false));
+        db.ChangeTracker.Clear();
+        var day = new DateOnly(2026, 12, 3);
+        await admin.RequestRunAsync(1, day, default);
+        await admin.ProcessAsync(default);
+        var run = (await admin.GetRunAsync(1, day, default))!;
+        Assert.Equal(10, Assert.Single(run.ReopenedExactIds));
+        var cashier = Service(db, http, automatic: true);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => cashier.ConfirmRunAsync(1, day, [10], default, exactReprocess: true));
+        var (result, _) = await admin.ConfirmRunAsync(1, day, [10], default, exactReprocess: true);
+        Assert.Equal(1, result.Confirmed);
+        Assert.True((await admin.DetailAsync(10, default))!.IsVerified);
+        Assert.Contains(await db.Set<BankReconciliationAudit>().ToListAsync(), x => x.Action == "reopenedExactReprocessed" && x.UserId == 1);
+    }
+
+    [BankReconciliationPostgreSqlFact]
+    public async Task Worker_verifies_qr_after_the_authenticated_alert_gains_its_merchant_code()
+    {
+        await using var database = await CreateDatabaseAsync();
+        await using var db = database.Context();
+        await SeedAsync(db);
+        using var http = new HttpClient();
+        const string merchant = "0080372808";
+        var service = Service(db, http, automatic: true, staged: true, qrMerchantCode: merchant);
+        await service.LinkAsync(10, 20, default);
+        var reading = JsonSerializer.Serialize(new ReceiptReading(29500m, "2026-12-03", "12:09", null,
+            null, null, "completed", merchant));
+        await db.Set<BankPaymentReceipt>().Where(x => x.BankPaymentId == 10)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.ReadingJson, reading));
+        await AddAlertAsync(db, "qr-auto", 729, format: "qr");
+        await service.ProcessAsync(default);
+        Assert.False((await service.DetailAsync(10, default))!.IsVerified);
+
+        await db.Set<BankTransferAlert>().Where(x => x.MessageKey == "qr-auto")
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.DestinationCode, merchant));
+        await WakeAsync(db);
+        await service.ProcessAsync(default);
+        var verified = (await service.DetailAsync(10, default))!;
+        Assert.True(verified.IsVerified);
+        Assert.Equal("amountMinute", verified.Rule);
+    }
+
+    [BankReconciliationPostgreSqlFact]
     public async Task Full_courier_order_number_finds_an_older_payment_without_exposing_another_branch_batch()
     {
         await using var database = await CreateDatabaseAsync();
@@ -756,19 +877,19 @@ public sealed class BankReconciliationPostgreSqlTests
     }
 
     private static BankReconciliationService Service(ApplicationDbContext db, HttpClient http, bool automatic, bool courier = false,
-        IFirebaseGcsStorage? keyStorage = null, bool staged = false)
+        IFirebaseGcsStorage? keyStorage = null, bool staged = false, string role = "Cashier", string? qrMerchantCode = null)
     {
         var branch = new Mock<IBranchContext>();
         branch.SetupGet(x => x.EffectiveBranchId).Returns(1);
-        return new(db, TestTenantContext.Default, new Cashier(), branch.Object, Options.Create(new BankReconciliationOptions
+        return new(db, TestTenantContext.Default, new Cashier(role), branch.Object, Options.Create(new BankReconciliationOptions
         {
             Model = keyStorage is null ? "" : "test-model",
             Tenants = new() { [1] = new()
             {
                 Enabled = true, CourierLineId = courier ? 3 : null,
                 Banks = new() { [1] = new() { LastFour = "1234", DestinationKey = keyStorage is null ? null : "@tienda-test",
-                    AutomaticFormats = automatic ? ["direct", "key"] : [], StagedMatchingEnabled = staged,
-                    MaxAutomaticStage = TransferMatchStage.SourceAccount },
+                    AutomaticFormats = automatic ? ["direct", "key", "qr"] : [], StagedMatchingEnabled = staged,
+                    MaxAutomaticStage = TransferMatchStage.SourceAccount, QrMerchantCode = qrMerchantCode },
                     [2] = new() { LastFour = "4321" } }
             } }
         }), Options.Create(new FirebaseStorageOptions()), keyStorage ?? Mock.Of<IFirebaseGcsStorage>(),
@@ -836,6 +957,10 @@ public sealed class BankReconciliationPostgreSqlTests
             "Scripts", "add_bank_reconciliation_source_account.sql"));
         await db.Database.ExecuteSqlRawAsync(sourceAccountScript);
         await db.Database.ExecuteSqlRawAsync(sourceAccountScript);
+        var qrScript = await File.ReadAllTextAsync(Path.Combine(directory.FullName, "SenorArroz.Infrastructure",
+            "Scripts", "add_bank_reconciliation_qr_destination.sql"));
+        await db.Database.ExecuteSqlRawAsync(qrScript);
+        await db.Database.ExecuteSqlRawAsync(qrScript);
         return database;
     }
 
@@ -853,12 +978,12 @@ public sealed class BankReconciliationPostgreSqlTests
         }
     }
 
-    private sealed class Cashier : ICurrentUser
+    private sealed class Cashier(string role) : ICurrentUser
     {
         public int Id => 1;
         public int TenantId => 1;
         public int BranchId => 1;
-        public string Role => "Cashier";
+        public string Role => role;
         public bool IsAuthenticated => true;
     }
 

@@ -8,7 +8,7 @@ namespace SenorArroz.Infrastructure.Services;
 
 public partial class OpenAiProvider
 {
-    internal const int ReceiptKeyReadingVersion = 1;
+    internal const int ReceiptKeyReadingVersion = 2;
 
     private const string ReceiptSchema = """
         {"type":"object","additionalProperties":false,
@@ -43,6 +43,8 @@ public partial class OpenAiProvider
                     DestinationKey is the exact text of the recipient's payment key. It can be
                     labeled Llave or Llave destino, or appear as an @handle directly below the
                     recipient's name in a Bre-B transfer (including DaviPlata). Preserve the @.
+                    For a merchant payment it can also be a numeric Código de negocio under the
+                    receiving business or point of sale. Keep all leading zeros exactly as printed.
                     Do not copy names, references, sender identifiers or notification text as the key.
                     Payer is the full name of the person who sent it. SourceAccount is the sender's
                     full bank account number if explicitly printed. Never expand masked digits or
@@ -54,7 +56,7 @@ public partial class OpenAiProvider
                     { url = $"data:{mimeType};base64,{Convert.ToBase64String(image)}", detail = "high" } } } }
             },
             response_format = new { type = "json_schema", json_schema = new
-                { name = "bank_receipt_v3", strict = true, schema = JsonNode.Parse(ReceiptSchema) } }
+                { name = "bank_receipt_v4", strict = true, schema = JsonNode.Parse(ReceiptSchema) } }
         };
         using var request = new HttpRequestMessage(HttpMethod.Post, "https://api.openai.com/v1/chat/completions");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);

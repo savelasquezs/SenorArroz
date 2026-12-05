@@ -244,7 +244,7 @@ Reglas:
 - Desliquidar pagos por apps continúa reservado a Admin y Superadmin.
 - Vouchers/cupones de apps deben conservarse como parte de la lógica de pago si la feature los usa.
 - Cajero, Admin y Superadmin pueden verificar pagos bancarios de pedidos dentro de la sucursal efectiva; solo Admin y Superadmin pueden desverificarlos.
-- Desverificar un pago conserva el comprobante y solicita una nueva confirmación del cajero. Un cambio de importe, banco o pedido requiere revisión de la evidencia.
+- Desverificar un pago conserva el comprobante y solicita una nueva confirmación. Un administrador puede reprocesar las coincidencias exactas de un lote. El conciliador vuelve a comprobar cuenta, valor, fecha, minuto y unicidad antes de verificar. Un cambio de importe, banco o pedido requiere revisión de la evidencia.
 - En la cola de verificación de `/orders`, las transferencias pendientes se ordenan por monto ascendente.
 - Los movimientos banco↔banco y banco↔efectivo se consultan y registran desde el cuadre de caja. Cajero, Admin y Superadmin pueden operar únicamente sobre la sucursal efectiva.
 

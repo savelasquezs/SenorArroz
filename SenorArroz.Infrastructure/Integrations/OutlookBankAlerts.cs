@@ -8,6 +8,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using SenorArroz.Application.Common.Helpers;
 using SenorArroz.Application.Common.Interfaces;
 using SenorArroz.Application.Features.BankPayments;
 using SenorArroz.Domain.Entities;
@@ -186,8 +187,49 @@ public sealed partial class OutlookBankAlerts(HttpClient http, ApplicationDbCont
             .ExecuteUpdateAsync(set => set.SetProperty(x => x.NextSyncAt, complete ? clock.UtcNow.AddMinutes(30) : clock.UtcNow)
                 .SetProperty(x => x.IsCaughtUp, complete), ct);
         if (settled > 0 && complete)
+        {
             await db.Set<BankPaymentReceipt>().Where(x => x.Status == "proposed" && x.NextCheckAt > clock.UtcNow)
                 .ExecuteUpdateAsync(set => set.SetProperty(x => x.NextCheckAt, clock.UtcNow), ct);
+            await EnrichQrAlertsAsync(tokens.Access, ct);
+        }
+    }
+
+    private async Task EnrichQrAlertsAsync(string token, CancellationToken ct)
+    {
+        var accounts = Settings!.Banks.Values.Where(x => BankReconciliationRules.NormalizeMerchantCode(x.QrMerchantCode) != null)
+            .Select(x => x.LastFour).ToArray();
+        if (accounts.Length == 0) return;
+        var oldestDay = DateOnly.FromDateTime(ColombiaTimeHelper.ConvertUtcToColombiaCalendarDate(clock.UtcNow).AddDays(-14));
+        var pending = await db.Set<BankTransferAlert>().AsNoTracking()
+            .Where(x => x.Format == "qr" && x.DestinationCode == null && x.OperationDate >= oldestDay && accounts.Contains(x.Account))
+            .OrderByDescending(x => x.OperationDate).ThenByDescending(x => x.Minute).Take(150)
+            .Select(x => new { x.MessageKey, x.OperationDate }).ToListAsync(ct);
+        if (pending.Count == 0) return;
+
+        var keys = pending.Select(x => x.MessageKey).ToHashSet(StringComparer.Ordinal);
+        var from = ColombiaTimeHelper.ConvertColombiaToUtc(pending.Min(x => x.OperationDate).ToDateTime(TimeOnly.MinValue));
+        string? url = $"{Graph}/me/mailFolders/{Uri.EscapeDataString(Settings.FolderId)}/messages" +
+            $"?$select=id,internetMessageId,from,receivedDateTime&$orderby=receivedDateTime%20desc&$top=75" +
+            $"&$filter={Uri.EscapeDataString($"receivedDateTime ge {from:yyyy-MM-ddTHH:mm:ssZ}")}";
+        for (var page = 0; page < 6 && url != null && keys.Count > 0; page++)
+        {
+            var result = await GetAsync(url, token, ct);
+            var evidence = new List<(string MessageKey, TransferAlertReading Alert)>();
+            foreach (var row in result.GetProperty("value").EnumerateArray())
+            {
+                if (Read(row, "id") is not string id || !keys.Remove(MessageKey(row, id))) continue;
+                var item = await ReadAlertAsync(row, token, ct);
+                if (item is { Alert: { Format: "qr", DestinationCode: not null } }) evidence.Add(item.Value);
+            }
+            if (evidence.Count > 0)
+            {
+                await using var transaction = await db.Database.BeginTransactionAsync(ct);
+                await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock({tenant.TenantId}, -34921)", ct);
+                foreach (var item in evidence) await RecordAsync(item.MessageKey, item.Alert, ct);
+                await transaction.CommitAsync(ct);
+            }
+            url = Read(result, "@odata.nextLink");
+        }
     }
 
     private async Task EnsureSubscriptionAsync(BankReconciliationMailbox mailbox, string token, CancellationToken ct)
@@ -243,8 +285,9 @@ public sealed partial class OutlookBankAlerts(HttpClient http, ApplicationDbCont
         var sender = Sender(row);
         if (sender?.Split('@') is not [{ Length: > 0 }, "an.notificacionesbancolombia.com" or "ayn.notificacionesbancolombia.com"])
             return null;
-        var messageKey = Hash((Read(row, "internetMessageId") ?? id).Trim());
-        if (await db.Set<BankTransferAlert>().AnyAsync(x => x.MessageKey == messageKey, ct)) return null;
+        var messageKey = MessageKey(row, id);
+        if (await db.Set<BankTransferAlert>().AnyAsync(x => x.MessageKey == messageKey &&
+            (x.Format != "qr" || x.DestinationCode != null), ct)) return null;
         JsonElement message;
         try
         {
@@ -267,10 +310,15 @@ public sealed partial class OutlookBankAlerts(HttpClient http, ApplicationDbCont
     private async Task RecordAsync(string messageKey, TransferAlertReading alert, CancellationToken ct)
     {
         var inserted = await db.Database.ExecuteSqlInterpolatedAsync($"""
-            INSERT INTO bank_transfer_alert(tenant_id, message_key, format, account, amount, operation_date, minute, payer, reference, source_account_hash)
-            VALUES ({tenant.TenantId}, {messageKey}, {alert.Format}, {alert.Account}, {alert.Amount}, {alert.Date}, {alert.Minute}, {alert.Payer}, {alert.Reference}, {alert.SourceAccountHash})
+            INSERT INTO bank_transfer_alert(tenant_id, message_key, format, account, amount, operation_date, minute, payer, reference, source_account_hash, destination_code)
+            VALUES ({tenant.TenantId}, {messageKey}, {alert.Format}, {alert.Account}, {alert.Amount}, {alert.Date}, {alert.Minute}, {alert.Payer}, {alert.Reference}, {alert.SourceAccountHash}, {alert.DestinationCode})
             ON CONFLICT DO NOTHING
             """, ct);
+        if (inserted == 0 && alert is { Format: "qr", DestinationCode: { } code })
+            inserted = await db.Set<BankTransferAlert>().Where(x => x.MessageKey == messageKey && x.Format == "qr" &&
+                    x.DestinationCode == null && x.Account == alert.Account && x.Amount == alert.Amount &&
+                    x.OperationDate == alert.Date && x.Minute == alert.Minute)
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.DestinationCode, code), ct);
         if (inserted == 0) return;
 
         var day = alert.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
@@ -347,6 +395,7 @@ public sealed partial class OutlookBankAlerts(HttpClient http, ApplicationDbCont
         Encoding.UTF8.GetBytes(expected), Encoding.UTF8.GetBytes(received));
 
     private static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+    private static string MessageKey(JsonElement row, string id) => Hash((Read(row, "internetMessageId") ?? id).Trim());
     private static string RandomToken() => Base64Url(RandomNumberGenerator.GetBytes(32));
     private static string Base64Url(byte[] value) => Convert.ToBase64String(value).TrimEnd('=').Replace('+', '-').Replace('/', '_');
     private static string? Read(JsonElement item, string property) => item.ValueKind == JsonValueKind.Object &&

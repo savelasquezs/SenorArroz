@@ -9,7 +9,7 @@ using SenorArroz.Infrastructure.Integrations;
 namespace SenorArroz.API.Controllers;
 
 public sealed record BankReconciliationRunRequest(int BankId, DateOnly Date);
-public sealed record BankReconciliationRunConfirmRequest(int BankId, DateOnly Date, int[] PaymentIds);
+public sealed record BankReconciliationRunConfirmRequest(int BankId, DateOnly Date, int[] PaymentIds, bool ExactReprocess = false);
 
 [ApiController]
 [Route("api/bankpayments/reconciliation")]
@@ -36,7 +36,8 @@ public sealed class BankReconciliationController(BankReconciliationService recon
     [HttpPost("reprocess/confirm")]
     public async Task<ActionResult<BankReconciliationRunConfirmation>> ConfirmReprocess(BankReconciliationRunConfirmRequest request, CancellationToken ct)
     {
-        var (result, changes) = await reconciliation.ConfirmRunAsync(request.BankId, request.Date, request.PaymentIds, ct);
+        var (result, changes) = await reconciliation.ConfirmRunAsync(request.BankId, request.Date, request.PaymentIds, ct,
+            request.ExactReprocess);
         foreach (var change in changes) await realtime.PublishAsync(change, ct);
         return Ok(result);
     }
