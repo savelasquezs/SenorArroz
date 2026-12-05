@@ -111,5 +111,11 @@ Las credenciales y las imágenes permanecen fuera de Git. El piloto usa los chat
 
 ## Confirmación automática en Santander
 
-- Configurar `BankReconciliation__Tenants__1__Banks__1__AutomaticFormats__0=direct` para Bancolombia de Santander. Antes de activar la regla se encontraron diez pagos cotejados con avisos del formato directo. Los avisos por llave y QR siguen en observación mientras se reúnen coincidencias comprobadas de esos formatos.
+- Configurar `BankReconciliation__Tenants__1__Banks__1__AutomaticFormats__0=direct` para Bancolombia de Santander. La activación inicial se hizo con diez pagos cotejados con avisos del formato directo. Los formatos por llave y QR quedaron inicialmente en observación.
 - La confirmación automática exige cuenta de destino, importe, fecha y minuto de operación iguales en el comprobante y el aviso, incluso si ambos traen la misma referencia. Un segundo abono con esos datos impide la confirmación automática.
+- La regla quedó activa en producción el 4 de diciembre de 2026. Al procesar los pendientes de Santander, el conciliador confirmó automáticamente el pago del pedido `10755` por COP 37.000 con operación a las 13:56. Se comprobó el check en Pedidos y la auditoría registró la regla `amountMinute` sin usuario. Pasaron las 26 pruebas de conciliación.
+
+## Transferencias por llave en Santander
+
+- Configurar `BankReconciliation__Tenants__1__Banks__1__DestinationKey` con la llave autorizada y agregar `key` a `AutomaticFormats` de la misma cuenta. Los avisos autenticados de los pedidos `10752` y `10772` confirman la cuenta conectada a esa llave.
+- La conciliación exige leer la llave en el comprobante, un único abono a la cuenta configurada y el mismo valor, fecha y minuto de operación. Si el comprobante muestra un número de cuenta contradictorio, queda en revisión. Los pagos desverificados siguen requiriendo confirmación del cajero.

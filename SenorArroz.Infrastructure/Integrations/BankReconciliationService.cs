@@ -40,6 +40,7 @@ public sealed class BankReconciliationTenantOptions
 public sealed class ReconciliationAccount
 {
     public string LastFour { get; init; } = "";
+    public string? DestinationKey { get; init; }
     public string[] AutomaticFormats { get; init; } = [];
 }
 
@@ -319,19 +320,39 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
         if (snapshot is null || snapshot.Status == "paymentDeleted") return null;
         var reading = Reading(snapshot);
         string? computedHash = null;
-        if (reading is null && snapshot.ReadingAttempts < 4 && !snapshot.AutoBlocked)
+        var keyReadFailed = false;
+        if (snapshot.ReadingAttempts < 4 && !snapshot.AutoBlocked &&
+            (reading is null || await NeedsKeyReadingAsync(snapshot.BankPaymentId, reading, ct)))
         {
             var message = await db.WhatsAppMessages.AsNoTracking().SingleOrDefaultAsync(x => x.Id == snapshot.MessageId, ct);
             if (message is not null && message.HiddenAt is null && message.MediaUrl is not null)
             {
                 try
                 {
-                    (reading, computedHash) = await ReadAsync(message, snapshot, ct);
+                    var (extracted, hash) = await ReadAsync(message, snapshot, ct);
+                    computedHash = hash;
+                    if (reading is null)
+                        reading = extracted;
+                    else if (extracted is { DestinationKeyRead: true })
+                    {
+                        var sameOperation = extracted.Status == "completed" && extracted.Amount == reading.Amount &&
+                            extracted.OperationDate == reading.OperationDate && extracted.Minute == reading.Minute &&
+                            (extracted.DestinationLastFour is null || reading.DestinationLastFour is null ||
+                                extracted.DestinationLastFour == reading.DestinationLastFour);
+                        reading = reading with
+                        {
+                            DestinationKeyRead = true,
+                            DestinationLastFour = reading.DestinationLastFour ?? (sameOperation ? extracted.DestinationLastFour : null),
+                            DestinationKey = sameOperation ? extracted.DestinationKey : null
+                        };
+                    }
+                    else
+                        keyReadFailed = true;
                 }
                 catch (Exception exception) when (!ct.IsCancellationRequested &&
                     exception is HttpRequestException or JsonException or InvalidOperationException or OperationCanceledException or Google.GoogleApiException)
                 {
-                    reading = null;
+                    keyReadFailed = reading is not null;
                 }
             }
         }
@@ -368,6 +389,7 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
         }
         else
         {
+            if (keyReadFailed) receipt.ReadingAttempts++;
             receipt.ImageHash = computedHash ?? receipt.ImageHash;
             receipt.ReadingJson = JsonSerializer.Serialize(reading);
             await EvaluateAsync(payment, receipt, reading, account, ct);
@@ -381,6 +403,19 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
         await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
         return oldStatus != receipt.Status || oldRule != receipt.Rule ? Change(payment) : null;
+    }
+
+    private async Task<bool> NeedsKeyReadingAsync(int paymentId, ReceiptReading reading, CancellationToken ct)
+    {
+        if (reading.DestinationKeyRead || reading.DestinationKey is not null || reading.Status != "completed" ||
+            reading.Amount is not decimal amount || reading.OperationDate is not DateOnly date || reading.Minute is not short minute)
+            return false;
+        var payment = await PaymentAsync(paymentId, ct, track: false);
+        if (payment is not { IsVerified: false } || !Eligible(payment) || payment.Amount != amount ||
+            Account(payment) is not { DestinationKey: { Length: > 0 } } account ||
+            (reading.DestinationLastFour is { } digits && digits != account.LastFour)) return false;
+        return await Alerts.AnyAsync(alert => alert.Format == "key" && alert.Account == account.LastFour &&
+            alert.Amount == amount && alert.OperationDate == date && alert.Minute == minute, ct);
     }
 
     private async Task EvaluateAsync(BankPayment payment, BankPaymentReceipt receipt, ReceiptReading reading,
@@ -407,7 +442,7 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
             return;
         }
         var exact = alerts.Select(alert => (Alert: alert, Rule: BankReconciliationRules.Match(reading, payment.Amount,
-                account.LastFour, AsReading(alert))))
+                account.LastFour, AsReading(alert), account.DestinationKey)))
             .Where(x => x.Rule is not null).ToArray();
         var referenceMatches = exact.Where(x => x.Rule == "reference").ToArray();
         if (referenceMatches.Length > 0) exact = referenceMatches;
@@ -437,10 +472,11 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
                   (other.AlertId == match.Alert.Id || (!otherPayment.IsVerified && !other.AutoBlocked && other.ReadingJson != null))
             select new { other.AlertId, other.ReadingJson, otherPayment.BankId }).ToListAsync(ct);
         if (otherReceipts.Any(other => other.AlertId == match.Alert.Id ||
-                Settings!.Banks.GetValueOrDefault(other.BankId)?.LastFour == account.LastFour &&
+                Settings!.Banks.GetValueOrDefault(other.BankId) is { } otherAccount &&
+                otherAccount.LastFour == account.LastFour &&
                 other.ReadingJson is not null &&
                 BankReconciliationRules.Match(JsonSerializer.Deserialize<ReceiptReading>(other.ReadingJson)!,
-                    payment.Amount, account.LastFour, AsReading(match.Alert)) is not null))
+                    payment.Amount, account.LastFour, AsReading(match.Alert), otherAccount.DestinationKey) is not null))
         {
             receipt.Status = "conflict";
             return;
@@ -449,7 +485,8 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
         var mayAutoConfirm = !receipt.RequiresManualConfirmation &&
             (receipt.ReceiptDeliverymanId is null || receipt.IsInferred) &&
             account.AutomaticFormats.Contains(match.Alert.Format, StringComparer.Ordinal) &&
-            reading.DestinationLastFour == account.LastFour && reading.Minute == match.Alert.Minute &&
+            BankReconciliationRules.DestinationMatches(reading, account.LastFour, match.Alert.Format, account.DestinationKey) &&
+            reading.Minute == match.Alert.Minute &&
             alerts.Count(alert => alert.Minute == match.Alert.Minute) == 1;
         if ((batchConfirmedBy is null && !mayAutoConfirm) ||
             !await db.Set<BankReconciliationMailbox>().AnyAsync(x => x.IsCaughtUp, ct))
@@ -471,7 +508,7 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
         var key = aiKeys.GetApiKey("openai");
         if (string.IsNullOrWhiteSpace(options.Value.Model) || key is null) return (null, null);
         if (mime is not ("image/jpeg" or "image/png" or "image/webp") || !OwnMedia(message))
-            return (new(null, null, null, null, null, null, "unreadable"), null);
+            return (new(null, null, null, null, null, null, "unreadable", DestinationKeyRead: true), null);
         var bytes = await storage.DownloadObjectFromUrlAsync(message.MediaUrl!, 8_000_000, ct);
         if (bytes is not { Length: > 0 }) return (null, null);
         var hash = Convert.ToHexString(SHA256.HashData(bytes));

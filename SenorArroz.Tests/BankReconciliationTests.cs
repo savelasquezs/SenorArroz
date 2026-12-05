@@ -31,9 +31,11 @@ public sealed class BankReconciliationRuleTests
         Assert.Equal("000123", reading.Reference);
         Assert.Equal((short)729, reading.Minute);
         Assert.Null(reading.Payer);
+        Assert.Equal("tienda-test", reading.DestinationKey);
+        Assert.True(reading.DestinationKeyRead);
     }
 
-    private sealed class ReceiptModelFixture : HttpMessageHandler
+    internal sealed class ReceiptModelFixture : HttpMessageHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -46,7 +48,7 @@ public sealed class BankReconciliationRuleTests
             Assert.StartsWith("data:image/png;base64,", root.GetProperty("messages")[1].GetProperty("content")[0]
                 .GetProperty("image_url").GetProperty("url").GetString()!);
             var content = """
-                {"amount":29500,"date":"2026-12-03","time":"12:09","reference":"000123","destinationLastFour":"1234","payer":null,"status":"completed"}
+                {"amount":29500,"date":"2026-12-03","time":"12:09","reference":"000123","destinationLastFour":"1234","destinationKey":"@TIENDA-TEST","payer":null,"status":"completed"}
                 """;
             return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
             {
@@ -101,6 +103,24 @@ public sealed class BankReconciliationRuleTests
         Assert.Equal(expected, BankReconciliationRules.Match(receipt, 29500m, "1234", alert));
         Assert.Null(BankReconciliationRules.Match(receipt, 29000m, "1234", alert));
         Assert.True(BankReconciliationRules.NameMatches(receipt.Payer, alert.Payer));
+    }
+
+    [Theory]
+    [InlineData("@TIENDA-TEST", null, "key", 729, "amountMinute")]
+    [InlineData("tienda-test", null, "key", 729, "amountMinute")]
+    [InlineData("@TIENDA-TESI", null, "key", 729, null)]
+    [InlineData("@TIENDA-TEST", "4321", "key", 729, null)]
+    [InlineData(null, "1234", "key", 729, null)]
+    [InlineData("@TIENDA-TEST", null, "direct", 729, null)]
+    [InlineData("@TIENDA-TEST", null, "qr", 729, null)]
+    [InlineData("@TIENDA-TEST", null, "key", 730, null)]
+    public void Only_the_configured_destination_key_matches_a_key_alert(string? key, string? destination,
+        string format, short minute, string? expected)
+    {
+        var receipt = new ReceiptReading(29500m, "2026-12-03", "12:09", null, destination, null, "completed", key);
+        var alert = new TransferAlertReading(format, 29500m, new DateOnly(2026, 12, 3), minute, "1234", "PAGADOR", null);
+        Assert.Equal(expected, BankReconciliationRules.Match(receipt, 29500m, "1234", alert, "@tienda-test"));
+        Assert.Null(BankReconciliationRules.Match(receipt, 29500m, "4321", alert, "@tienda-test"));
     }
 }
 
@@ -504,6 +524,31 @@ public sealed class BankReconciliationPostgreSqlTests
         Assert.Equal("reference", verified.Rule);
     }
 
+    [BankReconciliationPostgreSqlFact]
+    public async Task Receipts_read_before_keys_were_supported_are_reread_and_exact_key_payments_are_verified()
+    {
+        await using var database = await CreateDatabaseAsync();
+        await using var db = database.Context();
+        await SeedAsync(db);
+        const string media = "https://example.test/tenants/1/whatsapp-media/1/20.png";
+        await db.WhatsAppMessages.Where(x => x.Id == 20).ExecuteUpdateAsync(s =>
+            s.SetProperty(x => x.MediaUrl, media).SetProperty(x => x.MediaMimeType, "image/png"));
+        var storage = new Mock<IFirebaseGcsStorage>();
+        storage.Setup(x => x.DownloadObjectFromUrlAsync(media, 8_000_000, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([1, 2, 3]);
+        using var http = new HttpClient(new BankReconciliationRuleTests.ReceiptModelFixture());
+        var service = Service(db, http, automatic: true, keyStorage: storage.Object);
+        await service.LinkAsync(10, 20, default);
+        await StoreReadingAsync(db, 10, destination: null);
+        await AddAlertAsync(db, "bank-key", 729, format: "key");
+        await service.ProcessAsync(default);
+        var result = (await service.DetailAsync(10, default))!;
+        Assert.True(result.IsVerified);
+        Assert.Equal("amountMinute", result.Rule);
+        Assert.Equal("tienda-test", result.Receipt?.DestinationKey);
+        storage.Verify(x => x.DownloadObjectFromUrlAsync(media, 8_000_000, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
     private static Task<int> WakeAsync(ApplicationDbContext db) =>
         db.Set<BankPaymentReceipt>().ExecuteUpdateAsync(set => set.SetProperty(x => x.NextCheckAt, Now));
 
@@ -518,9 +563,9 @@ public sealed class BankReconciliationPostgreSqlTests
     }
 
     private static async Task AddAlertAsync(ApplicationDbContext db, string key, short minute,
-        string payer = "Ana Maria Prueba", string? reference = null)
+        string payer = "Ana Maria Prueba", string? reference = null, string format = "direct")
     {
-        db.Set<BankTransferAlert>().Add(new BankTransferAlert { MessageKey = key, Format = "direct", Account = "1234",
+        db.Set<BankTransferAlert>().Add(new BankTransferAlert { MessageKey = key, Format = format, Account = "1234",
             Amount = 29500m, OperationDate = new DateOnly(2026, 12, 3), Minute = minute, Payer = payer,
             Reference = reference });
         await db.SaveChangesAsync();
@@ -642,20 +687,25 @@ public sealed class BankReconciliationPostgreSqlTests
         db.ChangeTracker.Clear();
     }
 
-    private static BankReconciliationService Service(ApplicationDbContext db, HttpClient http, bool automatic, bool courier = false)
+    private static BankReconciliationService Service(ApplicationDbContext db, HttpClient http, bool automatic, bool courier = false,
+        IFirebaseGcsStorage? keyStorage = null)
     {
         var branch = new Mock<IBranchContext>();
         branch.SetupGet(x => x.EffectiveBranchId).Returns(1);
         return new(db, TestTenantContext.Default, new Cashier(), branch.Object, Options.Create(new BankReconciliationOptions
         {
+            Model = keyStorage is null ? "" : "test-model",
             Tenants = new() { [1] = new()
             {
                 Enabled = true, CourierLineId = courier ? 3 : null,
-                Banks = new() { [1] = new() { LastFour = "1234", AutomaticFormats = automatic ? ["direct"] : [] },
+                Banks = new() { [1] = new() { LastFour = "1234", DestinationKey = keyStorage is null ? null : "@tienda-test",
+                    AutomaticFormats = automatic ? ["direct", "key"] : [] },
                     [2] = new() { LastFour = "4321" } }
             } }
-        }), Options.Create(new FirebaseStorageOptions()), Mock.Of<IFirebaseGcsStorage>(),
-            new OpenAiProvider(http, NullLogger<OpenAiProvider>.Instance), Mock.Of<IAiApiKeyProvider>(), new TestClock());
+        }), Options.Create(new FirebaseStorageOptions()), keyStorage ?? Mock.Of<IFirebaseGcsStorage>(),
+            new OpenAiProvider(http, NullLogger<OpenAiProvider>.Instance),
+            keyStorage is null ? Mock.Of<IAiApiKeyProvider>() : Mock.Of<IAiApiKeyProvider>(x => x.GetApiKey("openai") == "test-key"),
+            new TestClock());
     }
 
     private static async Task SeedAsync(ApplicationDbContext db)

@@ -4,7 +4,7 @@ using System.Text.RegularExpressions;
 namespace SenorArroz.Application.Features.BankPayments;
 
 public sealed record ReceiptReading(decimal? Amount, string? Date, string? Time, string? Reference,
-    string? DestinationLastFour, string? Payer, string Status)
+    string? DestinationLastFour, string? Payer, string Status, string? DestinationKey = null, bool DestinationKeyRead = false)
 {
     public DateOnly? OperationDate => DateOnly.TryParseExact(Date, "yyyy-MM-dd", CultureInfo.InvariantCulture,
         DateTimeStyles.None, out var value) ? value : null;
@@ -18,7 +18,8 @@ public sealed record TransferAlertReading(string Format, decimal Amount, DateOnl
 
 public static partial class BankReconciliationRules
 {
-    public static string? Match(ReceiptReading receipt, decimal amount, string account, TransferAlertReading alert)
+    public static string? Match(ReceiptReading receipt, decimal amount, string account, TransferAlertReading alert,
+        string? allowedKey = null)
     {
         if (receipt.Status != "completed" || receipt.Amount != amount || alert.Amount != amount ||
             account != alert.Account || receipt.OperationDate != alert.Date ||
@@ -27,11 +28,30 @@ public static partial class BankReconciliationRules
 
         var receiptReference = NormalizeReference(receipt.Reference);
         var alertReference = NormalizeReference(alert.Reference);
+        var destinationMatches = DestinationMatches(receipt, account, alert.Format, allowedKey);
+        if (alert.Format == "key" && !destinationMatches) return null;
         if (alertReference is not null)
             return receiptReference == alertReference && (receipt.Minute is null || receipt.Minute == alert.Minute)
                 ? "reference" : null;
 
-        return receipt.DestinationLastFour == account && receipt.Minute == alert.Minute ? "amountMinute" : null;
+        return destinationMatches && receipt.Minute == alert.Minute ? "amountMinute" : null;
+    }
+
+    public static bool DestinationMatches(ReceiptReading receipt, string account, string format, string? allowedKey)
+    {
+        if (receipt.DestinationLastFour is { } digits && digits != account) return false;
+        return format == "key"
+            ? NormalizeKey(allowedKey) is { } key && key == NormalizeKey(receipt.DestinationKey)
+            : receipt.DestinationLastFour == account;
+    }
+
+    public static string? NormalizeKey(string? value)
+    {
+        var key = value?.Trim();
+        if (key?.StartsWith('@') == true) key = key[1..];
+        return key is { Length: > 0 and <= 40 } &&
+            key.All(character => char.IsAsciiLetterOrDigit(character) || character is '_' or '-' or '.')
+            ? key.ToLowerInvariant() : null;
     }
 
     public static string? NormalizeReference(string? value)
