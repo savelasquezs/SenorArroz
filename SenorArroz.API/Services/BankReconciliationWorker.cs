@@ -32,9 +32,12 @@ public sealed class BankReconciliationWorker(IServiceScopeFactory scopes, IOptio
         {
             foreach (var (tenantId, configuration) in options.Value.Tenants)
             {
-                if (tenantId <= 0 || !configuration.Enabled) continue;
-                await RunAsync(tenantId, async services =>
-                    await services.GetRequiredService<OutlookBankAlerts>().SynchronizeAsync(stoppingToken), stoppingToken);
+                if (tenantId <= 0) continue;
+                if (configuration.CanSyncOutlook)
+                    await RunAsync(tenantId, services =>
+                        services.GetRequiredService<OutlookBankAlerts>().SynchronizeAsync(stoppingToken), stoppingToken);
+
+                if (!configuration.Enabled) continue;
                 await RunAsync(tenantId, async services =>
                 {
                     var changes = await services.GetRequiredService<BankReconciliationService>().ProcessAsync(stoppingToken);

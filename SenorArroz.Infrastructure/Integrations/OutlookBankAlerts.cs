@@ -330,7 +330,7 @@ public sealed partial class OutlookBankAlerts(HttpClient http, ApplicationDbCont
 
     private string SourceKey() => Hash($"{configuration.ClientId}|{configuration.PublicBaseUrl}|{Settings!.MailboxAddress}|{Settings.FolderId}|{Settings.ClientState}");
 
-    private bool Ready() => Settings is { Enabled: true, ClientState.Length: >= 32, FolderId.Length: > 0, MailboxAddress.Length: > 0 }
+    private bool Ready() => Settings is { CanSyncOutlook: true, ClientState.Length: >= 32, FolderId.Length: > 0, MailboxAddress.Length: > 0 }
         && configuration.ClientId.Length > 0 && configuration.ClientSecret.Length > 0
         && Uri.TryCreate(configuration.PublicBaseUrl, UriKind.Absolute, out var endpoint) && endpoint.Scheme == "https";
 

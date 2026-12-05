@@ -12,7 +12,7 @@ namespace SenorArroz.API.Controllers;
 [Route("api/bankpayments/reconciliation")]
 [Authorize(Roles = "Admin,Superadmin,Cashier")]
 public sealed class BankReconciliationController(BankReconciliationService reconciliation, OutlookBankAlerts outlook,
-    ITenantExecutionContext execution, IOptions<BankReconciliationOptions> options,
+    ITenantExecutionContext execution, ICurrentTenant tenant, IClock clock, IOptions<BankReconciliationOptions> options,
     BankReconciliationRealtime realtime) : ControllerBase
 {
     [HttpGet("availability")]
@@ -52,6 +52,21 @@ public sealed class BankReconciliationController(BankReconciliationService recon
         return url is null ? NotFound() : Ok(new { url });
     }
 
+    [HttpGet("outlook/credential-warning")]
+    [Authorize(Roles = "Superadmin")]
+    public IActionResult OutlookCredentialWarning()
+    {
+        Response.Headers.CacheControl = "no-store";
+        if (!OutlookSyncEnabled(tenant.TenantId) ||
+            options.Value.ClientSecretExpiresAtUtc is not { } expiresAtUtc)
+            return NoContent();
+
+        var now = clock.UtcNow;
+        return expiresAtUtc > now.AddDays(30)
+            ? NoContent()
+            : Ok(new { expiresAtUtc, expired = expiresAtUtc <= now });
+    }
+
     [AllowAnonymous]
     [HttpGet("outlook/callback")]
     public async Task<IActionResult> Callback([FromQuery] string? state, [FromQuery] string? code, CancellationToken ct)
@@ -59,7 +74,7 @@ public sealed class BankReconciliationController(BankReconciliationService recon
         Response.Headers.CacheControl = "no-store";
         Response.Headers["Referrer-Policy"] = "no-referrer";
         var tenantId = OutlookBankAlerts.OAuthTenant(state);
-        if (state is null || code is null || !Enabled(tenantId)) return BadRequest("La conexión no está disponible.");
+        if (state is null || code is null || !OutlookSyncEnabled(tenantId)) return BadRequest("La conexión no está disponible.");
         using var scope = execution.BeginTenantScope(tenantId);
         try
         {
@@ -78,7 +93,7 @@ public sealed class BankReconciliationController(BankReconciliationService recon
     [RequestSizeLimit(262144)]
     public async Task<IActionResult> Notify(int tenantId, [FromQuery] string? validationToken, CancellationToken ct)
     {
-        if (!Enabled(tenantId)) return NotFound();
+        if (!OutlookSyncEnabled(tenantId)) return NotFound();
         if (validationToken is { Length: > 0 and <= 4096 }) return Content(validationToken, "text/plain");
         using var scope = execution.BeginTenantScope(tenantId);
         try
@@ -92,5 +107,5 @@ public sealed class BankReconciliationController(BankReconciliationService recon
         }
     }
 
-    private bool Enabled(int tenantId) => tenantId > 0 && options.Value.Tenants.GetValueOrDefault(tenantId)?.Enabled == true;
+    private bool OutlookSyncEnabled(int tenantId) => tenantId > 0 && options.Value.Tenants.GetValueOrDefault(tenantId)?.CanSyncOutlook == true;
 }

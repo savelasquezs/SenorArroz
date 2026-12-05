@@ -211,7 +211,7 @@ public sealed class BankReconciliationPostgreSqlTests
 
 
     [BankReconciliationPostgreSqlFact]
-    public async Task Graph_replays_duplicates_and_ignores_a_failed_authentication_header()
+    public async Task Graph_sync_alone_replays_duplicates_and_ignores_a_failed_authentication_header()
     {
         await using var database = await CreateDatabaseAsync();
         await using var db = database.Context();
@@ -221,7 +221,7 @@ public sealed class BankReconciliationPostgreSqlTests
             ClientId = "test-app", ClientSecret = "test-secret", PublicBaseUrl = "https://pos.example.test",
             Tenants = new() { [1] = new()
             {
-                Enabled = true, FolderId = "bank-folder", ClientState = new string('x', 40),
+                OutlookSyncEnabled = true, FolderId = "bank-folder", ClientState = new string('x', 40),
                 MailboxAddress = "cash@example.test", Banks = new() { [1] = new() { LastFour = "1234" } }
             } }
         });

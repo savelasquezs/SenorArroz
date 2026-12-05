@@ -20,12 +20,15 @@ public sealed class BankReconciliationOptions
     public string PublicBaseUrl { get; init; } = "";
     public string ClientId { get; init; } = "";
     public string ClientSecret { get; init; } = "";
+    public DateTimeOffset? ClientSecretExpiresAtUtc { get; init; }
     public Dictionary<int, BankReconciliationTenantOptions> Tenants { get; init; } = [];
 }
 
 public sealed class BankReconciliationTenantOptions
 {
     public bool Enabled { get; init; }
+    public bool? OutlookSyncEnabled { get; init; }
+    public bool CanSyncOutlook => OutlookSyncEnabled ?? Enabled;
     public string FolderId { get; init; } = "";
     public string ClientState { get; init; } = "";
     public string MailboxAddress { get; init; } = "";

@@ -39,8 +39,10 @@
 BankReconciliation__PublicBaseUrl
 BankReconciliation__ClientId
 BankReconciliation__ClientSecret
+BankReconciliation__ClientSecretExpiresAtUtc
 BankReconciliation__Model
 BankReconciliation__Tenants__1__Enabled
+BankReconciliation__Tenants__1__OutlookSyncEnabled
 BankReconciliation__Tenants__1__MailboxAddress
 BankReconciliation__Tenants__1__FolderId
 BankReconciliation__Tenants__1__ClientState
@@ -52,7 +54,9 @@ OPENAI_API_KEY
 
 Usar un `ClientState` aleatorio de al menos 32 caracteres. `LastFour` recibe los últimos cuatro dígitos de la cuenta real asignada a ese banco del POS. Si varias sedes usan una misma cuenta física, usar el mismo destino en su configuración. Si dos cuentas distintas terminan en los mismos cuatro dígitos, mantenerlas fuera del piloto hasta disponer de un dato que las distinga.
 
-4. En una sesión de Superadmin del entorno de desarrollo, llamar `POST /api/bankpayments/reconciliation/outlook/connect` y completar el consentimiento en la URL retornada. El callback verifica el buzón y la carpeta antes de guardar el token protegido.
+Al renovar la credencial de Entra, actualizar su valor privado y su fecha de vencimiento ISO 8601 en Railway en el mismo cambio. El POS muestra el aviso al superadministrador en Pedidos durante los últimos 30 días y mientras la credencial esté vencida.
+
+4. Para validar solo el correo, configurar `OutlookSyncEnabled=true` y `Enabled=false` para el piloto. En una sesión de Superadmin, llamar `POST /api/bankpayments/reconciliation/outlook/connect` y completar el consentimiento en la URL retornada. El callback verifica el buzón y la carpeta antes de guardar el token protegido.
 5. Para Santander, habilitar solo el banco Bancolombia de esa sede, ID 1 en el POS actual. La regla de valor y minuto exige una cuenta de destino legible que coincida con la del correo y la del pago. Mantener vacía la lista `BankReconciliation__Tenants__1__Banks__1__AutomaticFormats` durante la observación. Los formatos configurables después de la validación son `direct`, `key` y `qr`. El backend espera a que la sincronización de Outlook esté al día antes de escribir una verificación automática.
 
 Las credenciales y las imágenes permanecen fuera de Git. El piloto usa los chats y el correo. La importación del extracto corresponde al cuadre final de una segunda entrega.
@@ -68,6 +72,6 @@ Las credenciales y las imágenes permanecen fuera de Git. El piloto usa los chat
 ## Diagnóstico de autorización
 
 - Outlook del piloto usa una cuenta personal. El backend pide el consentimiento delegado `Mail.Read`, `User.Read` y `offline_access`. `Mail.Read` cubre el buzón y la configuración del piloto acota la lectura a la carpeta elegida.
-- La sesión del buzón personal abre Entra, pero el portal devuelve `AADSTS16000` al intentar registrar la aplicación. El registro debe hacerse en un directorio con permisos de aplicación. El inicio de sesión del buzón seguirá usando el tipo de cuenta personal.
+- El registro inicial devolvía `AADSTS16000` porque la cuenta personal no tenía un directorio propio. Se creó el directorio y ahora está registrada la aplicación Web **Señor Arroz - Conciliación Santander** para cuentas personales, con `Mail.Read` y `User.Read` delegados. El consentimiento y la validación del buzón siguen pendientes.
 - Para el backend público actual de Railway, la redirección Web que debe registrarse en Microsoft Entra es `https://senorarrozapi.up.railway.app/api/bankpayments/reconciliation/outlook/callback` si el piloto se sirve desde ese entorno. El consentimiento se inicia cuando la ruta esté desplegada y la aplicación esté configurada.
 - Prueba del 4 de diciembre de 2026. La credencial configurada como `OPENAI_API_KEY` en el servicio `SenorArroz` devolvió `401 invalid_api_key` al consultar el modelo `gpt-6.1-terra`. La corrección es reemplazar la variable de servidor con una clave activa del proyecto de OpenAI que se usará para el piloto y validar `POST /v1/chat/completions` con un comprobante sintético.
