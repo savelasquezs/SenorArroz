@@ -5,6 +5,7 @@ using Microsoft.Extensions.Options;
 using SenorArroz.API.Services;
 using SenorArroz.Application.Common.Interfaces;
 using SenorArroz.Infrastructure.Integrations;
+using SenorArroz.Shared.Models;
 
 namespace SenorArroz.API.Controllers;
 
@@ -21,6 +22,11 @@ public sealed class BankReconciliationController(BankReconciliationService recon
     [HttpGet("availability")]
     public async Task<ActionResult<int[]>> Availability(CancellationToken ct) =>
         Ok(await reconciliation.AvailableBanksAsync(ct));
+
+    [HttpGet("unassigned")]
+    public async Task<ActionResult<PagedResult<UnassignedBankAlert>>> Unassigned(int bankId, DateOnly date,
+        int page = 1, CancellationToken ct = default) =>
+        Ok(await reconciliation.ListUnassignedAsync(bankId, date, page, ct));
 
     [HttpPost("reprocess")]
     public async Task<ActionResult<BankReconciliationRunStatus>> Reprocess(BankReconciliationRunRequest request, CancellationToken ct) =>

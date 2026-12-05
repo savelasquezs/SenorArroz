@@ -48,7 +48,7 @@ public sealed class ReconciliationAccount
 }
 
 public sealed record ReconciliationCandidate(int Id, decimal Amount, string Date, string Time,
-    string? Reference, bool ExactMinute, bool ExactReference, bool NameMatch, bool Available);
+    string? Reference, bool ExactMinute, bool ExactReference, bool NameMatch, bool Available, string? Payer);
 
 public sealed record BankReconciliationDetail(bool Enabled, string Status, string? Rule,
     int? ConversationId, int? MessageId, bool IsVerified, DateTime? VerifiedAt,
@@ -63,6 +63,8 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
 {
     private DbSet<BankPaymentReceipt> Receipts => db.Set<BankPaymentReceipt>();
     private DbSet<BankTransferAlert> Alerts => db.Set<BankTransferAlert>();
+    private IQueryable<BankTransferAlert> UnassignedAlerts() => Alerts.AsNoTracking()
+        .Where(alert => !Receipts.Any(receipt => receipt.AlertId == alert.Id));
     private BankReconciliationTenantOptions? Settings => options.Value.Tenants.GetValueOrDefault(tenant.TenantId);
     private bool Enabled => Settings?.Enabled == true;
 
@@ -87,14 +89,15 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
 
         var receipt = await Receipts.AsNoTracking().SingleOrDefaultAsync(x => x.BankPaymentId == paymentId, ct);
         var reading = Reading(receipt);
+        var canFindReceipt = receipt?.MessageId is null && receipt?.AutoBlocked != true;
         var courier = !payment.IsVerified && Eligible(payment)
-            ? await FindCourierEvidenceAsync(payment, ct, searchWithoutCaption: receipt is null) : null;
-        var status = receipt?.Status ?? (payment.IsVerified ? "manual" : "missingReceipt");
+            ? await FindCourierEvidenceAsync(payment, ct, searchWithoutCaption: canFindReceipt) : null;
+        var status = !payment.IsVerified && canFindReceipt ? "missingReceipt" : receipt?.Status ?? "manual";
         if (!payment.IsVerified && receipt?.AutoBlocked != true && reading?.Amount is decimal amount &&
             amount != payment.Amount)
             status = "amountMismatch";
-        if (receipt is null && courier?.NeedsReview == true) status = "courierReview";
-        if (receipt is null && courier?.Message is { } photo)
+        if (canFindReceipt && courier?.NeedsReview == true) status = "courierReview";
+        if (canFindReceipt && courier?.Message is { } photo)
         {
             var hash = NormalizeHash(photo.MediaSha256);
             var customer = await SingleImageAsync(payment, ct);
@@ -103,12 +106,14 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
             else if (customer is not null && (hash is null || hash != NormalizeHash(customer.MediaSha256)))
                 status = "courierReview";
         }
-        var candidates = reading is null || receipt is null ? [] : await CandidatesAsync(payment, receipt, reading, account, ct);
+        var candidates = payment.IsVerified || !Eligible(payment) || receipt?.AlertId is not null ||
+            receipt?.AutoBlocked == true && !Roles.IsAdminOrSuperadmin(user.Role)
+            ? [] : await CandidatesAsync(payment, reading, account, ct);
         return new(true, status, receipt?.Rule,
             receipt?.ConversationId ?? payment.Order.WhatsAppConversationId, receipt?.MessageId,
             payment.IsVerified, payment.VerifiedAt, reading is null ? null : reading with { SourceAccountHash = null }, candidates,
             receipt?.ReceiptDeliverymanId is not null ? receipt.ConversationId : courier?.ConversationId,
-            receipt is null ? null : receipt.ReceiptDeliverymanId is null ? "customer" : "courier",
+            receipt?.MessageId is null ? null : receipt.ReceiptDeliverymanId is null ? "customer" : "courier",
             !payment.IsVerified && receipt?.RequiresManualConfirmation == true);
     }
 
@@ -152,7 +157,7 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
             receipt = new BankPaymentReceipt { BankPaymentId = paymentId, TenantId = tenant.TenantId };
             Receipts.Add(receipt);
         }
-        else
+        else if (receipt.MessageId is not null)
         {
             Audit(receipt, "receiptReplaced", user.Id);
         }
@@ -183,20 +188,23 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
         EnsureAccess(payment);
         var account = Account(payment);
         var receipt = await Receipts.SingleOrDefaultAsync(x => x.BankPaymentId == paymentId, ct);
-        var reading = Reading(receipt);
-        if (account is null || receipt is null || reading is null || !Eligible(payment))
+        if (account is null || !Eligible(payment))
             throw new BusinessException("El pago no tiene evidencia bancaria lista para confirmar.");
-        if (payment.IsVerified && receipt.AlertId == alertId) return Change(payment);
-        if (payment.IsVerified || (receipt.AlertId is not null && receipt.AlertId != alertId))
+        if (payment.IsVerified && receipt?.AlertId == alertId) return Change(payment);
+        if (payment.IsVerified || receipt?.AlertId is not null)
             throw new BusinessException("Este pago ya tiene una decisión registrada.");
-        if (receipt.ReceiptDeliverymanId is not null && !await ReceiptStillAppliesAsync(payment, receipt, ct))
-            throw new BusinessException("Vuelve a revisar el vínculo con el comprobante del domiciliario.");
-        var candidates = await CandidatesAsync(payment, receipt, reading, account, ct);
-        if (!candidates.Any(x => x.Id == alertId && x.Available))
-            throw new BusinessException("El abono ya no está disponible para este pago.");
-        if (receipt.AutoBlocked && !Roles.IsSuperadmin(user.Role) && !Roles.IsAdmin(user.Role))
+        if (receipt?.AutoBlocked == true && !Roles.IsAdminOrSuperadmin(user.Role))
             throw new BusinessException("Un administrador debe revisar el cambio de este pago.");
+        if (receipt?.ReceiptDeliverymanId is not null && !await ReceiptStillAppliesAsync(payment, receipt, ct))
+            throw new BusinessException("Vuelve a revisar el vínculo con el comprobante del domiciliario.");
+        if (!await ManualCandidates(payment, Reading(receipt), account).AnyAsync(x => x.Id == alertId, ct))
+            throw new BusinessException("El abono ya no está disponible para este pago.");
 
+        if (receipt is null)
+        {
+            receipt = new BankPaymentReceipt { BankPaymentId = paymentId, TenantId = tenant.TenantId };
+            Receipts.Add(receipt);
+        }
         Verify(payment, receipt, alertId, "manual", user.Id);
         await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
@@ -211,7 +219,7 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
         await ScanPendingRunAsync(changes, ct);
         var next = await DiscoverAsync(afterPaymentId, changes, ct);
         updateScanCursor?.Invoke(next);
-        var due = await Receipts.AsNoTracking().Where(x => x.NextCheckAt <= clock.UtcNow)
+        var due = await Receipts.AsNoTracking().Where(x => x.MessageId != null && x.NextCheckAt <= clock.UtcNow)
             .OrderBy(x => x.NextCheckAt).ThenBy(x => x.Id).Select(x => x.Id).Take(12).ToListAsync(ct);
         foreach (var id in due)
         {
@@ -240,7 +248,8 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
                     (courierEnabled && payment.Order.DeliveryManId != null &&
                         payment.Order.Type == OrderType.Delivery && payment.Order.Status == OrderStatus.Delivered &&
                         (payment.CreatedAt >= courierSince || mentioned.Contains(payment.OrderId)))) &&
-                !Receipts.Any(receipt => receipt.BankPaymentId == payment.Id))
+                !Receipts.Any(receipt => receipt.BankPaymentId == payment.Id &&
+                    (receipt.MessageId != null || receipt.AlertId != null || receipt.AutoBlocked)))
             .OrderBy(x => x.Id).Select(x => x.Id).Take(limit).ToListAsync(ct);
         if (proposals.Count == 0) return 0;
 
@@ -256,8 +265,9 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
     {
         await LockPaymentAsync(id, ct);
         var payment = await PaymentAsync(id, ct);
-        if (payment is null || payment.IsVerified || !Eligible(payment) || Account(payment) is null ||
-            await Receipts.AnyAsync(x => x.BankPaymentId == id, ct)) return false;
+        if (payment is null || payment.IsVerified || !Eligible(payment) || Account(payment) is null) return false;
+        var receipt = await Receipts.SingleOrDefaultAsync(x => x.BankPaymentId == id, ct);
+        if (receipt is { MessageId: not null } or { AlertId: not null } or { AutoBlocked: true }) return false;
 
         var (message, courier, review) = await DiscoverEvidenceAsync(payment, ct);
         if (message is null) return review;
@@ -265,13 +275,18 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
         if (await Receipts.AnyAsync(x => x.MessageId == message.Id || hash != null && x.ImageHash == hash, ct))
             return true;
 
-        var receipt = new BankPaymentReceipt
+        if (receipt is null)
         {
-            BankPaymentId = id, TenantId = tenant.TenantId, MessageId = message.Id,
-            ConversationId = message.ConversationId, ImageHash = hash, IsInferred = true,
-            ReceiptDeliverymanId = courier ? payment.Order.DeliveryManId : null, NextCheckAt = clock.UtcNow
-        };
-        Receipts.Add(receipt);
+            receipt = new BankPaymentReceipt { BankPaymentId = id, TenantId = tenant.TenantId };
+            Receipts.Add(receipt);
+        }
+        receipt.MessageId = message.Id;
+        receipt.ConversationId = message.ConversationId;
+        receipt.ImageHash = hash;
+        receipt.IsInferred = true;
+        receipt.ReceiptDeliverymanId = courier ? payment.Order.DeliveryManId : null;
+        receipt.Status = "pending";
+        receipt.NextCheckAt = clock.UtcNow;
         Audit(receipt, "receiptDiscovered");
         await db.SaveChangesAsync(ct);
         changes.Add(Change(payment));
@@ -322,7 +337,7 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
     private async Task<BankReconciliationChange?> ProcessOneAsync(int id, CancellationToken ct)
     {
         var snapshot = await Receipts.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct);
-        if (snapshot is null || snapshot.Status == "paymentDeleted") return null;
+        if (snapshot is not { MessageId: not null } || snapshot.Status == "paymentDeleted") return null;
         var reading = Reading(snapshot);
         string? computedHash = null;
         var keyReadFailed = false;
@@ -638,25 +653,29 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
             path.Contains($"/{message.ConversationId}/", StringComparison.Ordinal);
     }
 
-    private async Task<IReadOnlyList<ReconciliationCandidate>> CandidatesAsync(BankPayment payment, BankPaymentReceipt receipt,
-        ReceiptReading reading, ReconciliationAccount account, CancellationToken ct)
+    private async Task<IReadOnlyList<ReconciliationCandidate>> CandidatesAsync(BankPayment payment,
+        ReceiptReading? reading, ReconciliationAccount account, CancellationToken ct)
     {
-        if (reading.Amount is decimal amount && amount != payment.Amount) return [];
-        var alerts = await MatchingAmountAsync(payment, reading, account, ct);
-        var ids = alerts.Select(x => x.Id).ToArray();
-        var claimed = (await Receipts.AsNoTracking().Where(x => x.Id != receipt.Id && x.AlertId.HasValue &&
-            ids.Contains(x.AlertId.Value)).Select(x => x.AlertId!.Value).ToListAsync(ct)).ToHashSet();
+        var alerts = await ManualCandidates(payment, reading, account).ToListAsync(ct);
         return alerts.Select(alert => new ReconciliationCandidate(alert.Id, alert.Amount,
                 alert.OperationDate.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),
                 $"{alert.Minute / 60:00}:{alert.Minute % 60:00}", alert.Reference,
-                reading.OperationDate == alert.OperationDate && reading.Minute == alert.Minute,
-                alert.Reference is not null && reading.Reference == alert.Reference,
-                BankReconciliationRules.NameMatches(reading.Payer, alert.Payer),
-                !claimed.Contains(alert.Id) && !alerts.Any(other => other.Id != alert.Id && other.Reference is null &&
-                    alert.Reference is null && other.OperationDate == alert.OperationDate && other.Minute == alert.Minute &&
-                    string.Equals(other.Payer, alert.Payer, StringComparison.OrdinalIgnoreCase))))
+                reading?.OperationDate == alert.OperationDate && reading?.Minute == alert.Minute,
+                alert.Reference is not null && reading?.Reference == alert.Reference,
+                BankReconciliationRules.NameMatches(reading?.Payer, alert.Payer), true, alert.Payer))
             .OrderByDescending(x => x.ExactReference).ThenByDescending(x => x.ExactMinute)
             .ThenByDescending(x => x.NameMatch).ThenBy(x => x.Date).ThenBy(x => x.Time).Take(30).ToArray();
+    }
+
+    private IQueryable<BankTransferAlert> ManualCandidates(BankPayment payment, ReceiptReading? reading, ReconciliationAccount account)
+    {
+        var paymentDate = DateOnly.FromDateTime(ColombiaTimeHelper.ConvertUtcToColombiaCalendarDate(payment.CreatedAt));
+        var receiptDate = reading?.Amount == payment.Amount ? reading.OperationDate : null;
+        return UnassignedAlerts().Where(alert => alert.Account == account.LastFour && alert.Amount == payment.Amount &&
+            (alert.OperationDate == paymentDate || alert.OperationDate == receiptDate) &&
+            (alert.Reference != null || !Alerts.Any(other => other.Id != alert.Id && other.Reference == null &&
+                other.Account == alert.Account && other.Amount == alert.Amount && other.OperationDate == alert.OperationDate &&
+                other.Minute == alert.Minute && other.Payer.ToUpper() == alert.Payer.ToUpper())));
     }
 
     private Task<List<BankTransferAlert>> MatchingAmountAsync(BankPayment payment, ReceiptReading reading,
@@ -703,8 +722,8 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
         new(alert.Format, alert.Amount, alert.OperationDate, alert.Minute, alert.Account, alert.Payer, alert.Reference, alert.SourceAccountHash,
             alert.DestinationCode);
 
-    private Task<bool> WhatsAppEvidenceStillVisibleAsync(int messageId, CancellationToken ct) =>
-        db.WhatsAppMessages.AnyAsync(x => x.Id == messageId && x.HiddenAt == null, ct);
+    private Task<bool> WhatsAppEvidenceStillVisibleAsync(int? messageId, CancellationToken ct) => messageId is int id
+        ? db.WhatsAppMessages.AnyAsync(x => x.Id == id && x.HiddenAt == null, ct) : Task.FromResult(false);
 
     private void Verify(BankPayment payment, BankPaymentReceipt receipt, int alertId, string rule, int? userId,
         string? action = null)

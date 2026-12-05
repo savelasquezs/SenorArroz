@@ -327,7 +327,60 @@ public sealed class BankReconciliationPostgreSqlTests
         db.ChangeTracker.Clear();
         Assert.Equal("paymentDeleted", (await db.Set<BankPaymentReceipt>().SingleAsync(x => x.AlertId == chosen.Id)).Status);
         var other = (await service.DetailAsync(discardId == 10 ? 11 : 10, default))!;
-        Assert.False(Assert.Single(other.Candidates, x => x.Id == chosen.Id).Available);
+        Assert.DoesNotContain(other.Candidates, x => x.Id == chosen.Id);
+    }
+
+    [BankReconciliationPostgreSqlFact]
+    public async Task Unassigned_alert_can_verify_a_payment_without_a_photo_and_becomes_unavailable_to_other_orders()
+    {
+        await using var database = await CreateDatabaseAsync();
+        await using var db = database.Context();
+        await SeedAsync(db);
+        using var http = new HttpClient();
+        var service = Service(db, http, automatic: true);
+        var day = new DateOnly(2026, 12, 3);
+        await AddAlertAsync(db, "free-same-value", 745);
+        db.Set<BankTransferAlert>().AddRange(
+            new BankTransferAlert { MessageKey = "different-value", Format = "direct", Account = "1234", Amount = 12000m,
+                OperationDate = day, Minute = 745, Payer = "OTRO PAGADOR" },
+            new BankTransferAlert { MessageKey = "different-date", Format = "direct", Account = "1234", Amount = 29500m,
+                OperationDate = day.AddDays(-1), Minute = 745, Payer = "OTRO PAGADOR" },
+            new BankTransferAlert { MessageKey = "different-account", Format = "direct", Account = "4321", Amount = 29500m,
+                OperationDate = day, Minute = 745, Payer = "OTRO PAGADOR" });
+        await db.SaveChangesAsync();
+
+        var detail = (await service.DetailAsync(10, default))!;
+        Assert.Null(detail.MessageId);
+        var candidate = Assert.Single(detail.Candidates);
+        Assert.Equal("12:25", candidate.Time);
+        Assert.Equal(2, (await service.ListUnassignedAsync(1, day, 1, default)).TotalCount);
+        var wrongAmount = await db.Set<BankTransferAlert>().SingleAsync(x => x.MessageKey == "different-value");
+        await Assert.ThrowsAsync<BusinessException>(() => service.ConfirmAsync(10, wrongAmount.Id, default));
+
+        await service.ConfirmAsync(10, candidate.Id, default);
+        await service.ConfirmAsync(10, candidate.Id, default);
+        Assert.True((await service.DetailAsync(10, default))!.IsVerified);
+        Assert.Empty((await service.DetailAsync(11, default))!.Candidates);
+        await Assert.ThrowsAsync<BusinessException>(() => service.ConfirmAsync(11, candidate.Id, default));
+        Assert.Single((await service.ListUnassignedAsync(1, day, 1, default)).Items);
+        var assignment = Assert.Single(await db.Set<BankReconciliationAudit>().AsNoTracking().ToListAsync());
+        Assert.Equal("manual", assignment.Action);
+        Assert.Equal(candidate.Id, assignment.AlertId);
+        Assert.Equal(1, assignment.UserId);
+        Assert.Null(assignment.MessageId);
+
+        await db.BankPayments.Where(x => x.Id == 10).ExecuteUpdateAsync(s => s.SetProperty(x => x.IsVerified, false));
+        db.ChangeTracker.Clear();
+        Assert.Equal("missingReceipt", (await service.DetailAsync(10, default))!.Status);
+        Assert.Equal(candidate.Id, Assert.Single((await service.DetailAsync(11, default))!.Candidates).Id);
+        await db.Orders.Where(x => x.Id == 10).ExecuteUpdateAsync(s => s.SetProperty(x => x.CreatedAt, Now.AddMinutes(-20)));
+        await db.Orders.Where(x => x.Id == 11).ExecuteUpdateAsync(s => s.SetProperty(x => x.WhatsAppConversationId, (int?)null));
+        await db.WhatsAppMessages.Where(x => x.Id == 21).ExecuteDeleteAsync();
+        await service.ProcessAsync(default);
+        var receipt = Assert.Single(await db.Set<BankPaymentReceipt>().AsNoTracking().ToListAsync());
+        Assert.Equal(20, receipt.MessageId);
+        Assert.True(receipt.RequiresManualConfirmation);
+        Assert.False((await service.DetailAsync(10, default))!.IsVerified);
     }
 
     [BankReconciliationPostgreSqlFact]
@@ -961,6 +1014,9 @@ public sealed class BankReconciliationPostgreSqlTests
             "Scripts", "add_bank_reconciliation_qr_destination.sql"));
         await db.Database.ExecuteSqlRawAsync(qrScript);
         await db.Database.ExecuteSqlRawAsync(qrScript);
+        var bankAlertScript = await File.ReadAllTextAsync(Path.Combine(directory.FullName, "SenorArroz.Infrastructure",
+            "Scripts", "allow_bank_alert_without_receipt.sql"));
+        await db.Database.ExecuteSqlRawAsync(bankAlertScript);
         return database;
     }
 

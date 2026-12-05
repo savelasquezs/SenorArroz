@@ -3,6 +3,7 @@ using SenorArroz.Application.Common.Helpers;
 using SenorArroz.Domain.Entities;
 using SenorArroz.Domain.Enums;
 using SenorArroz.Domain.Exceptions;
+using SenorArroz.Shared.Models;
 
 namespace SenorArroz.Infrastructure.Integrations;
 
@@ -11,10 +12,29 @@ public sealed record BankReconciliationRunStatus(int BankId, DateOnly Date, bool
     int[] ReopenedExactIds);
 
 public sealed record BankReconciliationRunConfirmation(int Confirmed, int Skipped, BankReconciliationRunStatus Run);
+public sealed record UnassignedBankAlert(int Id, decimal Amount, string Time, string? Payer, string Format);
 
 public sealed partial class BankReconciliationService
 {
     private DbSet<BankReconciliationRun> Runs => db.Set<BankReconciliationRun>();
+
+    public async Task<PagedResult<UnassignedBankAlert>> ListUnassignedAsync(int bankId, DateOnly date, int page, CancellationToken ct)
+    {
+        await RunBranchAsync(bankId, date, ct);
+        const int pageSize = 25;
+        var account = Settings!.Banks[bankId];
+        var query = UnassignedAlerts().Where(x => x.Account == account.LastFour && x.OperationDate == date);
+        var totalCount = await query.CountAsync(ct);
+        var totalPages = (int)Math.Ceiling((double)totalCount / pageSize);
+        page = Math.Clamp(page, 1, Math.Max(1, totalPages));
+        var alerts = await query.OrderBy(x => x.Minute).ThenBy(x => x.Id).Skip((page - 1) * pageSize)
+            .Take(pageSize).ToListAsync(ct);
+        return new PagedResult<UnassignedBankAlert>
+        {
+            Page = page, PageSize = pageSize, TotalCount = totalCount, TotalPages = totalPages,
+            Items = alerts.Select(x => new UnassignedBankAlert(x.Id, x.Amount, $"{x.Minute / 60:00}:{x.Minute % 60:00}", x.Payer, x.Format)).ToList()
+        };
+    }
 
     public async Task<BankReconciliationRunStatus> RequestRunAsync(int bankId, DateOnly date, CancellationToken ct)
     {
@@ -135,7 +155,7 @@ public sealed partial class BankReconciliationService
                 payment.Id,
                 ReopenedExact = !payment.IsVerified && receipt != null && receipt.Status == "proposed" &&
                     receipt.RequiresManualConfirmation && receipt.Rule == "amountMinute" && !receipt.AutoBlocked && receipt.AlertId == null,
-                State = payment.IsVerified ? "verified" : receipt == null
+                State = payment.IsVerified ? "verified" : receipt == null || receipt.MessageId == null && !receipt.AutoBlocked
                     ? (reviewIds.Contains(payment.Id) ? "review" : "missingReceipt") : receipt.Status
             }).ToListAsync(ct);
         int[] InGroup(string group) => states.Where(x => Group(x.State) == group)
@@ -178,7 +198,7 @@ public sealed partial class BankReconciliationService
         {
             run.AfterPaymentId = ids[^1];
             run.ReviewPaymentIds = reviewIds.ToArray();
-            await Receipts.Where(x => ids.Contains(x.BankPaymentId) && !x.AutoBlocked && x.AlertId == null &&
+            await Receipts.Where(x => ids.Contains(x.BankPaymentId) && x.MessageId != null && !x.AutoBlocked && x.AlertId == null &&
                 (x.ReadingJson != null || x.ReadingAttempts < 4) && x.NextCheckAt > clock.UtcNow)
                 .ExecuteUpdateAsync(s => s.SetProperty(x => x.NextCheckAt, clock.UtcNow), ct);
         }

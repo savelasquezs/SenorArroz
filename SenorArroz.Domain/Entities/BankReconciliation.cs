@@ -19,8 +19,8 @@ public sealed class BankTransferAlert : TenantOwnedEntity
 public sealed class BankPaymentReceipt : TenantOwnedEntity
 {
     public int BankPaymentId { get; set; }
-    public int MessageId { get; set; }
-    public int ConversationId { get; set; }
+    public int? MessageId { get; set; }
+    public int? ConversationId { get; set; }
     public string? ImageHash { get; set; }
     public string? ReadingJson { get; set; }
     public int ReadingAttempts { get; set; }
