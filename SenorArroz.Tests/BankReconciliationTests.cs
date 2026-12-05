@@ -432,6 +432,32 @@ public sealed class BankReconciliationPostgreSqlTests
         Assert.Equal("courierReview", (await service.DetailAsync(10, default))!.Status);
     }
 
+    [BankReconciliationPostgreSqlFact]
+    public async Task Full_courier_order_number_finds_an_older_payment_without_exposing_another_branch_batch()
+    {
+        await using var database = await CreateDatabaseAsync();
+        await using var db = database.Context();
+        await SeedAsync(db);
+        await SeedCourierAsync(db);
+        db.Branches.Add(new Branch { Id = 2, Name = "Otra sede", Address = "Otra calle", Phone1 = "3000000006" });
+        db.Banks.Add(new Bank { Id = 2, BranchId = 2, Name = "Otra cuenta", Type = BankType.Normal });
+        db.Orders.Add(new Order { Id = 10010, BranchId = 1, TakenById = 1, DeliveryManId = 2,
+            Type = OrderType.Delivery, Status = OrderStatus.Delivered, StatusTimes = "{}" });
+        db.BankPayments.Add(new BankPayment { Id = 10010, BankId = 1, OrderId = 10010, Amount = 29500, CreatedAt = Now.AddDays(-4) });
+        await db.SaveChangesAsync();
+        await db.Orders.Where(o => o.Id == 10010).ExecuteUpdateAsync(s => s.SetProperty(o => o.CreatedAt, Now.AddDays(-4)));
+        await db.WhatsAppMessages.Where(m => m.Id == 30).ExecuteUpdateAsync(s => s.SetProperty(m => m.TextBody, "Pedido 10010"));
+        db.ChangeTracker.Clear();
+
+        using var http = new HttpClient();
+        var service = Service(db, http, automatic: false, courier: true);
+        await Assert.ThrowsAsync<BusinessException>(() => service.RequestRunAsync(2, new DateOnly(2026, 12, 3), default));
+        await service.ProcessAsync(default);
+        var receipt = Assert.Single(await db.Set<BankPaymentReceipt>().AsNoTracking().ToListAsync());
+        Assert.Equal(10010, receipt.BankPaymentId);
+        Assert.Equal(30, receipt.MessageId);
+    }
+
     private static async Task SeedCourierAsync(ApplicationDbContext db)
     {
         db.Users.Add(new User { Id = 2, BranchId = 1, Name = "Domiciliario", Email = "driver@example.test",
@@ -460,7 +486,8 @@ public sealed class BankReconciliationPostgreSqlTests
             Tenants = new() { [1] = new()
             {
                 Enabled = true, CourierLineId = courier ? 3 : null,
-                Banks = new() { [1] = new() { LastFour = "1234", AutomaticFormats = automatic ? ["direct"] : [] } }
+                Banks = new() { [1] = new() { LastFour = "1234", AutomaticFormats = automatic ? ["direct"] : [] },
+                    [2] = new() { LastFour = "4321" } }
             } }
         }), Options.Create(new FirebaseStorageOptions()), Mock.Of<IFirebaseGcsStorage>(),
             new OpenAiProvider(http, NullLogger<OpenAiProvider>.Instance), Mock.Of<IAiApiKeyProvider>(), new TestClock());

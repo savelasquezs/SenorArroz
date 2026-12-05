@@ -85,6 +85,8 @@ Las credenciales y las imágenes permanecen fuera de Git. El piloto usa los chat
 
 ## Comprobantes de domiciliarios
 
-- La línea de coexistencia de Santander se identifica con `BankReconciliation__Tenants__1__CourierLineId`. El destinatario debe enviar una imagen individual con el texto `Pedido 032`, donde los dígitos corresponden al pedido visible en el POS. Si el sufijo coincide con varios pedidos, se solicita un número más largo.
+- La línea de coexistencia de Santander se identifica con `BankReconciliation__Tenants__1__CourierLineId`. El domiciliario envía una imagen individual con el texto `Pedido 032`, donde los dígitos corresponden al pedido visible en el POS. Si el sufijo coincide con varios pedidos, se solicita un número más largo.
 - Aplicar `add_bank_reconciliation_couriers.sql` antes de desplegar el backend. Para observar el piloto, habilitar la conciliación y mantener vacía la lista `AutomaticFormats` de la cuenta.
 - En Pedidos, **Procesar pendientes** crea o retoma un lote por banco y día de registro en Bogotá. Durante la observación, **Listos** cuenta las propuestas exactas. El botón **Revisar manualmente** abre el mismo listado sin programar un lote.
+- El lote de Santander del 4 de diciembre de 2026 finalizó con 20 pagos evaluados. Siete esperaban comprobante y 13 requerían revisión por cambios previos del pago. Se comprobó el modo manual y el reproceso desde Pedidos, y la existencia de 33 avisos bancarios importados para el 3 y 4 de diciembre. La auditoría de producción registró cero confirmaciones automáticas desde el despliegue.
+- En la línea del piloto todavía no había imágenes directas con el pie de foto acordado. Queda pendiente cruzar comprobantes reales de domiciliarios con sus abonos antes de evaluar cualquier activación automática.
