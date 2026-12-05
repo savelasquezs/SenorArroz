@@ -470,22 +470,59 @@ public sealed class BankReconciliationPostgreSqlTests
         Assert.Equal("receiptReview", (await service.DetailAsync(10, default))!.Status);
     }
 
+    [BankReconciliationPostgreSqlFact]
+    public async Task Automatic_verification_requires_destination_minute_and_a_unique_alert_even_with_a_reference()
+    {
+        await using var database = await CreateDatabaseAsync();
+        await using var db = database.Context();
+        await SeedAsync(db);
+        using var http = new HttpClient();
+        var service = Service(db, http, automatic: true);
+        await service.LinkAsync(10, 20, default);
+        await AddAlertAsync(db, "reference-match", 729, reference: "000123");
+
+        await StoreReadingAsync(db, 10, time: null, reference: "000123");
+        await service.ProcessAsync(default);
+        Assert.Equal("proposed", (await service.DetailAsync(10, default))!.Status);
+
+        await StoreReadingAsync(db, 10, destination: null, reference: "000123");
+        await WakeAsync(db);
+        await service.ProcessAsync(default);
+        Assert.Equal("proposed", (await service.DetailAsync(10, default))!.Status);
+
+        await StoreReadingAsync(db, 10, reference: "000123");
+        await AddAlertAsync(db, "same-minute", 729, reference: "000124");
+        await WakeAsync(db);
+        await service.ProcessAsync(default);
+        Assert.Equal("proposed", (await service.DetailAsync(10, default))!.Status);
+
+        await db.Set<BankTransferAlert>().Where(x => x.MessageKey == "same-minute").ExecuteDeleteAsync();
+        await WakeAsync(db);
+        await service.ProcessAsync(default);
+        var verified = (await service.DetailAsync(10, default))!;
+        Assert.True(verified.IsVerified);
+        Assert.Equal("reference", verified.Rule);
+    }
+
     private static Task<int> WakeAsync(ApplicationDbContext db) =>
         db.Set<BankPaymentReceipt>().ExecuteUpdateAsync(set => set.SetProperty(x => x.NextCheckAt, Now));
 
-    private static async Task StoreReadingAsync(ApplicationDbContext db, int paymentId)
+    private static async Task StoreReadingAsync(ApplicationDbContext db, int paymentId, string? time = "12:09",
+        string? destination = "1234", string? reference = null)
     {
-        var reading = JsonSerializer.Serialize(new ReceiptReading(29500m, "2026-12-03", "12:09",
-            null, "1234", "Ana María", "completed"));
+        var reading = JsonSerializer.Serialize(new ReceiptReading(29500m, "2026-12-03", time,
+            reference, destination, "Ana María", "completed"));
         await db.Set<BankPaymentReceipt>().Where(x => x.BankPaymentId == paymentId)
             .ExecuteUpdateAsync(set => set.SetProperty(x => x.ReadingJson, reading));
         db.ChangeTracker.Clear();
     }
 
-    private static async Task AddAlertAsync(ApplicationDbContext db, string key, short minute, string payer = "Ana Maria Prueba")
+    private static async Task AddAlertAsync(ApplicationDbContext db, string key, short minute,
+        string payer = "Ana Maria Prueba", string? reference = null)
     {
         db.Set<BankTransferAlert>().Add(new BankTransferAlert { MessageKey = key, Format = "direct", Account = "1234",
-            Amount = 29500m, OperationDate = new DateOnly(2026, 12, 3), Minute = minute, Payer = payer });
+            Amount = 29500m, OperationDate = new DateOnly(2026, 12, 3), Minute = minute, Payer = payer,
+            Reference = reference });
         await db.SaveChangesAsync();
     }
 

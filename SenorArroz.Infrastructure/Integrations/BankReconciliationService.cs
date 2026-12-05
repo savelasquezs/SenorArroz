@@ -448,7 +448,9 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
 
         var mayAutoConfirm = !receipt.RequiresManualConfirmation &&
             (receipt.ReceiptDeliverymanId is null || receipt.IsInferred) &&
-            account.AutomaticFormats.Contains(match.Alert.Format, StringComparer.Ordinal);
+            account.AutomaticFormats.Contains(match.Alert.Format, StringComparer.Ordinal) &&
+            reading.DestinationLastFour == account.LastFour && reading.Minute == match.Alert.Minute &&
+            alerts.Count(alert => alert.Minute == match.Alert.Minute) == 1;
         if ((batchConfirmedBy is null && !mayAutoConfirm) ||
             !await db.Set<BankReconciliationMailbox>().AnyAsync(x => x.IsCaughtUp, ct))
         {

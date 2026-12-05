@@ -107,3 +107,9 @@ Las credenciales y las imágenes permanecen fuera de Git. El piloto usa los chat
 
 - La fecha y hora de verificación provienen del comprobante y del aviso bancario. La fecha de registro del POS sigue sirviendo para seleccionar el lote y no reemplaza una fecha de operación ausente.
 - El pedido `10755` tenía una foto entrante a las 13:56 y un pago registrado a las 16:55 del 4 de diciembre. La ventana anterior de dos horas impedía descubrir la foto aunque ya existía un único aviso bancario de COP 37.000 con operación a las 13:56.
+- Tras desplegar `96bbc80c`, el conciliador vinculó automáticamente la foto al pedido `10755`. Leyó COP 37.000 y las 13:56 del 4 de diciembre de 2026, encontró un único aviso con la misma cuenta, importe, fecha y minuto de operación, y dejó el pago listo para confirmar en modo observación. Pasaron las 25 pruebas de conciliación.
+
+## Confirmación automática en Santander
+
+- Configurar `BankReconciliation__Tenants__1__Banks__1__AutomaticFormats__0=direct` para Bancolombia de Santander. Antes de activar la regla se encontraron diez pagos cotejados con avisos del formato directo. Los avisos por llave y QR siguen en observación mientras se reúnen coincidencias comprobadas de esos formatos.
+- La confirmación automática exige cuenta de destino, importe, fecha y minuto de operación iguales en el comprobante y el aviso, incluso si ambos traen la misma referencia. Un segundo abono con esos datos impide la confirmación automática.
