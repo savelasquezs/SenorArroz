@@ -8,6 +8,8 @@ namespace SenorArroz.Infrastructure.Services;
 
 public partial class OpenAiProvider
 {
+    internal const int ReceiptKeyReadingVersion = 1;
+
     private const string ReceiptSchema = """
         {"type":"object","additionalProperties":false,
          "properties":{
@@ -38,8 +40,9 @@ public partial class OpenAiProvider
                     zeros and punctuation in the transaction reference. DestinationLastFour is the
                     last four digits of the receiving account after removing spaces and hyphens,
                     not a key or the sender's account.
-                    DestinationKey is the exact text of the recipient's payment key printed
-                    under a label like Llave or Llave destino. Preserve the leading @ if shown.
+                    DestinationKey is the exact text of the recipient's payment key. It can be
+                    labeled Llave or Llave destino, or appear as an @handle directly below the
+                    recipient's name in a Bre-B transfer (including DaviPlata). Preserve the @.
                     Do not copy names, references, sender identifiers or notification text as the key.
                     Payer is the account holder who sent it. Never infer missing text. Return null
                     for unreadable fields. Use completed only if the document explicitly indicates
@@ -62,7 +65,7 @@ public partial class OpenAiProvider
         var message = choice.GetProperty("message");
         if (choice.GetProperty("finish_reason").GetString() != "stop" ||
             !message.TryGetProperty("content", out var content) || content.ValueKind != JsonValueKind.String)
-            return new(null, null, null, null, null, null, "unreadable", DestinationKeyRead: true);
+            return new(null, null, null, null, null, null, "unreadable", DestinationKeyReadVersion: ReceiptKeyReadingVersion);
 
         var reading = JsonSerializer.Deserialize<ReceiptReading>(content.GetString()!, new JsonSerializerOptions
             { PropertyNameCaseInsensitive = true }) ?? throw new JsonException();
@@ -71,7 +74,7 @@ public partial class OpenAiProvider
             Reference = BankReconciliationRules.NormalizeReference(reading.Reference),
             Payer = reading.Payer is { Length: <= 160 } payer ? payer.Trim() : null,
             DestinationKey = BankReconciliationRules.NormalizeKey(reading.DestinationKey),
-            DestinationKeyRead = true,
+            DestinationKeyReadVersion = ReceiptKeyReadingVersion,
             DestinationLastFour = reading.DestinationLastFour is { Length: 4 } account
                 && account.All(char.IsAsciiDigit) ? account : reading.DestinationLastFour is null ? null : "?"
         };

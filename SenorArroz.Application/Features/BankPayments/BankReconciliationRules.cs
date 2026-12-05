@@ -4,7 +4,7 @@ using System.Text.RegularExpressions;
 namespace SenorArroz.Application.Features.BankPayments;
 
 public sealed record ReceiptReading(decimal? Amount, string? Date, string? Time, string? Reference,
-    string? DestinationLastFour, string? Payer, string Status, string? DestinationKey = null, bool DestinationKeyRead = false)
+    string? DestinationLastFour, string? Payer, string Status, string? DestinationKey = null, int DestinationKeyReadVersion = 0)
 {
     public DateOnly? OperationDate => DateOnly.TryParseExact(Date, "yyyy-MM-dd", CultureInfo.InvariantCulture,
         DateTimeStyles.None, out var value) ? value : null;

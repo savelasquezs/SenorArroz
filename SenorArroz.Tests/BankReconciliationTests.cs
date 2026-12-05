@@ -32,7 +32,7 @@ public sealed class BankReconciliationRuleTests
         Assert.Equal((short)729, reading.Minute);
         Assert.Null(reading.Payer);
         Assert.Equal("tienda-test", reading.DestinationKey);
-        Assert.True(reading.DestinationKeyRead);
+        Assert.True(reading.DestinationKeyReadVersion > 0);
     }
 
     internal sealed class ReceiptModelFixture : HttpMessageHandler

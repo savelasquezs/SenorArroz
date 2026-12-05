@@ -333,7 +333,7 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
                     computedHash = hash;
                     if (reading is null)
                         reading = extracted;
-                    else if (extracted is { DestinationKeyRead: true })
+                    else if (extracted is { DestinationKeyReadVersion: >= OpenAiProvider.ReceiptKeyReadingVersion })
                     {
                         var sameOperation = extracted.Status == "completed" && extracted.Amount == reading.Amount &&
                             extracted.OperationDate == reading.OperationDate && extracted.Minute == reading.Minute &&
@@ -341,7 +341,7 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
                                 extracted.DestinationLastFour == reading.DestinationLastFour);
                         reading = reading with
                         {
-                            DestinationKeyRead = true,
+                            DestinationKeyReadVersion = extracted.DestinationKeyReadVersion,
                             DestinationLastFour = reading.DestinationLastFour ?? (sameOperation ? extracted.DestinationLastFour : null),
                             DestinationKey = sameOperation ? extracted.DestinationKey : null
                         };
@@ -407,7 +407,8 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
 
     private async Task<bool> NeedsKeyReadingAsync(int paymentId, ReceiptReading reading, CancellationToken ct)
     {
-        if (reading.DestinationKeyRead || reading.DestinationKey is not null || reading.Status != "completed" ||
+        if (reading.DestinationKeyReadVersion >= OpenAiProvider.ReceiptKeyReadingVersion || reading.DestinationKey is not null ||
+            reading.Status != "completed" ||
             reading.Amount is not decimal amount || reading.OperationDate is not DateOnly date || reading.Minute is not short minute)
             return false;
         var payment = await PaymentAsync(paymentId, ct, track: false);
@@ -508,7 +509,8 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
         var key = aiKeys.GetApiKey("openai");
         if (string.IsNullOrWhiteSpace(options.Value.Model) || key is null) return (null, null);
         if (mime is not ("image/jpeg" or "image/png" or "image/webp") || !OwnMedia(message))
-            return (new(null, null, null, null, null, null, "unreadable", DestinationKeyRead: true), null);
+            return (new(null, null, null, null, null, null, "unreadable",
+                DestinationKeyReadVersion: OpenAiProvider.ReceiptKeyReadingVersion), null);
         var bytes = await storage.DownloadObjectFromUrlAsync(message.MediaUrl!, 8_000_000, ct);
         if (bytes is not { Length: > 0 }) return (null, null);
         var hash = Convert.ToHexString(SHA256.HashData(bytes));
