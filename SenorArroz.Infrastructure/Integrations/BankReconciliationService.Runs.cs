@@ -193,6 +193,8 @@ public sealed partial class BankReconciliationService
                     (x.Action == "paymentReopened" || x.Action == "paymentChanged" || x.Action == "paymentDeleted" || x.Action == "receiptLinked"))
                 .OrderByDescending(x => x.Id).FirstOrDefaultAsync(ct);
             if (reopened is not { Action: "paymentReopened", AlertId: int alertId }) continue;
+            if (await audit.AnyAsync(x => x.AlertId == alertId && x.Id > reopened.Id &&
+                (x.Action == "paymentReopened" || x.Action == "paymentChanged" || x.Action == "paymentDeleted"), ct)) continue;
 
             var payment = await PaymentAsync(paymentId, ct);
             var receipt = await Receipts.SingleAsync(x => x.BankPaymentId == paymentId, ct);

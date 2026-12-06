@@ -1038,7 +1038,7 @@ public sealed class BankReconciliationPostgreSqlTests
     }
 
     [BankReconciliationPostgreSqlFact]
-    public async Task Reprocessing_keeps_an_occupied_alert_with_its_current_payment()
+    public async Task Reprocessing_uses_only_the_latest_owner_of_a_previously_assigned_alert()
     {
         await using var database = await CreateDatabaseAsync();
         await using var db = database.Context();
@@ -1048,18 +1048,26 @@ public sealed class BankReconciliationPostgreSqlTests
         var day = new DateOnly(2026, 12, 3);
         await AddAlertAsync(db, "previous-assignment", 741);
         var previousAlert = await db.Set<BankTransferAlert>().Select(x => x.Id).SingleAsync();
-        await cashier.ConfirmAsync(11, previousAlert, default);
-        await db.BankPayments.Where(p => p.Id == 11).ExecuteUpdateAsync(s => s.SetProperty(p => p.IsVerified, false));
-        db.ChangeTracker.Clear();
         await cashier.ConfirmAsync(10, previousAlert, default);
+        await db.BankPayments.Where(p => p.Id == 10).ExecuteUpdateAsync(s => s.SetProperty(p => p.IsVerified, false));
+        db.ChangeTracker.Clear();
+        await cashier.ConfirmAsync(11, previousAlert, default);
         await AddAlertAsync(db, "unrelated-same-amount", 742);
 
         await cashier.RequestRunAsync(1, day, default, confirmMatches: true);
         await using var workerDb = database.Context();
-        await Service(workerDb, http, automatic: true).ProcessAsync(default);
-
+        var worker = Service(workerDb, http, automatic: true);
+        await worker.ProcessAsync(default);
         var status = await cashier.GetRunAsync(1, day, default);
-        Assert.Equal([10], status.PaymentIds["verified"]);
+        Assert.Equal([11], status.PaymentIds["verified"]);
+        Assert.Single((await cashier.ListUnassignedAsync(1, day, 1, default)).Items);
+
+        await db.BankPayments.Where(p => p.Id == 11).ExecuteUpdateAsync(s => s.SetProperty(p => p.IsVerified, false));
+        db.ChangeTracker.Clear();
+        await cashier.RequestRunAsync(1, day, default, confirmMatches: true);
+        await worker.ProcessAsync(default);
+        status = await cashier.GetRunAsync(1, day, default);
+        Assert.Equal([11], status.PaymentIds["verified"]);
         Assert.Single((await cashier.ListUnassignedAsync(1, day, 1, default)).Items);
     }
 
