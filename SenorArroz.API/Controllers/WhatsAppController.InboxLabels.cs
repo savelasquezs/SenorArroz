@@ -51,6 +51,8 @@ public partial class WhatsAppController
         var end = start.AddDays(1);
         var orders = _db.Orders.AsNoTracking().Where(x => x.WhatsAppConversationId != null
             && x.Status != OrderStatus.Cancelled && x.Status != OrderStatus.AwaitingPayment);
+        var todayOrders = AccessibleCommercialOrders().Where(x => x.Status != OrderStatus.Cancelled && x.Status != OrderStatus.AwaitingPayment
+            && (x.PrepareAt ?? x.CreatedAt) >= start && (x.PrepareAt ?? x.CreatedAt) < end);
         return from chat in query
                let branch = chat.ChannelSettingId == null ? chat.BranchId : chat.OperationalBranchId ?? 0
                let cutoff = _db.WhatsAppInboxTakenResets.Where(x => x.ScopeBranchId == branch)
@@ -62,6 +64,9 @@ public partial class WhatsAppController
                    .Max(x => (DateTime?)x.Timestamp)
                let pending = chat.PendingOrderMarkedAt != null && !orders.Any(x =>
                    x.WhatsAppConversationId == chat.Id && x.CreatedAt >= chat.PendingOrderMarkedAt)
+               let hasOrderToday = todayOrders.Any(x => (x.WhatsAppConversationId == chat.Id
+                       || (chat.CustomerId != null && x.CustomerId == chat.CustomerId))
+                   && (x.PrepareAt ?? x.CreatedAt) >= cutoff)
                let destination = latest != null && latest.Status == "active" && latest.BranchId > 0
                    ? latest.BranchId
                    : orders.Where(x => x.WhatsAppConversationId == chat.Id).OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id)
@@ -71,11 +76,11 @@ public partial class WhatsAppController
                {
                    Conversation = chat,
                    Pending = unresolvedMark,
-                   Taken = orders.Any(x => x.WhatsAppConversationId == chat.Id && x.CreatedAt >= cutoff && x.CreatedAt < end),
+                   Taken = hasOrderToday,
                    RemoteBranchId = branch > 0 && destination != branch ? destination : null,
                    WithoutOrder = (chat.Status == WhatsAppConversationStatus.Open || chat.Status == WhatsAppConversationStatus.Pending)
                    && chat.AttentionMode != WhatsAppAttentionMode.Closed && !chat.IsSupplier
-                   && !orders.Any(x => x.WhatsAppConversationId == chat.Id && x.CreatedAt >= start && x.CreatedAt < end)
+                   && !hasOrderToday
                    && ((inbound >= start && inbound < end && (latest == null || latest.CommercialStatus != "no_sale" || inbound > latest.CompletedAt))
                        || (latest != null && latest.Status == "active" && (latest.CreatedAt >= start || latest.UpdatedAt >= start))
                        || unresolvedMark)

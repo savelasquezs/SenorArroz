@@ -45,6 +45,40 @@ public partial class WhatsAppController
         return Ok(ApiResponse<object>.SuccessResponse(history));
     }
 
+    [HttpGet("conversations/{conversationId:int}/commercial-orders/today")]
+    [Authorize(Roles = "Superadmin, Admin, Cashier")]
+    public async Task<IActionResult> GetTodayCommercialOrders(int conversationId, CancellationToken ct)
+    {
+        var conversation = await _db.WhatsAppConversations.AsNoTracking().SingleOrDefaultAsync(x => x.Id == conversationId, ct);
+        if (conversation is null) return NotFound();
+        if (!await CanAccessConversationAsync(conversation, ct)) return Forbid();
+        var customerId = conversation.CustomerId;
+        if (customerId is null && conversation.WhatsAppUserId is { } userId)
+            customerId = (await _webhookProcessor.FindUniqueCustomerByWhatsAppUserIdAsync(userId, ct))?.Id;
+        else if (customerId is null && conversation.PhoneNumber is { } phone)
+            customerId = (await _webhookProcessor.FindUniqueCustomerByPhoneAsync(phone, ct))?.Id;
+
+        var linkedIds = _db.WhatsAppCommerceSessions.Where(s => s.ConversationId == conversationId).Select(s => s.OrderId);
+        var today = InboxDayStart();
+        var tomorrow = today.AddDays(1);
+        var orders = await AccessibleCommercialOrders()
+            .Where(o => (o.PrepareAt ?? o.CreatedAt) >= today && (o.PrepareAt ?? o.CreatedAt) < tomorrow)
+            .Where(o => o.WhatsAppConversationId == conversationId || linkedIds.Contains(o.Id)
+                || (customerId != null && o.CustomerId == customerId))
+            .OrderByDescending(o => o.PrepareAt ?? o.CreatedAt).ThenByDescending(o => o.Id)
+            .Select(o => new WhatsAppCommercialOrderDto(o.Id, o.PrepareAt ?? o.CreatedAt, o.Status)).ToListAsync(ct);
+        return Ok(ApiResponse<IReadOnlyList<WhatsAppCommercialOrderDto>>.SuccessResponse(orders));
+    }
+
+    private IQueryable<Order> AccessibleCommercialOrders()
+    {
+        var orders = _db.Orders.AsNoTracking();
+        var branch = _branchContext.EffectiveBranchId;
+        if (branch is int branchId)
+            return orders.Where(o => o.BranchId == branchId || o.OriginBranchId == branchId);
+        return Roles.IsSuperadmin(_currentUser.Role) ? orders : orders.Where(_ => false);
+    }
+
     [HttpPost("conversations/{conversationId:int}/commercial-draft")]
     [Authorize(Roles = "Superadmin, Admin, Cashier")]
     public Task<IActionResult> StartCommercialDraft(int conversationId, [FromBody] WhatsAppDraftWriteDto request, CancellationToken ct) =>
@@ -322,10 +356,12 @@ public partial class WhatsAppController
             var checkout = await _db.StorefrontCheckouts.AsNoTracking().SingleOrDefaultAsync(x => x.PublicId == session.CheckoutId, ct);
             if (checkout is not null && checkout.Status != "review_required" && checkout.ExpiresAt <= _clock.UtcNow) commercialStatus = "no_sale";
         }
+        var orderDate = session.OrderId is int orderId ? await _db.Orders.AsNoTracking().Where(o => o.Id == orderId)
+            .Select(o => o.PrepareAt ?? (DateTime?)o.CreatedAt).SingleOrDefaultAsync(ct) : null;
         return new(session.Id, session.CorrelationId, session.ConversationId, session.Version, session.Status, commercialStatus,
             WhatsAppCommercialDraft.Read(session, conversation), session.EditorJson is null ? null : JsonSerializer.Deserialize<JsonElement>(session.EditorJson),
             session.OrderId, session.CheckoutId, message?.Status, message?.LastError,
-            JsonSerializer.Deserialize<List<WhatsAppInternalNote>>(session.InternalNotesJson, WhatsAppCommercialDraft.JsonOptions) ?? []);
+            JsonSerializer.Deserialize<List<WhatsAppInternalNote>>(session.InternalNotesJson, WhatsAppCommercialDraft.JsonOptions) ?? [], orderDate);
     }
     private async Task EnrichCommercialSummariesAsync(IReadOnlyList<WhatsAppConversationDto> conversations, CancellationToken ct)
     {
@@ -333,12 +369,17 @@ public partial class WhatsAppController
         var latestIds = _db.WhatsAppCommerceSessions.Where(x => ids.Contains(x.ConversationId))
             .GroupBy(x => x.ConversationId).Select(group => group.Max(x => x.Id));
         var summaries = await _db.WhatsAppCommerceSessions.AsNoTracking().Where(x => latestIds.Contains(x.Id))
-            .Select(x => new { x.ConversationId, x.CommercialStatus, x.OrderId }).ToDictionaryAsync(x => x.ConversationId, ct);
+            .Select(x => new
+            {
+                x.ConversationId, x.CommercialStatus, x.OrderId,
+                OrderDate = _db.Orders.Where(o => o.Id == x.OrderId).Select(o => o.PrepareAt ?? (DateTime?)o.CreatedAt).FirstOrDefault()
+            }).ToDictionaryAsync(x => x.ConversationId, ct);
         foreach (var conversation in conversations)
         {
             var summary = summaries.GetValueOrDefault(conversation.Id);
             conversation.CommercialStatus = summary?.CommercialStatus ?? "not_started";
             conversation.CommercialOrderId = summary?.OrderId;
+            conversation.CommercialOrderDate = summary?.OrderDate;
         }
     }
 

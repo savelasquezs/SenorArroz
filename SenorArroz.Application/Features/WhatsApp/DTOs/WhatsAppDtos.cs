@@ -186,6 +186,7 @@ public class WhatsAppConversationDto
     public IReadOnlyList<string>? Labels { get; set; }
     public string? CommercialStatus { get; set; }
     public int? CommercialOrderId { get; set; }
+    public DateTime? CommercialOrderDate { get; set; }
     public string? SenderLine { get; set; }
     public long AttentionRevision { get; set; }
     public bool NeedsHumanResponse { get; set; }

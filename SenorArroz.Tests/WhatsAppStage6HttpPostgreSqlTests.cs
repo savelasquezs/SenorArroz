@@ -457,7 +457,58 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
 
     [PostgreSqlIntegrationFact]
     [Trait("Category", "PostgreSqlIntegration")]
-    public async Task Inbox_labels_count_the_full_team_and_reset_only_older_orders_in_scope()
+    public async Task Chat_finds_pos_orders_for_the_customer_and_uses_the_colombian_preparation_day()
+    {
+        _clock.UtcNow = new DateTime(2026, 11, 19, 2, 0, 0, DateTimeKind.Utc);
+        using (var tenant = _tenant.BeginTenantScope(1))
+        {
+            await using var db = Db();
+            await SeedManualAsync(db);
+            db.Customers.Add(new Customer { Id = 10, BranchId = 1, Name = "Cliente de prueba", Phone1 = "3000000001" });
+            await db.SaveChangesAsync();
+            var chat = await db.WhatsAppConversations.SingleAsync();
+            chat.CustomerId = 10;
+            db.WhatsAppCommerceSessions.Add(new WhatsAppCommerceSession
+            {
+                ConversationId = 11, ChannelSettingId = 1, BranchId = 2, OrderId = 91,
+                IdempotencyKey = "previous-order", FlowTokenHash = "previous-order",
+                Status = "completed", CommercialStatus = "order_taken"
+            });
+            db.Orders.AddRange(
+                new Order { Id = 92, BranchId = 1, OriginBranchId = 1, TakenById = 7, CustomerId = 10,
+                    Type = OrderType.Onsite, CreatedAt = _clock.UtcNow.AddHours(-1), Status = OrderStatus.Taken },
+                new Order { Id = 93, BranchId = 2, OriginBranchId = 1, TakenById = 7, CustomerId = 10,
+                    Type = OrderType.Reservation, CreatedAt = _clock.UtcNow.AddDays(-2), PrepareAt = _clock.UtcNow.AddHours(-2), Status = OrderStatus.Taken },
+                new Order { Id = 94, BranchId = 1, OriginBranchId = 1, TakenById = 7, CustomerId = 10,
+                    Type = OrderType.Reservation, CreatedAt = _clock.UtcNow, PrepareAt = _clock.UtcNow.AddHours(3), Status = OrderStatus.Taken },
+                new Order { Id = 95, BranchId = 2, OriginBranchId = 2, TakenById = 7, CustomerId = 10,
+                    Type = OrderType.Onsite, CreatedAt = _clock.UtcNow, Status = OrderStatus.Taken });
+            await db.SaveChangesAsync();
+            await db.Orders.Where(o => o.Id == 91)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(o => o.CreatedAt, _clock.UtcNow.AddDays(-2)));
+        }
+        await using var app = await Stage6HttpAsync();
+        using var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Add("X-Test-Actor", "7");
+        async Task<JsonElement> Get(string route)
+        {
+            using var response = await client.GetAsync($"/api/whatsapp/conversations/11{route}");
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            using var data = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            return data.RootElement.GetProperty("data").Clone();
+        }
+        var today = (await Get("/commercial-orders/today")).EnumerateArray().ToArray();
+        Assert.Equal(new[] { 92, 93 }, today.Select(o => o.GetProperty("orderId").GetInt32()));
+        Assert.Equal(_clock.UtcNow.AddHours(-2), today[1].GetProperty("orderDate").GetDateTime());
+        Assert.Equal(_clock.UtcNow.AddDays(-2), (await Get("/commercial-draft")).GetProperty("orderDate").GetDateTime());
+        var conversation = await Get("");
+        Assert.Equal(_clock.UtcNow.AddDays(-2), conversation.GetProperty("commercialOrderDate").GetDateTime());
+        Assert.Contains("taken", conversation.GetProperty("labels").EnumerateArray().Select(x => x.GetString()));
+    }
+
+    [PostgreSqlIntegrationFact]
+    [Trait("Category", "PostgreSqlIntegration")]
+    public async Task Inbox_labels_count_the_full_team_and_keep_only_today_orders_marked_as_taken()
     {
         _clock.UtcNow = new DateTime(2026, 11, 18, 14, 0, 0, DateTimeKind.Utc);
         using (var tenant = _tenant.BeginTenantScope(1))
@@ -517,13 +568,13 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
         Assert.Equal(13, Assert.Single((await Get(7, "conversations/page?inbox=team&label=supplier")).GetProperty("items").EnumerateArray()).GetProperty("id").GetInt32());
         Assert.Contains("branch:2", await Labels(7, 12));
         Assert.Contains("taken", await Labels(7, 14));
-        Assert.Contains("taken", await Labels(7, 15));
+        Assert.DoesNotContain("taken", await Labels(7, 15));
         Assert.Contains("branch:1", await Labels(9, 17));
         Assert.Equal(HttpStatusCode.Forbidden, (await Request(7, HttpMethod.Post, "labels/taken/reset", new { branchId = 2 })).StatusCode);
         await Get(7, "labels/taken/reset", HttpMethod.Post, new { branchId = 1 });
         Assert.DoesNotContain("taken", await Labels(7, 15));
         Assert.Contains("taken", await Labels(7, 14));
-        Assert.Contains("taken", await Labels(9, 17));
+        Assert.DoesNotContain("taken", await Labels(9, 17));
         using (var tenant = _tenant.BeginTenantScope(1))
         {
             await using var db = Db();

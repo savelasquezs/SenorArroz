@@ -133,13 +133,18 @@ public partial class WhatsAppController
         {
             Conversation = x,
             Commerce = _db.WhatsAppCommerceSessions.Where(s => s.ConversationId == x.Id).OrderByDescending(s => s.Id)
-                .Select(s => new { s.CommercialStatus, s.OrderId }).FirstOrDefault()
+                .Select(s => new
+                {
+                    s.CommercialStatus, s.OrderId,
+                    OrderDate = _db.Orders.Where(o => o.Id == s.OrderId).Select(o => o.PrepareAt ?? (DateTime?)o.CreatedAt).FirstOrDefault()
+                }).FirstOrDefault()
         }).Select(x => new
         {
             x.Conversation.Id,
             Activity = x.Conversation.LastMessageAt ?? x.Conversation.CreatedAt,
             CommercialStatus = x.Commerce != null ? x.Commerce.CommercialStatus : "not_started",
-            OrderId = x.Commerce != null ? x.Commerce.OrderId : null
+            OrderId = x.Commerce != null ? x.Commerce.OrderId : null,
+            OrderDate = x.Commerce != null ? x.Commerce.OrderDate : null
         });
         if (cursor is not null)
             ranked = ranked.Where(x => x.Activity < cursor.Activity || x.Activity == cursor.Activity && x.Id < cursor.Id);
@@ -155,6 +160,7 @@ public partial class WhatsAppController
             var dto = details[row.Id];
             dto.CommercialStatus = row.CommercialStatus;
             dto.CommercialOrderId = row.OrderId;
+            dto.CommercialOrderDate = row.OrderDate;
             if (quickContactFilter) dto.MatchesContactQuickFilter = true;
             dto.AttentionReason = WhatsAppAiDiagnosticsMapper.SanitizeTechnicalDetail(dto.AttentionReason);
             return dto;
