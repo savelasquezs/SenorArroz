@@ -558,7 +558,12 @@ public sealed class WompiPaymentService(
         var order = attempt.Order ?? throw new BusinessException("No existe un pedido para aplicar el pago aprobado.");
         if (inventory is not null)
         {
+            var isNewOrder = order.Id == 0;
             await db.SaveChangesAsync(cancellationToken);
+            if (isNewOrder)
+                order = await db.ReloadOrderForManagementAsync(order.Id, cancellationToken)
+                    ?? throw new InvalidOperationException("No se encontró el pedido creado para el pago Wompi.");
+
             await inventory.SnapshotAndReserveAsync(order, false, $"order:{order.Id}:wompi-taken", cancellationToken);
         }
         var amount = attempt.ExpectedAmountInCents / 100m;
