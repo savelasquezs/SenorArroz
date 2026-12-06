@@ -1,5 +1,6 @@
 using System.Text.Json;
 using SenorArroz.Application.Features.Orders.DTOs;
+using SenorArroz.Domain.Enums;
 
 namespace SenorArroz.Application.Features.WhatsApp.DTOs;
 
@@ -27,6 +28,7 @@ public sealed record WhatsAppProductSuggestionsDto(int BranchId, IReadOnlyList<W
 public sealed record WhatsAppCommercialDraftDto(int SessionId, Guid AttemptId, int ConversationId,
     int Version, string Status, string CommercialStatus, CreateOrderDto Order, JsonElement? Editor,
     int? OrderId, string? CheckoutId, string? ConfirmationStatus, string? ConfirmationError,
-    IReadOnlyList<WhatsAppInternalNote> InternalNotes);
+    IReadOnlyList<WhatsAppInternalNote> InternalNotes, DateTime? OrderDate = null);
+public sealed record WhatsAppCommercialOrderDto(int OrderId, DateTime OrderDate, OrderStatus Status);
 public sealed record WhatsAppDraftQuoteDto(string Fingerprint, int Total, IReadOnlyList<string> Changes,
     IReadOnlyList<string> Errors);

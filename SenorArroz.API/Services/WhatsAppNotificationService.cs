@@ -200,11 +200,16 @@ public class WhatsAppNotificationService : IWhatsAppNotificationService
                     : x.BranchLineId != null ? x.BranchLine!.DisplayPhoneNumber
                         : x.Branch.WhatsAppSettings.Where(s => !s.CoexistenceEnabled).Select(s => s.DisplayPhoneNumber).FirstOrDefault(),
                 Commerce = _db.WhatsAppCommerceSessions.Where(s => s.ConversationId == x.Id).OrderByDescending(s => s.Id)
-                    .Select(s => new { s.CommercialStatus, s.OrderId }).FirstOrDefault()
+                    .Select(s => new
+                    {
+                        s.CommercialStatus, s.OrderId,
+                        OrderDate = _db.Orders.Where(o => o.Id == s.OrderId).Select(o => o.PrepareAt ?? (DateTime?)o.CreatedAt).FirstOrDefault()
+                    }).FirstOrDefault()
             }).SingleOrDefaultAsync(cancellationToken);
         if (state is null) return;
         conversation.CommercialStatus = state.Commerce?.CommercialStatus ?? "not_started";
         conversation.CommercialOrderId = state.Commerce?.OrderId;
+        conversation.CommercialOrderDate = state.Commerce?.OrderDate;
         conversation.SenderLine = state.Line;
         conversation.AssignedUserName = state.Advisor;
         conversation.IsCentralChannel = state.IsCentral;
