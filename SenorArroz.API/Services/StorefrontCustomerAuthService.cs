@@ -22,6 +22,7 @@ public sealed class StorefrontCustomerAuthService(
     {
         EnsureConfigured();
         var phone = NormalizePhone(rawPhone);
+        var recipient = $"57{phone}";
         var now = clock.UtcNow;
         var ipHash = HmacHex($"ip:{requestIp}");
         var hourAgo = now.AddHours(-1);
@@ -43,8 +44,9 @@ public sealed class StorefrontCustomerAuthService(
             throw new StorefrontAuthRateLimitException("No fue posible enviar más códigos en este momento. Intenta más tarde.");
 
         var setting = await db.WhatsAppBranchSettings.AsNoTracking().FirstOrDefaultAsync(
-            x => x.BranchId == _options.AuthenticationBranchId && !x.CoexistenceEnabled && x.IsActive && x.IsVerified, ct);
-        if (setting is null)
+            x => x.TenantId == _options.TenantId && x.BranchId == _options.AuthenticationBranchId
+                && !x.CoexistenceEnabled && x.IsActive && x.IsVerified, ct);
+        if (setting is null || await WhatsAppBranchLineQuery.IsOperationalRecipientAsync(db, _options.TenantId, recipient, ct))
             throw new StorefrontAuthUnavailableException("La verificación por WhatsApp no está disponible en este momento.");
 
         var previousChallenges = await db.StorefrontCustomerAuthChallenges
@@ -72,7 +74,7 @@ public sealed class StorefrontCustomerAuthService(
         var send = await whatsApp.SendAuthenticationTemplateMessageAsync(
             setting.PhoneNumberId,
             setting.AccessToken,
-            $"57{phone}",
+            recipient,
             _options.TemplateName,
             _options.TemplateLanguage,
             code,

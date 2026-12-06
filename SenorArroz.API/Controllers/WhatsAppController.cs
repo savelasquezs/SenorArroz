@@ -237,7 +237,7 @@ public partial class WhatsAppController : ControllerBase
         var query = _db.WhatsAppTemplates
             .AsNoTracking()
             .Include(x => x.Branch)
-            .AsQueryable();
+            .Where(x => x.Category.ToUpper() != WhatsAppManualOperations.AuthenticationTemplateCategory);
 
         var branchId = _branchContext.RequireBranch(search.BranchId);
         query = query.Where(x => x.BranchId == branchId || x.BranchId == null);
@@ -1191,12 +1191,6 @@ public partial class WhatsAppController : ControllerBase
         int? branchId,
         bool requireBusinessAccount,
         CancellationToken cancellationToken) => _manualOperations.ResolveTemplateCredentialsAsync(branchId, requireBusinessAccount, cancellationToken);
-
-    private Task<TemplateRecipientsResolution> ResolveTemplateRecipientsAsync(
-        SendWhatsAppTemplateDto dto,
-        int? branchId,
-        bool requiresPhone,
-        CancellationToken cancellationToken) => _manualOperations.ResolveTemplateRecipientsAsync(dto, branchId, requiresPhone, cancellationToken);
 
     private static string BuildTemplateMessagePreview(WhatsAppTemplate template, IReadOnlyList<string> parameters) => WhatsAppManualOperations.BuildTemplateMessagePreview(template, parameters);
 

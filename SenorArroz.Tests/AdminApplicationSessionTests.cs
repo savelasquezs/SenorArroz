@@ -39,6 +39,7 @@ public sealed class AdminApplicationSessionTests
         var pending = Assert.IsType<StaffMfaChallengeDto>(first.Mfa);
         Assert.Equal("whatsapp", pending.Channel);
         var code = getCode();
+        Assert.Empty(await f.Db.WhatsAppMessages.ToListAsync());
         var verify = new LoginCommand { MfaId = pending.Id, MfaCodeId = pending.CodeId, MfaCode = code,
             DeviceInstallationId = "device-b" };
         await Assert.ThrowsAsync<BusinessException>(() => f.StaffLogin(mfa, verify));
@@ -54,6 +55,18 @@ public sealed class AdminApplicationSessionTests
         f.Clock.UtcNow = f.Clock.UtcNow.AddMinutes(3);
         Assert.Null(await mfa.ValidateSessionAsync(1, 1, f.Jwt.GetSessionIdFromExpiredToken(loggedIn.Token), default));
         await Assert.ThrowsAsync<BusinessException>(() => f.Refresh(loggedIn, true, mfa));
+    }
+
+    [Fact]
+    public async Task StaffMfa_RejectsConnectedBusinessAppAsSender()
+    {
+        await using var f = await Fixture.Create(UserRole.Admin);
+        var (mfa, getCode) = await f.EnableMfa();
+        (await f.Db.WhatsAppBranchSettings.SingleAsync()).CoexistenceEnabled = true;
+        await f.Db.SaveChangesAsync();
+
+        await Assert.ThrowsAsync<BusinessException>(() => f.StaffLogin(mfa, new() { Password = "secret", IsWebClient = true }));
+        Assert.Empty(getCode());
     }
 
     [Fact]

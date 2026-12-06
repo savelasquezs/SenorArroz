@@ -13,6 +13,11 @@ namespace SenorArroz.API.Services;
 
 public sealed partial class WhatsAppManualOperations
 {
+    internal const string AuthenticationTemplateCategory = "AUTHENTICATION";
+
+    private static bool IsAuthenticationTemplate(string category) =>
+        string.Equals(category, AuthenticationTemplateCategory, StringComparison.OrdinalIgnoreCase);
+
     private async Task LockTemplateRecipientAsync(string sender, string recipient, CancellationToken ct)
     {
         if (_db.Database.ProviderName == "Npgsql.EntityFrameworkCore.PostgreSQL")
@@ -33,7 +38,8 @@ public sealed partial class WhatsAppManualOperations
         var result = await _whatsAppCloudClient.GetMessageTemplatesAsync(channel.BusinessAccountId, channel.AccessToken, ct);
         if (!result.Success) return BadRequest(ApiResponse<IReadOnlyList<WhatsAppCloudTemplate>>.ErrorResponse("No se pudieron consultar las plantillas de esta línea en Meta."));
         return Ok(ApiResponse<IReadOnlyList<WhatsAppCloudTemplate>>.SuccessResponse(result.Templates
-            .Where(x => string.Equals(x.Status, "APPROVED", StringComparison.OrdinalIgnoreCase) && !IsStarterOnlyTemplate(x.Name, x.Language))
+            .Where(x => string.Equals(x.Status, "APPROVED", StringComparison.OrdinalIgnoreCase)
+                && !IsAuthenticationTemplate(x.Category) && !IsStarterOnlyTemplate(x.Name, x.Language))
             .OrderBy(x => x.Name).ToList()));
     }
 
@@ -52,12 +58,13 @@ public sealed partial class WhatsAppManualOperations
         if (channel is null) return BadRequest(ApiResponse<WhatsAppMessageDto>.ErrorResponse("La línea no está conectada."));
         var available = await _whatsAppCloudClient.GetMessageTemplatesAsync(channel.BusinessAccountId, channel.AccessToken, ct);
         var template = available.Success ? available.Templates.SingleOrDefault(x => x.Name == request.TemplateName
-            && x.Language == request.Language && string.Equals(x.Status, "APPROVED", StringComparison.OrdinalIgnoreCase)) : null;
+            && x.Language == request.Language && !IsAuthenticationTemplate(x.Category)
+            && string.Equals(x.Status, "APPROVED", StringComparison.OrdinalIgnoreCase)) : null;
         if (template is null) return BadRequest(ApiResponse<WhatsAppMessageDto>.ErrorResponse("La plantilla no está aprobada para esta línea."));
         if (request.Parameters.Count != CountBodyTemplateParameters(template.ComponentsJson))
             return BadRequest(ApiResponse<WhatsAppMessageDto>.ErrorResponse("Los valores no corresponden a esta plantilla."));
         var recipient = WhatsAppRecipientResolver.Resolve(conversation);
-        if (recipient is null || template.Category.Equals("AUTHENTICATION", StringComparison.OrdinalIgnoreCase) && string.IsNullOrWhiteSpace(conversation.PhoneNumber))
+        if (recipient is null)
             return BadRequest(ApiResponse<WhatsAppMessageDto>.ErrorResponse("La conversación no tiene un destinatario válido para esta plantilla."));
         await using var transaction = _db.Database.IsRelational() ? await _db.Database.BeginTransactionAsync(ct) : null;
         await WhatsAppCommercialDraft.LockAsync(_db, TenantId, id, ct);

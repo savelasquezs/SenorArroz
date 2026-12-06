@@ -123,12 +123,14 @@ public sealed class StaffMfaService(
             using var scope = tenantExecution.BeginTenantScope(user.TenantId);
             var setting = await db.WhatsAppBranchSettings.AsNoTracking().SingleOrDefaultAsync(
                 item => item.TenantId == user.TenantId && item.BranchId == branch && item.PhoneNumberId == number &&
-                        item.IsActive && item.IsVerified, ct);
+                        item.IsActive && item.IsVerified && !item.CoexistenceEnabled, ct);
+            var recipient = step.Destination[1..];
             if (setting is not null && !string.IsNullOrWhiteSpace(template) && fingerprint is not null &&
-                Equal(Hash(setting.AccessToken), fingerprint.ToUpperInvariant()))
+                Equal(Hash(setting.AccessToken), fingerprint.ToUpperInvariant()) &&
+                !await WhatsAppBranchLineQuery.IsOperationalRecipientAsync(db, user.TenantId, recipient, ct))
             {
                 var result = await whatsApp.SendAuthenticationTemplateMessageAsync(setting.PhoneNumberId, setting.AccessToken,
-                    step.Destination[1..], template, config["StaffMfa:WhatsAppLanguage"] ?? "es_CO", step.Code, ct);
+                    recipient, template, config["StaffMfa:WhatsAppLanguage"] ?? "es_CO", step.Code, ct);
                 if (result.Success && !string.IsNullOrWhiteSpace(result.WhatsAppMessageId)) return;
             }
         }
