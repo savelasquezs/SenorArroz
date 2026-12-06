@@ -30,7 +30,9 @@ public sealed class WhatsAppIdleAttentionWorker(IServiceScopeFactory scopes,
         var db = scope.ServiceProvider.GetRequiredService<IApplicationDbContext>();
         var tenancy = scope.ServiceProvider.GetRequiredService<ITenantExecutionContext>();
         var clock = scope.ServiceProvider.GetRequiredService<IClock>();
-        var cutoff = clock.UtcNow - WhatsAppIdleAttention.Delay;
+        var now = clock.UtcNow;
+        var cutoff = now - WhatsAppIdleAttention.Delay;
+        var inactivityCutoff = now - WhatsAppIdleAttention.InactivityLimit;
         var lastId = 0;
         var closed = 0;
         while (!ct.IsCancellationRequested)
@@ -39,12 +41,17 @@ public sealed class WhatsAppIdleAttentionWorker(IServiceScopeFactory scopes,
             using (tenancy.BeginSystemScope())
             {
                 var page = await db.WhatsAppConversations.AsNoTracking()
-                    .Where(c => c.Id > lastId && c.AttentionMode == WhatsAppAttentionMode.Human && c.AssignedUserId != null
-                        && c.Status != WhatsAppConversationStatus.Archived && !c.IsSupplier && !c.IsPaymentPending
-                        && (c.HumanAssignedAt ?? c.AttentionModeUpdatedAt) <= cutoff
-                        && (c.LastMessageAt == null || c.LastMessageAt <= cutoff)
-                        && db.Orders.Any(o => o.TenantId == c.TenantId && o.WhatsAppConversationId == c.Id
-                            && o.Status == OrderStatus.Delivered && o.CreatedAt <= cutoff))
+                    .Where(c => c.Id > lastId && c.Status != WhatsAppConversationStatus.Archived
+                        && c.AttentionMode != WhatsAppAttentionMode.Closed)
+                    .Where(c => (c.CreatedAt <= inactivityCutoff && c.AttentionModeUpdatedAt <= inactivityCutoff
+                            && (c.LastMessageAt == null || c.LastMessageAt <= inactivityCutoff)
+                            && (c.LastCustomerMessageAt == null || c.LastCustomerMessageAt <= inactivityCutoff))
+                        || (c.AttentionMode == WhatsAppAttentionMode.Human && c.AssignedUserId != null
+                            && !c.IsSupplier && !c.IsPaymentPending
+                            && (c.HumanAssignedAt ?? c.AttentionModeUpdatedAt) <= cutoff
+                            && (c.LastMessageAt == null || c.LastMessageAt <= cutoff)
+                            && db.Orders.Any(o => o.TenantId == c.TenantId && o.WhatsAppConversationId == c.Id
+                                && o.Status == OrderStatus.Delivered && o.CreatedAt <= cutoff)))
                     .OrderBy(x => x.Id).Take(100).Select(x => new { x.Id, x.TenantId }).ToListAsync(ct);
                 candidates = page.Select(x => (x.Id, x.TenantId)).ToList();
             }
@@ -69,18 +76,25 @@ public sealed class WhatsAppIdleAttentionWorker(IServiceScopeFactory scopes,
         var db = scope.ServiceProvider.GetRequiredService<IApplicationDbContext>();
         var now = scope.ServiceProvider.GetRequiredService<IClock>().UtcNow;
         WhatsAppConversation chat;
-        int previousUser;
+        int? previousUser;
         await using (var transaction = db.Database.IsRelational()
             ? await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct) : null)
         {
             await WhatsAppCommercialDraft.LockAsync(db, tenantId, id, ct);
             var candidate = await db.WhatsAppConversations.SingleOrDefaultAsync(x => x.Id == id, ct);
-            if (candidate is null || !await WhatsAppIdleAttention.EligibleAsync(db, candidate, now, ct)) return false;
+            if (candidate is null || candidate.Status == WhatsAppConversationStatus.Archived
+                || candidate.AttentionMode == WhatsAppAttentionMode.Closed)
+                return false;
+
+            var inactivityLimitReached = WhatsAppIdleAttention.HasReachedInactivityLimit(candidate, now);
+            if (!inactivityLimitReached && !await WhatsAppIdleAttention.EligibleAsync(db, candidate, now, ct))
+                return false;
 
             chat = candidate;
-            previousUser = chat.AssignedUserId!.Value;
+            previousUser = chat.AssignedUserId;
             scope.ServiceProvider.GetRequiredService<WhatsAppAttentionService>().Close(chat, null, now);
-            WhatsAppIdleAttention.Audit(db, chat, previousUser, "auto-close-idle", now);
+            WhatsAppIdleAttention.Audit(db, chat, previousUser,
+                inactivityLimitReached ? "auto-close-24h-idle" : "auto-close-idle", now);
             await db.SaveChangesAsync(ct);
             if (transaction is not null) await transaction.CommitAsync(ct);
         }
@@ -93,6 +107,14 @@ public sealed class WhatsAppIdleAttentionWorker(IServiceScopeFactory scopes,
 internal static class WhatsAppIdleAttention
 {
     internal static readonly TimeSpan Delay = TimeSpan.FromHours(2);
+    internal static readonly TimeSpan InactivityLimit = TimeSpan.FromHours(24);
+
+    internal static bool HasReachedInactivityLimit(WhatsAppConversation chat, DateTime at)
+    {
+        var cutoff = at - InactivityLimit;
+        return chat.CreatedAt <= cutoff && chat.AttentionModeUpdatedAt <= cutoff
+            && !(chat.LastMessageAt > cutoff || chat.LastCustomerMessageAt > cutoff);
+    }
 
     internal static bool CouldExpire(WhatsAppConversation chat, DateTime at) =>
         chat.Id > 0 && chat.AttentionMode == WhatsAppAttentionMode.Human && chat.AssignedUserId.HasValue
@@ -125,7 +147,7 @@ internal static class WhatsAppIdleAttention
             && !await db.StorefrontCheckouts.AnyAsync(x => x.WhatsAppConversationId == chat.Id && x.Status == "pending", ct);
     }
 
-    internal static void Audit(IApplicationDbContext db, WhatsAppConversation chat, int previousUser, string action, DateTime now) =>
+    internal static void Audit(IApplicationDbContext db, WhatsAppConversation chat, int? previousUser, string action, DateTime now) =>
         db.WhatsAppWebhookEvents.Add(new WhatsAppWebhookEvent
         {
             TenantId = chat.TenantId, ConversationId = chat.Id, EventType = "attention_action",
@@ -135,7 +157,7 @@ internal static class WhatsAppIdleAttention
         });
 
     internal static async Task PublishAsync(IWhatsAppNotificationService notifier, WhatsAppConversation chat,
-        int previousUser, ILogger logger, CancellationToken ct)
+        int? previousUser, ILogger logger, CancellationToken ct)
     {
         try
         {

@@ -90,7 +90,7 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
 
     [PostgreSqlIntegrationFact]
     [Trait("Category", "PostgreSqlIntegration")]
-    public async Task Idle_attention_closes_only_completed_chats_and_releases_a_returning_customer_to_two_cashiers()
+    public async Task Two_hour_idle_attention_closes_completed_chats_and_releases_a_returning_customer_to_two_cashiers()
     {
         _clock.UtcNow = new DateTime(2026, 11, 19, 15, 0, 0, DateTimeKind.Utc);
         var originalAssignment = _clock.UtcNow.AddHours(-5);
@@ -201,6 +201,89 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
         Assert.Contains(HttpStatusCode.OK, takes);
         Assert.Contains(HttpStatusCode.Conflict, takes);
         cloud.VerifyNoOtherCalls();
+    }
+
+    [PostgreSqlIntegrationFact]
+    [Trait("Category", "PostgreSqlIntegration")]
+    public async Task Inactive_inbox_chats_close_at_24_hours_and_remain_searchable()
+    {
+        _clock.UtcNow = new DateTime(2026, 12, 5, 20, 0, 0, DateTimeKind.Utc);
+        var cutoff = _clock.UtcNow.AddHours(-24);
+        var recent = cutoff.AddMinutes(1);
+        using (var tenant = _tenant.BeginTenantScope(1))
+        {
+            await using var db = Db();
+            await SeedManualAsync(db);
+            var assigned = await db.WhatsAppConversations.SingleAsync();
+            assigned.AttentionModeUpdatedAt = cutoff;
+            assigned.HumanAssignedAt = cutoff;
+            assigned.LastMessageAt = assigned.LastCustomerMessageAt = cutoff;
+            for (var id = 12; id <= 18; id++)
+                db.WhatsAppConversations.Add(new WhatsAppConversation
+                {
+                    Id = id, BranchId = 1, OperationalBranchId = 1, ChannelSettingId = 1, PhoneNumber = $"5730000000{id}",
+                    ContactName = id == 12 ? "Contacto prueba cierre" : null,
+                    CreatedAt = id == 18 ? recent : cutoff, AttentionModeUpdatedAt = id == 15 ? recent : cutoff,
+                    AttentionMode = id == 17 ? WhatsAppAttentionMode.Closed : WhatsAppAttentionMode.WaitingForHuman,
+                    Status = id == 16 ? WhatsAppConversationStatus.Archived : id == 17 ? WhatsAppConversationStatus.Closed : WhatsAppConversationStatus.Open,
+                    LastMessageAt = id == 13 ? recent : id == 18 ? null : cutoff,
+                    LastCustomerMessageAt = id == 14 ? recent : null,
+                    IsSupplier = id == 12, IsPaymentPending = id == 12, NeedsHumanResponse = id == 12
+                });
+            db.WhatsAppMessages.Add(new WhatsAppMessage
+            {
+                ConversationId = 12, Direction = WhatsAppMessageDirection.Inbound, Type = WhatsAppMessageType.Text,
+                Status = WhatsAppMessageStatus.Received, Timestamp = cutoff, TextBody = "Mensaje de prueba"
+            });
+            db.WhatsAppCommerceSessions.Add(new WhatsAppCommerceSession
+            {
+                ConversationId = 12, ChannelSettingId = 1, FlowTokenHash = "idle-draft", IdempotencyKey = "idle-draft",
+                ExpiresAt = _clock.UtcNow.AddHours(1)
+            });
+            await db.SaveChangesAsync();
+            await db.WhatsAppConversations.Where(c => c.Id == 11)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(c => c.CreatedAt, cutoff.AddHours(-1)));
+        }
+
+        var notifications = new Mock<IWhatsAppNotificationService>();
+        await using var services = new ServiceCollection()
+            .AddSingleton<ITenantExecutionContext>(_tenant).AddSingleton<IClock>(_clock)
+            .AddSingleton(notifications.Object).AddScoped<WhatsAppAttentionService>()
+            .AddScoped<IApplicationDbContext>(_ => Db()).BuildServiceProvider();
+        using var worker = new WhatsAppIdleAttentionWorker(services.GetRequiredService<IServiceScopeFactory>(),
+            NullLogger<WhatsAppIdleAttentionWorker>.Instance);
+        Assert.Equal(2, await worker.ScanAsync(default));
+        Assert.Equal(0, await worker.ScanAsync(default));
+        notifications.Verify(n => n.NotifyConversationRoutingChangedAsync(1, 1, 7,
+            It.Is<WhatsAppConversationDto>(c => c.Id == 11), It.IsAny<CancellationToken>()), Times.Once);
+        notifications.Verify(n => n.NotifyConversationRoutingChangedAsync(1, 1, null,
+            It.Is<WhatsAppConversationDto>(c => c.Id == 12), It.IsAny<CancellationToken>()), Times.Once);
+
+        using (var tenant = _tenant.BeginTenantScope(1))
+        {
+            await using var db = Db();
+            var chats = await db.WhatsAppConversations.OrderBy(c => c.Id).ToArrayAsync();
+            Assert.Equal(new[] { 11, 12, 17 }, chats.Where(c => c.AttentionMode == WhatsAppAttentionMode.Closed).Select(c => c.Id));
+            Assert.All(chats.Take(2), c =>
+            {
+                Assert.Equal(WhatsAppConversationStatus.Closed, c.Status);
+                Assert.Null(c.AssignedUserId);
+                Assert.Equal(_clock.UtcNow, c.ClosedAt);
+            });
+            Assert.True(chats[1].IsSupplier && chats[1].IsPaymentPending);
+            Assert.Equal(OrderStatus.Taken, (await db.Orders.SingleAsync()).Status);
+            Assert.Equal("active", (await db.WhatsAppCommerceSessions.SingleAsync()).Status);
+            Assert.Equal("Mensaje de prueba", (await db.WhatsAppMessages.SingleAsync()).TextBody);
+        }
+
+        await using var app = await Stage6HttpAsync();
+        using var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Add("X-Test-Actor", "7");
+        using var response = await client.GetAsync("/api/whatsapp/conversations/page?search=contacto%20prueba%20cierre");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var match = Assert.Single(json.RootElement.GetProperty("data").GetProperty("items").EnumerateArray());
+        Assert.Equal(12, match.GetProperty("id").GetInt32());
     }
 
     [PostgreSqlIntegrationFact]
