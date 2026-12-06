@@ -457,17 +457,20 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
 
     [PostgreSqlIntegrationFact]
     [Trait("Category", "PostgreSqlIntegration")]
-    public async Task Chat_finds_pos_orders_for_the_customer_and_uses_the_colombian_preparation_day()
+    public async Task Chat_matches_unique_username_and_finds_pos_orders_and_delivered_reservations_from_today()
     {
         _clock.UtcNow = new DateTime(2026, 11, 19, 2, 0, 0, DateTimeKind.Utc);
         using (var tenant = _tenant.BeginTenantScope(1))
         {
             await using var db = Db();
             await SeedManualAsync(db);
-            db.Customers.Add(new Customer { Id = 10, BranchId = 1, Name = "Cliente de prueba", Phone1 = "3000000001" });
+            db.Customers.Add(new Customer { Id = 10, BranchId = 1, Name = "Cliente de prueba", Phone1 = "3000000001",
+                WhatsAppUsername = "@cliente.prueba" });
             await db.SaveChangesAsync();
             var chat = await db.WhatsAppConversations.SingleAsync();
-            chat.CustomerId = 10;
+            chat.PhoneNumber = null;
+            chat.WhatsAppUsername = "@cliente.prueba";
+            chat.WhatsAppUserId = "CO.username_fixture";
             db.WhatsAppCommerceSessions.Add(new WhatsAppCommerceSession
             {
                 ConversationId = 11, ChannelSettingId = 1, BranchId = 2, OrderId = 91,
@@ -478,7 +481,7 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
                 new Order { Id = 92, BranchId = 1, OriginBranchId = 1, TakenById = 7, CustomerId = 10,
                     Type = OrderType.Onsite, CreatedAt = _clock.UtcNow.AddHours(-1), Status = OrderStatus.Taken },
                 new Order { Id = 93, BranchId = 2, OriginBranchId = 1, TakenById = 7, CustomerId = 10,
-                    Type = OrderType.Reservation, CreatedAt = _clock.UtcNow.AddDays(-2), PrepareAt = _clock.UtcNow.AddHours(-2), Status = OrderStatus.Taken },
+                    Type = OrderType.Reservation, CreatedAt = _clock.UtcNow.AddDays(-2), PrepareAt = _clock.UtcNow.AddHours(-2), Status = OrderStatus.Delivered },
                 new Order { Id = 94, BranchId = 1, OriginBranchId = 1, TakenById = 7, CustomerId = 10,
                     Type = OrderType.Reservation, CreatedAt = _clock.UtcNow, PrepareAt = _clock.UtcNow.AddHours(3), Status = OrderStatus.Taken },
                 new Order { Id = 95, BranchId = 2, OriginBranchId = 2, TakenById = 7, CustomerId = 10,
@@ -500,10 +503,34 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
         var today = (await Get("/commercial-orders/today")).EnumerateArray().ToArray();
         Assert.Equal(new[] { 92, 93 }, today.Select(o => o.GetProperty("orderId").GetInt32()));
         Assert.Equal(_clock.UtcNow.AddHours(-2), today[1].GetProperty("orderDate").GetDateTime());
-        Assert.Equal(_clock.UtcNow.AddDays(-2), (await Get("/commercial-draft")).GetProperty("orderDate").GetDateTime());
-        var conversation = await Get("");
-        Assert.Equal(_clock.UtcNow.AddDays(-2), conversation.GetProperty("commercialOrderDate").GetDateTime());
-        Assert.Contains("taken", conversation.GetProperty("labels").EnumerateArray().Select(x => x.GetString()));
+        var lastDraft = await Get("/commercial-draft");
+        Assert.Equal(_clock.UtcNow.AddDays(-2), lastDraft.GetProperty("orderDate").GetDateTime());
+        using var start = await client.PostAsJsonAsync("/api/whatsapp/conversations/11/commercial-draft", new
+        {
+            sessionId = lastDraft.GetProperty("sessionId").GetInt32(),
+            expectedVersion = lastDraft.GetProperty("version").GetInt32(),
+            attentionVersion = 0
+        });
+        Assert.Equal(HttpStatusCode.OK, start.StatusCode);
+        Assert.Equal(10, (await Get("/commercial-draft")).GetProperty("order").GetProperty("customerId").GetInt32());
+
+        using (var tenant = _tenant.BeginTenantScope(1))
+        {
+            await using var db = Db();
+            Assert.Equal(10, await db.WhatsAppCommerceSessions.Where(s => s.Status == "active").Select(s => s.CustomerId).SingleAsync());
+            (await db.Customers.SingleAsync()).WhatsAppUserId = "CO.different_identity";
+            await db.SaveChangesAsync();
+        }
+        Assert.Empty((await Get("/commercial-orders/today")).EnumerateArray());
+
+        using (var tenant = _tenant.BeginTenantScope(1))
+        {
+            await using var db = Db();
+            (await db.Customers.SingleAsync()).WhatsAppUserId = null;
+            db.Customers.Add(new Customer { Id = 12, BranchId = 2, Name = "Otro cliente", WhatsAppUsername = "@cliente.prueba" });
+            await db.SaveChangesAsync();
+        }
+        Assert.Empty((await Get("/commercial-orders/today")).EnumerateArray());
     }
 
     [PostgreSqlIntegrationFact]

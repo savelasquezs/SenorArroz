@@ -471,6 +471,11 @@ public sealed partial class WhatsAppWebhookProcessor
                 conversation.CustomerId = customer?.Id;
             }
 
+            if (customer is null && identity.PhoneNumber is null && conversation.PhoneNumber is null
+                && !phoneIdentityMismatch && !hasIdentityConflict)
+                customer = await FindUniqueCustomerByWhatsAppUsernameAsync(
+                    identity.Username ?? conversation.WhatsAppUsername, identity.UserId ?? conversation.WhatsAppUserId, cancellationToken);
+
             if (customer is not null)
             {
                 conversation.CustomerId ??= customer.Id;
@@ -1001,6 +1006,23 @@ public sealed partial class WhatsAppWebhookProcessor
         var matches = await _db.Customers.Where(x => x.TenantId == TenantId && x.Active && x.WhatsAppUserId == userId)
             .OrderBy(x => x.Id).Take(2).ToListAsync(ct);
         return matches.Count == 1 ? matches[0] : null;
+    }
+
+    internal async Task<Customer?> FindUniqueCustomerByWhatsAppUsernameAsync(string? value, string? userId, CancellationToken ct)
+    {
+        var username = WhatsAppIdentityNormalizer.NormalizeUsername(value);
+        if (username is null) return null;
+        var matches = await _db.Customers.Where(x => x.TenantId == TenantId && x.Active && x.WhatsAppUsername == username)
+            .Take(2).ToListAsync(ct);
+        if (matches.Count != 1) return null;
+
+        var customer = matches[0];
+        if (!string.IsNullOrWhiteSpace(customer.WhatsAppUserId) && customer.WhatsAppUserId != userId)
+            return null;
+        if (userId is not null && await _db.Customers.AsNoTracking().AnyAsync(x =>
+            x.TenantId == TenantId && x.Id != customer.Id && x.WhatsAppUserId == userId, ct))
+            return null;
+        return customer;
     }
 
     internal async Task<Customer?> FindUniqueCustomerByPhoneAsync(string whatsappPhone, CancellationToken cancellationToken)

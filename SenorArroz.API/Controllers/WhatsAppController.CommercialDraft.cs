@@ -52,11 +52,7 @@ public partial class WhatsAppController
         var conversation = await _db.WhatsAppConversations.AsNoTracking().SingleOrDefaultAsync(x => x.Id == conversationId, ct);
         if (conversation is null) return NotFound();
         if (!await CanAccessConversationAsync(conversation, ct)) return Forbid();
-        var customerId = conversation.CustomerId;
-        if (customerId is null && conversation.WhatsAppUserId is { } userId)
-            customerId = (await _webhookProcessor.FindUniqueCustomerByWhatsAppUserIdAsync(userId, ct))?.Id;
-        else if (customerId is null && conversation.PhoneNumber is { } phone)
-            customerId = (await _webhookProcessor.FindUniqueCustomerByPhoneAsync(phone, ct))?.Id;
+        var customerId = await ResolveCommercialCustomerIdAsync(conversation, ct);
 
         var linkedIds = _db.WhatsAppCommerceSessions.Where(s => s.ConversationId == conversationId).Select(s => s.OrderId);
         var today = InboxDayStart();
@@ -77,6 +73,25 @@ public partial class WhatsAppController
         if (branch is int branchId)
             return orders.Where(o => o.BranchId == branchId || o.OriginBranchId == branchId);
         return Roles.IsSuperadmin(_currentUser.Role) ? orders : orders.Where(_ => false);
+    }
+
+    private async Task<int?> ResolveCommercialCustomerIdAsync(WhatsAppConversation conversation, CancellationToken ct)
+    {
+        if (conversation.CustomerId is int customerId) return customerId;
+
+        if (conversation.WhatsAppUserId is { } userId)
+        {
+            var byUserId = await _webhookProcessor.FindUniqueCustomerByWhatsAppUserIdAsync(userId, ct);
+            if (byUserId is not null) return byUserId.Id;
+        }
+        else if (conversation.PhoneNumber is { } phone)
+        {
+            return (await _webhookProcessor.FindUniqueCustomerByPhoneAsync(phone, ct))?.Id;
+        }
+
+        return conversation.PhoneNumber is null
+            ? (await _webhookProcessor.FindUniqueCustomerByWhatsAppUsernameAsync(conversation.WhatsAppUsername, conversation.WhatsAppUserId, ct))?.Id
+            : null;
     }
 
     [HttpPost("conversations/{conversationId:int}/commercial-draft")]
@@ -165,7 +180,7 @@ public partial class WhatsAppController
                     if (checkout is null || checkout.Status == "review_required" || checkout.ExpiresAt > _clock.UtcNow)
                         throw new BusinessException("Revisa el pago pendiente antes de iniciar otro pedido.");
                 }
-                session = CreateCommercialDraft(conversation, _clock.UtcNow);
+                session = await CreateCommercialDraftAsync(conversation, _clock.UtcNow, ct);
             }
             else if (session is null) return NotFound();
             else if (action == "retry-message")
@@ -220,7 +235,7 @@ public partial class WhatsAppController
                 }
                 else
                 {
-                    var order = WhatsAppCommercialDraft.Read(session, conversation);
+                    var order = await ReadCommercialDraftAsync(session, conversation, ct);
                     var quote = await QuoteDraftAsync(session, order, ct);
                     if (action == "quote") return Ok(ApiResponse<WhatsAppDraftQuoteDto>.SuccessResponse(quote));
                     if (quote.Errors.Count > 0)
@@ -270,17 +285,25 @@ public partial class WhatsAppController
         }
     }
 
-    private WhatsAppCommerceSession CreateCommercialDraft(WhatsAppConversation conversation, DateTime now)
+    private async Task<WhatsAppCommerceSession> CreateCommercialDraftAsync(WhatsAppConversation conversation, DateTime now, CancellationToken ct)
     {
         var session = WhatsAppCommercialDraft.New(conversation, now);
         WhatsAppCommercialDraft.Write(session, new()
         {
             BranchId = WhatsAppCommercialDraft.InitialBranch(conversation),
-            CustomerId = conversation.CustomerId,
+            CustomerId = await ResolveCommercialCustomerIdAsync(conversation, ct),
             Type = OrderType.Delivery
         });
         _db.WhatsAppCommerceSessions.Add(session);
         return session;
+    }
+
+    private async Task<CreateOrderDto> ReadCommercialDraftAsync(WhatsAppCommerceSession session, WhatsAppConversation conversation, CancellationToken ct)
+    {
+        var order = WhatsAppCommercialDraft.Read(session, conversation);
+        if (session.Status == "active" && session.EditorJson is null && order.CustomerId is null)
+            order.CustomerId = await ResolveCommercialCustomerIdAsync(conversation, ct);
+        return order;
     }
 
     private async Task ValidateDraftReferencesAsync(WhatsAppDraftWriteDto request, CancellationToken ct)
@@ -359,7 +382,8 @@ public partial class WhatsAppController
         var orderDate = session.OrderId is int orderId ? await _db.Orders.AsNoTracking().Where(o => o.Id == orderId)
             .Select(o => o.PrepareAt ?? (DateTime?)o.CreatedAt).SingleOrDefaultAsync(ct) : null;
         return new(session.Id, session.CorrelationId, session.ConversationId, session.Version, session.Status, commercialStatus,
-            WhatsAppCommercialDraft.Read(session, conversation), session.EditorJson is null ? null : JsonSerializer.Deserialize<JsonElement>(session.EditorJson),
+            await ReadCommercialDraftAsync(session, conversation, ct),
+            session.EditorJson is null ? null : JsonSerializer.Deserialize<JsonElement>(session.EditorJson),
             session.OrderId, session.CheckoutId, message?.Status, message?.LastError,
             JsonSerializer.Deserialize<List<WhatsAppInternalNote>>(session.InternalNotesJson, WhatsAppCommercialDraft.JsonOptions) ?? [], orderDate);
     }

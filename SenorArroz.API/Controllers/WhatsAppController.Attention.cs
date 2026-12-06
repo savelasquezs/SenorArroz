@@ -154,7 +154,7 @@ public partial class WhatsAppController
         catch (BusinessException e) { return BadRequest(ApiResponse<WhatsAppAttentionDto>.ErrorResponse(e.Message)); }
         var startedDraft = (action is "take" or "takeover" or "force-take" or "transfer")
             && !await _db.WhatsAppCommerceSessions.AnyAsync(x => x.ConversationId == conversationId, ct);
-        if (startedDraft) CreateCommercialDraft(conversation, now);
+        if (startedDraft) await CreateCommercialDraftAsync(conversation, now, ct);
         WhatsAppWebhookEvent? audit = null;
         if (changed)
         {
