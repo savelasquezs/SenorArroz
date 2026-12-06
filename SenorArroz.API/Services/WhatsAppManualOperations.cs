@@ -93,7 +93,7 @@ public sealed partial class WhatsAppManualOperations : ControllerBase
 
         var created = 0;
         var updated = 0;
-        foreach (var metaTemplate in result.Templates)
+        foreach (var metaTemplate in result.Templates.Where(x => !IsAuthenticationTemplate(x.Category)))
         {
             var template = await _db.WhatsAppTemplates
                 .FirstOrDefaultAsync(x => x.MetaTemplateId == metaTemplate.MetaTemplateId, cancellationToken);
@@ -122,7 +122,7 @@ public sealed partial class WhatsAppManualOperations : ControllerBase
 
         var response = new WhatsAppTemplateSyncResultDto
         {
-            Synced = result.Templates.Count,
+            Synced = created + updated,
             Created = created,
             Updated = updated
         };
@@ -153,7 +153,8 @@ public sealed partial class WhatsAppManualOperations : ControllerBase
 
         var template = await _db.WhatsAppTemplates
             .AsNoTracking()
-            .FirstOrDefaultAsync(x => x.Name == templateName && x.Language == normalizedLanguage, cancellationToken);
+            .FirstOrDefaultAsync(x => x.Name == templateName && x.Language == normalizedLanguage
+                && x.Category.ToUpper() != AuthenticationTemplateCategory, cancellationToken);
         if (template is null)
             return BadRequest(ApiResponse<WhatsAppTemplateSendResultDto>.ErrorResponse("La plantilla no existe localmente. Sincronice plantillas primero."));
         if (!string.Equals(template.Status, "APPROVED", StringComparison.OrdinalIgnoreCase))
@@ -171,8 +172,7 @@ public sealed partial class WhatsAppManualOperations : ControllerBase
         if (credentials.ErrorMessage is not null)
             return BadRequest(ApiResponse<WhatsAppTemplateSendResultDto>.ErrorResponse(credentials.ErrorMessage));
 
-        var requiresPhone = string.Equals(template.Category, "AUTHENTICATION", StringComparison.OrdinalIgnoreCase);
-        var recipients = await ResolveTemplateRecipientsAsync(dto, credentials.BranchId, requiresPhone, cancellationToken);
+        var recipients = await ResolveTemplateRecipientsAsync(dto, credentials.BranchId, cancellationToken);
         if (recipients.Forbidden)
             return Forbid();
         if (recipients.ErrorMessage is not null)
@@ -1140,7 +1140,6 @@ public sealed partial class WhatsAppManualOperations : ControllerBase
     public async Task<TemplateRecipientsResolution> ResolveTemplateRecipientsAsync(
         SendWhatsAppTemplateDto dto,
         int? branchId,
-        bool requiresPhone,
         CancellationToken cancellationToken)
     {
         var recipients = new List<TemplateRecipient>();
@@ -1178,7 +1177,7 @@ public sealed partial class WhatsAppManualOperations : ControllerBase
                     continue;
                 }
 
-                if (!requiresPhone && !string.IsNullOrWhiteSpace(customer.WhatsAppUserId))
+                if (!string.IsNullOrWhiteSpace(customer.WhatsAppUserId))
                     recipients.Add(new TemplateRecipient(customer.WhatsAppUserId, customer));
             }
         }
@@ -1189,9 +1188,7 @@ public sealed partial class WhatsAppManualOperations : ControllerBase
             .ToList();
 
         if (unique.Count == 0)
-            return TemplateRecipientsResolution.Failed(requiresPhone
-                ? "Las plantillas de autenticación requieren un teléfono internacional válido."
-                : "Debe indicar al menos un número válido o seleccionar clientes con identidad de WhatsApp.");
+            return TemplateRecipientsResolution.Failed("Debe indicar al menos un número válido o seleccionar clientes con identidad de WhatsApp.");
 
         return new TemplateRecipientsResolution(false, null, unique);
     }

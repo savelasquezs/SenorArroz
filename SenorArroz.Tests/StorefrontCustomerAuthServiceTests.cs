@@ -40,6 +40,10 @@ public class StorefrontCustomerAuthServiceTests
             AccessToken = "access-token",
             IsActive = true,
             IsVerified = true
+        }, new WhatsAppBranchSetting
+        {
+            Id = 2, BranchId = branch.Id, Branch = branch, PhoneNumberId = "operational",
+            DisplayPhoneNumber = "+57 301 222 3333", IsActive = true, IsVerified = true, CoexistenceEnabled = true
         });
         await db.SaveChangesAsync();
 
@@ -64,6 +68,9 @@ public class StorefrontCustomerAuthServiceTests
             }),
             Mock.Of<ILogger<StorefrontCustomerAuthService>>());
 
+        await Assert.ThrowsAsync<StorefrontAuthUnavailableException>(() =>
+            service.RequestCodeAsync("3012223333", "127.0.0.1", default));
+        Assert.Empty(db.StorefrontCustomerAuthChallenges);
         var requested = await service.RequestCodeAsync("300 123 4567", "127.0.0.1", default);
 
         Assert.Matches("^\\d{6}$", sentCode!);

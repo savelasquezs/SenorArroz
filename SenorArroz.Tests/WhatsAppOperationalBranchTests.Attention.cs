@@ -63,6 +63,7 @@ public sealed partial class WhatsAppOperationalBranchTests
         cloud.Setup(x => x.GetMessageTemplatesAsync("central-account", "token", It.IsAny<CancellationToken>()))
             .ReturnsAsync(new WhatsAppCloudTemplateSyncResult(true, [
                 new("approved", "recontactar", "es", "UTILITY", "APPROVED", "[{\"type\":\"BODY\",\"text\":\"Hola\"}]"),
+                new("private", "codigo_acceso", "es", "AUTHENTICATION", "APPROVED", "[]"),
                 new("pending", "pendiente", "es", "UTILITY", "PENDING", "[]")], null));
         cloud.Setup(x => x.SendTemplateMessageAsync("phone", "token", It.IsAny<string>(), "recontactar", "es", It.IsAny<IReadOnlyList<string>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new WhatsAppCloudSendResult(false, null, "Rechazado"));
@@ -72,6 +73,8 @@ public sealed partial class WhatsAppOperationalBranchTests
         var templates = await controller.GetConversationTemplates(11, default);
         var response = Assert.IsType<ApiResponse<IReadOnlyList<WhatsAppCloudTemplate>>>(Assert.IsType<OkObjectResult>(templates.Result).Value);
         Assert.Single(response.Data!);
+        Assert.IsType<BadRequestObjectResult>((await controller.SendConversationTemplate(11,
+            new() { TemplateName = "codigo_acceso", Language = "es" }, default)).Result);
         var request = new SendConversationWhatsAppTemplateDto { TemplateName = "recontactar", Language = "es" };
         Assert.IsType<BadRequestObjectResult>((await controller.SendConversationTemplate(11, request, default)).Result);
         Assert.Equal(owner, conversation.AssignedUserId);
@@ -90,6 +93,33 @@ public sealed partial class WhatsAppOperationalBranchTests
             .SendConversationTemplate(11, new() { TemplateName = "recontactar", Language = "es" }, default)).Result);
         Assert.IsType<BadRequestObjectResult>((await controller.SendConversationTemplate(11, new() { TemplateName = "pendiente", Language = "es" }, default)).Result);
         cloud.Verify(x => x.SendTemplateMessageAsync("phone", "token", It.IsAny<string>(), "recontactar", "es", It.IsAny<IReadOnlyList<string>>(), It.IsAny<CancellationToken>()), Times.Exactly(2));
+    }
+
+    [Fact]
+    public async Task Catalog_omits_authentication_templates_and_rejects_templates_cached_before_the_change()
+    {
+        await using var db = CreateDb();
+        db.AddRange(new Branch { Id = 1, Name = "Centro" },
+            new WhatsAppBranchSetting { Id = 4, BranchId = 1, PhoneNumberId = "line", BusinessAccountId = "account",
+                AccessToken = "token", IsActive = true, IsVerified = true },
+            new WhatsAppTemplate { BranchId = 1, MetaTemplateId = "old", Name = "old_code",
+                Language = "es", Category = "authentication", Status = "APPROVED" });
+        await db.SaveChangesAsync();
+        var cloud = new Mock<IWhatsAppCloudClient>();
+        cloud.Setup(x => x.GetMessageTemplatesAsync("account", "token", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new WhatsAppCloudTemplateSyncResult(true, [
+                new("new", "new_code", "es", "AUTHENTICATION", "APPROVED", "[]"),
+                new("utility", "retomar", "es", "UTILITY", "APPROVED", "[]")], null));
+        var controller = CreateController(db, role: "Admin", cloud: cloud.Object);
+
+        Assert.IsType<OkObjectResult>((await controller.SyncTemplates(new() { BranchId = 1 }, default)).Result);
+        var response = Assert.IsType<ApiResponse<IReadOnlyList<WhatsAppTemplateDto>>>(Assert.IsType<OkObjectResult>(
+            (await controller.GetTemplates(new() { BranchId = 1 }, default)).Result).Value);
+        Assert.Equal("retomar", Assert.Single(response.Data!).Name);
+        Assert.False(await db.WhatsAppTemplates.AnyAsync(x => x.MetaTemplateId == "new"));
+        Assert.IsType<BadRequestObjectResult>((await controller.SendTemplate(
+            new() { TemplateName = "old_code", Language = "es", To = "573001234567", BranchId = 1 }, default)).Result);
+        Assert.Empty(await db.WhatsAppMessages.ToListAsync());
     }
 
     [Fact]

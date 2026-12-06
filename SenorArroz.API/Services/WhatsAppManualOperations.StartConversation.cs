@@ -248,11 +248,13 @@ public sealed partial class WhatsAppManualOperations
 
     private static WhatsAppCloudTemplate? FindStarterTemplate(WhatsAppCloudTemplateSyncResult result, string name, Branch branch)
     {
-        var standard = result.Templates.FirstOrDefault(x => x.Name == name && x.Language == StarterLanguage);
+        var standard = result.Templates.FirstOrDefault(x => x.Name == name && x.Language == StarterLanguage
+            && !IsAuthenticationTemplate(x.Category));
         if (name != MenuDocumentTemplate || MenuImages(branch).Length != 1)
             return standard;
 
-        var image = result.Templates.FirstOrDefault(x => x.Name == MenuImageTemplate && x.Language == StarterLanguage);
+        var image = result.Templates.FirstOrDefault(x => x.Name == MenuImageTemplate && x.Language == StarterLanguage
+            && !IsAuthenticationTemplate(x.Category));
         return string.Equals(image?.Status, "APPROVED", StringComparison.OrdinalIgnoreCase) ? image : standard ?? image;
     }
 
