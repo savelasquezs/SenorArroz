@@ -1001,6 +1001,92 @@ public sealed class BankReconciliationPostgreSqlTests
     }
 
     [BankReconciliationPostgreSqlFact]
+    public async Task Cashier_can_repeat_a_batch_without_losing_previous_bank_assignments()
+    {
+        await using var database = await CreateDatabaseAsync();
+        await using var db = database.Context();
+        await SeedAsync(db);
+        using var http = new HttpClient();
+        var cashier = Service(db, http, automatic: true);
+        var day = new DateOnly(2026, 12, 3);
+        await cashier.LinkAsync(10, 20, default);
+        await StoreReadingAsync(db, 10);
+        await AddAlertAsync(db, "exact", 729);
+        await cashier.ProcessAsync(default);
+        await AddAlertAsync(db, "assigned-by-cashier", 741);
+        var manualAlert = await db.Set<BankTransferAlert>().SingleAsync(x => x.MessageKey == "assigned-by-cashier");
+        await cashier.ConfirmAsync(11, manualAlert.Id, default);
+
+        await using var workerDb = database.Context();
+        var worker = Service(workerDb, http, automatic: true);
+        foreach (var attempt in Enumerable.Range(0, 3))
+        {
+            await db.BankPayments.ExecuteUpdateAsync(s => s.SetProperty(p => p.IsVerified, false));
+            db.ChangeTracker.Clear();
+            await worker.ProcessAsync(default);
+            Assert.Empty((await cashier.GetRunAsync(1, day, default)).PaymentIds["verified"]);
+            await cashier.RequestRunAsync(1, day, default, confirmMatches: true, confirmAmountGroups: true);
+            await worker.ProcessAsync(default);
+            var status = await cashier.GetRunAsync(1, day, default);
+            Assert.Equal([10, 11], status.PaymentIds["verified"]);
+            Assert.Equal(manualAlert.Id, await db.Set<BankPaymentReceipt>().AsNoTracking()
+                .Where(r => r.BankPaymentId == 11).Select(r => r.AlertId).SingleAsync());
+            Assert.Empty((await cashier.ListUnassignedAsync(1, day, 1, default)).Items);
+            Assert.Equal(attempt + 1, await db.Set<BankReconciliationAudit>()
+                .CountAsync(a => a.Action == "reopenedPriorAssignment"));
+        }
+    }
+
+    [BankReconciliationPostgreSqlFact]
+    public async Task Reprocessing_keeps_an_occupied_alert_with_its_current_payment()
+    {
+        await using var database = await CreateDatabaseAsync();
+        await using var db = database.Context();
+        await SeedAsync(db);
+        using var http = new HttpClient();
+        var cashier = Service(db, http, automatic: true);
+        var day = new DateOnly(2026, 12, 3);
+        await AddAlertAsync(db, "previous-assignment", 741);
+        var previousAlert = await db.Set<BankTransferAlert>().Select(x => x.Id).SingleAsync();
+        await cashier.ConfirmAsync(11, previousAlert, default);
+        await db.BankPayments.Where(p => p.Id == 11).ExecuteUpdateAsync(s => s.SetProperty(p => p.IsVerified, false));
+        db.ChangeTracker.Clear();
+        await cashier.ConfirmAsync(10, previousAlert, default);
+        await AddAlertAsync(db, "unrelated-same-amount", 742);
+
+        await cashier.RequestRunAsync(1, day, default, confirmMatches: true);
+        await using var workerDb = database.Context();
+        await Service(workerDb, http, automatic: true).ProcessAsync(default);
+
+        var status = await cashier.GetRunAsync(1, day, default);
+        Assert.Equal([10], status.PaymentIds["verified"]);
+        Assert.Single((await cashier.ListUnassignedAsync(1, day, 1, default)).Items);
+    }
+
+    [BankReconciliationPostgreSqlFact]
+    public async Task Unassigned_amount_search_finds_pending_payments_and_exact_order_totals_in_the_branch_day()
+    {
+        await using var database = await CreateDatabaseAsync();
+        await using var db = database.Context();
+        await SeedAsync(db);
+        await db.Orders.ExecuteUpdateAsync(s => s.SetProperty(o => o.CreatedAt, Now).SetProperty(o => o.Total, 36000m));
+        await db.BankPayments.Where(p => p.Id == 11).ExecuteUpdateAsync(s => s.SetProperty(p => p.IsVerified, true));
+        db.Branches.Add(new Branch { Id = 2, Name = "Otra sede", Address = "Calle", Phone1 = "3000000001" });
+        db.Orders.AddRange(
+            new Order { Id = 12, BranchId = 1, TakenById = 1, Total = 29500, CreatedAt = Now },
+            new Order { Id = 13, BranchId = 1, TakenById = 1, Total = 295001, CreatedAt = Now },
+            new Order { Id = 14, BranchId = 1, TakenById = 1, Total = 29500, CreatedAt = Now.AddDays(-1) },
+            new Order { Id = 15, BranchId = 2, TakenById = 1, Total = 29500, CreatedAt = Now });
+        await db.SaveChangesAsync();
+
+        var repository = new SenorArroz.Infrastructure.Repositories.OrderRepository(db, new TestClock(), TestTenantContext.Default);
+        var page = await repository.SearchOrdersAsync(branchId: 1, fromDate: Now.Date, toDate: Now.Date.AddDays(1),
+            bankId: 1, transferVerificationMode: true, transferMatchAmount: 29500m);
+        Assert.Equal(2, page.TotalCount);
+        Assert.Equal([10, 12], page.Items.Select(o => o.Id).Order().ToArray());
+    }
+
+    [BankReconciliationPostgreSqlFact]
     public async Task Worker_verifies_qr_after_the_authenticated_alert_gains_its_merchant_code()
     {
         await using var database = await CreateDatabaseAsync();

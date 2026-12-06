@@ -24,6 +24,7 @@ public class OrderSearchDto
     /// </summary>
     public bool TransferVerificationMode { get; set; }
     public int[]? TransferPaymentIds { get; set; }
+    public decimal? TransferMatchAmount { get; set; }
 
     /// <summary>Solo dígitos: el total del pedido como entero, en texto, debe empezar por este prefijo.</summary>
     public string? TotalDigitsPrefix { get; set; }

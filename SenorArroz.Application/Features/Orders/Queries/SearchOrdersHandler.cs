@@ -77,6 +77,11 @@ public class SearchOrdersHandler : IRequestHandler<SearchOrdersQuery, PagedResul
             (fromDateUtc, toDateUtc) = ColombiaTimeHelper.GetColombiaCalendarDateRangeUtc(fromCal, toCal);
         }
 
+        var transferMatchAmount = !request.RemoteOnly && request.TransferVerificationMode && request.TransferMatchAmount is > 0
+            ? request.TransferMatchAmount : null;
+        if (transferMatchAmount.HasValue)
+            branchFilter = _branchContext?.RequireBranch() ?? _currentUser.BranchId;
+
         var result = await _orderRepository.SearchOrdersAsync(
             request.SearchTerm,
             branchFilter,
@@ -103,7 +108,8 @@ public class SearchOrdersHandler : IRequestHandler<SearchOrdersQuery, PagedResul
             request.AppPaymentsUnsettledOnly,
             request.TransferVerificationMode, cancellationToken, originBranchId: originFilter,
             activeReservationsOnly: request.ActiveReservationsOnly,
-            transferPaymentIds: request.RemoteOnly ? null : request.TransferPaymentIds);
+            transferPaymentIds: request.RemoteOnly ? null : request.TransferPaymentIds,
+            transferMatchAmount: transferMatchAmount);
 
         var dtos = _mapper.Map<List<OrderDto>>(result.Items);
 
