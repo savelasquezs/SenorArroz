@@ -50,7 +50,7 @@ public sealed partial class BankReconciliationService
             run = new BankReconciliationRun { TenantId = tenant.TenantId, BranchId = branchId, BankId = bankId, PaymentDate = date };
             Runs.Add(run);
         }
-        if (isNew || (run.ConfirmRequestedById is null && run.ScannedAt is not null && (await RunStatusAsync(run, ct)).Reading == 0))
+        if (isNew || (run.ConfirmRequestedById is null && (confirmMatches || run.ScannedAt is not null)))
         {
             run.AfterPaymentId = 0;
             run.LastPaymentId = await RunPayments(run).Where(p => !p.IsVerified).MaxAsync(p => (int?)p.Id, ct) ?? 0;
@@ -158,6 +158,7 @@ public sealed partial class BankReconciliationService
             {
                 await AdvanceRunAsync(run, 3, ct);
                 if (run.ConfirmAmountGroups && !await OutlookCaughtUpAsync(ct)) continue;
+                await RestoreReopenedAssignmentsAsync(run, confirmedBy, changes, ct);
             }
             await ConfirmRunPaymentsAsync(run, status.PaymentIds["ready"], confirmedBy, false, changes, ct, ensureAccess: false);
             if (run.ReprocessExact)
@@ -168,6 +169,69 @@ public sealed partial class BankReconciliationService
             var amounts = run.ConfirmAmountGroups ? await FindBalancedAmountsAsync(run, ct) : [];
             await AdvanceRunAsync(run, 5, ct);
             await FinishRunAsync(run, confirmedBy, amounts, changes, ct);
+        }
+    }
+
+    private async Task RestoreReopenedAssignmentsAsync(BankReconciliationRun run, int confirmedBy,
+        HashSet<BankReconciliationChange> changes, CancellationToken ct)
+    {
+        var audit = db.Set<BankReconciliationAudit>().AsNoTracking();
+        var pending = from payment in RunPayments(run)
+            join receipt in Receipts.AsNoTracking() on payment.Id equals receipt.BankPaymentId
+            where !payment.IsVerified && payment.Id <= run.LastPaymentId && receipt.RequiresManualConfirmation &&
+                !receipt.AutoBlocked && receipt.AlertId == null
+            select payment.Id;
+
+        foreach (var paymentId in await pending.OrderBy(id => id).ToArrayAsync(ct))
+        {
+            await using var transaction = await LockAsync(ct);
+            if (!await ActiveRun(run).AnyAsync(ct)) break;
+            await LockPaymentAsync(paymentId, ct);
+            if (!await pending.ContainsAsync(paymentId, ct)) continue;
+
+            var reopened = await audit.Where(x => x.BankPaymentId == paymentId &&
+                    (x.Action == "paymentReopened" || x.Action == "paymentChanged" || x.Action == "paymentDeleted" || x.Action == "receiptLinked"))
+                .OrderByDescending(x => x.Id).FirstOrDefaultAsync(ct);
+            if (reopened is not { Action: "paymentReopened", AlertId: int alertId }) continue;
+            if (await audit.AnyAsync(x => x.AlertId == alertId && x.Id > reopened.Id &&
+                (x.Action == "paymentReopened" || x.Action == "paymentChanged" || x.Action == "paymentDeleted"), ct)) continue;
+
+            var payment = await PaymentAsync(paymentId, ct);
+            var receipt = await Receipts.SingleAsync(x => x.BankPaymentId == paymentId, ct);
+            if (payment is null || !Eligible(payment) || Account(payment) is not { } account ||
+                receipt.MessageId != reopened.MessageId ||
+                (receipt.MessageId != null && (!await WhatsAppEvidenceStillVisibleAsync(receipt.MessageId, ct) ||
+                    !await ReceiptStillAppliesAsync(payment, receipt, ct))))
+            {
+                db.ChangeTracker.Clear();
+                continue;
+            }
+
+            var previous = await audit.Where(x => x.BankPaymentId == paymentId && x.Id < reopened.Id &&
+                    (x.Action == "manual" || x.Action == "manualAmountGroup" || x.Action == "reopenedPriorAssignment" ||
+                        x.Action == "paymentReopened" || x.Action == "paymentChanged" || x.Action == "paymentDeleted" ||
+                        x.Action == "batchConfirmed" || x.Action == "reopenedExactReprocessed" ||
+                        x.Action == "amountMinute" || x.Action == "reference" || x.Action == "amountOneMinute"))
+                .OrderByDescending(x => x.Id).FirstOrDefaultAsync(ct);
+            var reading = Reading(receipt);
+            if (previous?.AlertId == alertId && previous.Action is "manual" or "manualAmountGroup" or "reopenedPriorAssignment")
+            {
+                if (await ManualCandidates(payment, reading, account).AnyAsync(x => x.Id == alertId, ct))
+                    VerifyManually(payment, receipt, alertId, confirmedBy, "reopenedPriorAssignment");
+            }
+            else if (receipt is { Status: "proposed", Rule: "amountMinute" } && reading is { Status: "completed" })
+            {
+                await EvaluateAsync(payment, receipt, reading, account, ct, confirmedBy, exactReprocess: true,
+                    requiredAlertId: alertId);
+            }
+
+            if (payment.IsVerified)
+            {
+                await db.SaveChangesAsync(ct);
+                await transaction.CommitAsync(ct);
+                changes.Add(Change(payment));
+            }
+            db.ChangeTracker.Clear();
         }
     }
 

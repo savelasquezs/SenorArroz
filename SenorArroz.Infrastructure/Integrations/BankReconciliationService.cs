@@ -442,7 +442,8 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
     }
 
     private async Task EvaluateAsync(BankPayment payment, BankPaymentReceipt receipt, ReceiptReading reading,
-        ReconciliationAccount account, CancellationToken ct, int? batchConfirmedBy = null, bool exactReprocess = false)
+        ReconciliationAccount account, CancellationToken ct, int? batchConfirmedBy = null, bool exactReprocess = false,
+        int? requiredAlertId = null)
     {
         if (!payment.IsVerified && reading.Amount is decimal amount && amount != payment.Amount)
         {
@@ -466,7 +467,7 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
         }
         if (account.StagedMatchingEnabled && reading.OperationDate is DateOnly operationDay)
         {
-            await EvaluateStagedAsync(payment, receipt, reading, account, operationDay, alerts, ct, batchConfirmedBy, exactReprocess);
+            await EvaluateStagedAsync(payment, receipt, reading, account, operationDay, alerts, ct, batchConfirmedBy, exactReprocess, requiredAlertId);
             return;
         }
         var exact = alerts.Select(alert => (Alert: alert, Rule: BankReconciliationRules.Match(reading, payment.Amount,
@@ -512,12 +513,12 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
 
         var exactEligible = EligibleExactMatch(reading, receipt, account, match.Alert, alerts);
         await ApplyMatchAsync(payment, receipt, match.Alert.Id, match.Rule!, !receipt.RequiresManualConfirmation && exactEligible,
-            ct, batchConfirmedBy, exactReprocess, exactEligible);
+            ct, batchConfirmedBy, exactReprocess, exactEligible, requiredAlertId);
     }
 
     private async Task EvaluateStagedAsync(BankPayment payment, BankPaymentReceipt receipt, ReceiptReading reading,
         ReconciliationAccount account, DateOnly day, List<BankTransferAlert> alerts, CancellationToken ct,
-        int? batchConfirmedBy, bool exactReprocess)
+        int? batchConfirmedBy, bool exactReprocess, int? requiredAlertId)
     {
         if (payment.IsVerified && (receipt.AlertId is null || receipt.Rule == "manual"))
         {
@@ -591,7 +592,7 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
             (receipt.ReceiptDeliverymanId is null || receipt.IsInferred) && match.Stage <= account.MaxAutomaticStage &&
             EnabledAutomaticFormat(account, matchedAlert);
         await ApplyMatchAsync(payment, receipt, match.AlertId, match.Rule, mayAutoConfirm, ct, batchConfirmedBy,
-            exactReprocess, EligibleExactMatch(reading, receipt, account, matchedAlert, alerts));
+            exactReprocess, EligibleExactMatch(reading, receipt, account, matchedAlert, alerts), requiredAlertId);
     }
 
     private static bool EnabledAutomaticFormat(ReconciliationAccount account, BankTransferAlert alert) =>
@@ -605,8 +606,9 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
         reading.Minute == alert.Minute && alerts.Count(candidate => candidate.Minute == alert.Minute) == 1;
 
     private async Task ApplyMatchAsync(BankPayment payment, BankPaymentReceipt receipt, int alertId, string rule,
-        bool mayAutoConfirm, CancellationToken ct, int? batchConfirmedBy, bool exactReprocess, bool exactEligible)
+        bool mayAutoConfirm, CancellationToken ct, int? batchConfirmedBy, bool exactReprocess, bool exactEligible, int? requiredAlertId)
     {
+        if (requiredAlertId is int previousAlertId && alertId != previousAlertId) return;
         if ((exactReprocess ? !exactEligible || !receipt.RequiresManualConfirmation : batchConfirmedBy is null && !mayAutoConfirm) ||
             !await db.Set<BankReconciliationMailbox>().AnyAsync(x => x.IsCaughtUp, ct))
         {

@@ -22,6 +22,7 @@ public class SearchOrdersQuery : IRequest<PagedResult<OrderDto>>
 
     public bool TransferVerificationMode { get; set; }
     public int[]? TransferPaymentIds { get; set; }
+    public decimal? TransferMatchAmount { get; set; }
 
     /// <summary>Solo dígitos: prefijo del total del pedido como texto decimal.</summary>
     public string? TotalDigitsPrefix { get; set; }

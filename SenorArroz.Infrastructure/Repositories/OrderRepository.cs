@@ -817,7 +817,7 @@ public class OrderRepository : IOrderRepository
         bool appPaymentsUnsettledOnly = false,
         bool transferVerificationMode = false,
         CancellationToken cancellationToken = default, int? originBranchId = null,
-        bool activeReservationsOnly = false, int[]? transferPaymentIds = null)
+        bool activeReservationsOnly = false, int[]? transferPaymentIds = null, decimal? transferMatchAmount = null)
     {
         // PostgreSQL timestamp with time zone requiere UTC
         if (fromDate.HasValue && fromDate.Value.Kind != DateTimeKind.Utc)
@@ -912,7 +912,20 @@ public class OrderRepository : IOrderRepository
 
         var filterTransfers = transferVerificationMode && transferPaymentIds is not null;
         var selectedTransfers = transferPaymentIds ?? [];
-        if (bankId.HasValue)
+        var matchTransfer = transferVerificationMode && transferMatchAmount is > 0 && branchId is > 0 &&
+            bankId.HasValue && fromDate.HasValue && toDate.HasValue;
+        if (matchTransfer)
+        {
+            var amount = transferMatchAmount!.Value;
+            var from = fromDate!.Value;
+            var to = toDate!.Value;
+            var bank = bankId!.Value;
+            query = query.Where(o => o.Status != OrderStatus.Cancelled && o.Type != OrderType.Reservation &&
+                (o.BankPayments.Any(p => p.BankId == bank && !p.IsVerified && !p.IsAppSettlement &&
+                    p.SourceReservationDepositId == null && p.Amount == amount && p.CreatedAt >= from && p.CreatedAt <= to)
+                || (o.Total == amount && o.CreatedAt >= from && o.CreatedAt <= to && !o.BankPayments.Any(p => p.IsVerified))));
+        }
+        else if (bankId.HasValue)
         {
             if (transferVerificationMode && fromDate.HasValue && toDate.HasValue)
             {
@@ -931,7 +944,7 @@ public class OrderRepository : IOrderRepository
         if (neighborhoodId.HasValue)
             query = query.Where(o => o.Address != null && o.Address.NeighborhoodId == neighborhoodId.Value);
 
-        if (transferVerificationMode && bankId.HasValue && fromDate.HasValue && toDate.HasValue)
+        if (!matchTransfer && transferVerificationMode && bankId.HasValue && fromDate.HasValue && toDate.HasValue)
         {
             query = query
                 .OrderBy(o => o.BankPayments
