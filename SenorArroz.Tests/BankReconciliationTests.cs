@@ -1019,9 +1019,13 @@ public sealed class BankReconciliationPostgreSqlTests
 
         await using var workerDb = database.Context();
         var worker = Service(workerDb, http, automatic: true);
+        var payments = new SenorArroz.Infrastructure.Repositories.BankPaymentRepository(db);
         foreach (var attempt in Enumerable.Range(0, 3))
         {
             await db.BankPayments.ExecuteUpdateAsync(s => s.SetProperty(p => p.IsVerified, false));
+            db.ChangeTracker.Clear();
+            Assert.True(await payments.VerifyPaymentAsync(11));
+            Assert.True(await payments.UnverifyPaymentAsync(11));
             db.ChangeTracker.Clear();
             await worker.ProcessAsync(default);
             Assert.Empty((await cashier.GetRunAsync(1, day, default)).PaymentIds["verified"]);

@@ -190,7 +190,8 @@ public sealed partial class BankReconciliationService
             if (!await pending.ContainsAsync(paymentId, ct)) continue;
 
             var reopened = await audit.Where(x => x.BankPaymentId == paymentId &&
-                    (x.Action == "paymentReopened" || x.Action == "paymentChanged" || x.Action == "paymentDeleted" || x.Action == "receiptLinked"))
+                    ((x.Action == "paymentReopened" && x.AlertId != null) ||
+                        x.Action == "paymentChanged" || x.Action == "paymentDeleted" || x.Action == "receiptLinked"))
                 .OrderByDescending(x => x.Id).FirstOrDefaultAsync(ct);
             if (reopened is not { Action: "paymentReopened", AlertId: int alertId }) continue;
             if (await audit.AnyAsync(x => x.AlertId == alertId && x.Id > reopened.Id &&
