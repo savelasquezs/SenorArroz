@@ -6,7 +6,9 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using SenorArroz.Application.Common.Interfaces;
+using SenorArroz.Application.Features.Inventory.Services;
 using SenorArroz.Domain.Entities;
+using SenorArroz.Domain.Enums;
 using SenorArroz.Infrastructure.Data;
 using SenorArroz.Infrastructure.Integrations;
 using Testcontainers.PostgreSql;
@@ -31,6 +33,16 @@ public sealed class WompiPaymentPostgreSqlConcurrencyTests : IAsyncLifetime
 
         await using var db = CreateDb();
         await db.Database.EnsureCreatedAsync();
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE FUNCTION advance_order_version_after_detail_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                UPDATE "order" SET management_version = management_version + 1 WHERE id = NEW.order_id;
+                RETURN NEW;
+            END;
+            $$;
+            CREATE TRIGGER advance_order_version_after_detail_insert AFTER INSERT ON order_detail
+                FOR EACH ROW EXECUTE FUNCTION advance_order_version_after_detail_insert();
+            """);
         await SeedAsync(db);
     }
 
@@ -66,8 +78,12 @@ public sealed class WompiPaymentPostgreSqlConcurrencyTests : IAsyncLifetime
         Assert.True(webhookTask.Result.Accepted);
         Assert.NotNull(returnTask.Result);
         await using var verificationDb = CreateDb();
-        Assert.Single(await verificationDb.Orders.AsNoTracking().ToListAsync());
-        Assert.Single(await verificationDb.AppPayments.AsNoTracking().ToListAsync());
+        var order = await verificationDb.Orders.AsNoTracking().SingleAsync();
+        var payment = await verificationDb.AppPayments.AsNoTracking().SingleAsync();
+        Assert.Equal(OrderStatus.Taken, order.Status);
+        Assert.Equal(22_000m, order.Total);
+        Assert.Equal(order.Id, payment.OrderId);
+        Assert.Equal(order.Total, payment.Amount);
         Assert.Single(await verificationDb.PaymentNotificationOutboxMessages.AsNoTracking().ToListAsync());
         Assert.Single(await verificationDb.WompiProviderTransactions.AsNoTracking().ToListAsync());
         Assert.Single(await verificationDb.WompiWebhookEvents.AsNoTracking().ToListAsync());
@@ -79,14 +95,16 @@ public sealed class WompiPaymentPostgreSqlConcurrencyTests : IAsyncLifetime
     {
         var protector = new Mock<IIntegrationSecretProtector>();
         protector.Setup(x => x.Unprotect(It.IsAny<string>())).Returns((string value) => value);
+        var clock = new FakeClock(Now);
         return new WompiPaymentService(
             db,
             protector.Object,
-            new FakeClock(Now),
+            clock,
             Mock.Of<IPaymentReviewNotificationService>(),
             new PostgresWompiPaymentAttemptLock(db),
             new HttpClient(handler),
-            NullLogger<WompiPaymentService>.Instance);
+            NullLogger<WompiPaymentService>.Instance,
+            inventory: new InventoryService(db, Mock.Of<ICurrentUser>(), TestTenantContext.Default, clock, new TestBranchContext()));
     }
 
     private async Task SeedAsync(ApplicationDbContext db)
