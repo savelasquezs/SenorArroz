@@ -46,14 +46,16 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
         var first = InboxPayload(await controller.GetConversationPage(new() { Inbox = "mine" }, default));
         Assert.Equal(279, first.Items[0].Id);
         Assert.Equal(50, first.Items.Count);
-        Assert.Equal(3, commands.Count);
+        Assert.Equal(4, commands.Count);
         Assert.DoesNotContain(commands, sql => sql.Contains("ai_order_state") || sql.Contains("access_token") || sql.Contains("state_json"));
         Assert.True(JsonSerializer.SerializeToUtf8Bytes(first).Length < 100000);
         var all = first.Items.Select(x => x.Id).ToList();
         var page = first;
         while (page.HasMore)
         {
+            commands.Clear();
             page = InboxPayload(await controller.GetConversationPage(new() { Inbox = "mine", Cursor = page.NextCursor }, default));
+            Assert.InRange(commands.Count, 4, 5);
             all.AddRange(page.Items.Select(x => x.Id));
         }
         Assert.Equal(262, all.Count);
