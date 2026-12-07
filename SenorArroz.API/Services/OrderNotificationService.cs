@@ -5,6 +5,7 @@ using SenorArroz.API.Hubs;
 using SenorArroz.Application.Common.Interfaces;
 using SenorArroz.Application.Features.Orders.DTOs;
 using SenorArroz.Domain.Entities;
+using SenorArroz.Domain.Enums;
 using SenorArroz.Infrastructure.Data;
 
 namespace SenorArroz.API.Services;
@@ -42,12 +43,29 @@ public class OrderNotificationService : IOrderNotificationService
         var groups = new List<string> { Group(branchId, "Admin") };
         if (originBranchId is > 0 && originBranchId != branchId)
             groups.Add(Group(originBranchId.Value, "Admin"));
+        (int? ConversationId, int? CustomerId, bool? IsReservation) whatsapp = default;
+        if (_whatsApp is not null)
+        {
+            try
+            {
+                var order = await _db.Orders.AsNoTracking().Where(x => x.Id == orderId)
+                    .Select(x => new { x.WhatsAppConversationId, x.CustomerId, IsReservation = x.Type == OrderType.Reservation || x.ReservedFor.HasValue })
+                    .SingleOrDefaultAsync();
+                if (order is not null) whatsapp = (order.WhatsAppConversationId, order.CustomerId, order.IsReservation);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Could not load the WhatsApp context for order {OrderId}", orderId);
+            }
+        }
         await _hubContext.Clients.Groups(groups).SendAsync("OrderManagementChanged", new
         {
-            orderId, branchId, originBranchId, managementVersion = version
+            orderId, branchId, originBranchId, managementVersion = version,
+            conversationId = whatsapp.ConversationId,
+            customerId = whatsapp.CustomerId,
+            isReservation = whatsapp.IsReservation
         });
-        if (_whatsApp is not null && await _db.Orders.AsNoTracking().Where(x => x.Id == orderId)
-            .Select(x => x.WhatsAppConversationId).SingleOrDefaultAsync() is int conversationId)
+        if (_whatsApp is not null && whatsapp.ConversationId is int conversationId)
             await _whatsApp.NotifyInboxConversationChangedAsync(conversationId);
     }
 

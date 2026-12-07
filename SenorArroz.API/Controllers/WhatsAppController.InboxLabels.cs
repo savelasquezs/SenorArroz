@@ -51,6 +51,12 @@ public partial class WhatsAppController
     private IQueryable<WhatsAppConversation> ChatsWithPendingReservations(IQueryable<WhatsAppConversation> chats)
     {
         var reservations = CommercialOrderReservationStates().Where(x => x.IsPendingReservation).Select(x => x.Order);
+        var reservationIds = reservations.Select(o => (int?)o.Id);
+        var directChats = reservations.Where(o => o.WhatsAppConversationId.HasValue)
+            .Select(o => o.WhatsAppConversationId!.Value);
+        var linkedChats = _db.WhatsAppCommerceSessions.Where(s => reservationIds.Contains(s.OrderId))
+            .Select(s => s.ConversationId);
+        var reservedCustomers = reservations.Where(o => o.CustomerId.HasValue).Select(o => o.CustomerId!.Value);
         var customers = _db.Customers.AsNoTracking().Where(c => c.TenantId == TenantId);
         var activeCustomers = customers.Where(c => c.Active);
         return from chat in chats
@@ -75,9 +81,8 @@ public partial class WhatsAppController
                    && (chat.WhatsAppUserId == null || !customers.Any(other => other.Id != c.Id && other.WhatsAppUserId == chat.WhatsAppUserId)))
                    .Select(c => (int?)c.Id).FirstOrDefault()
                let customerId = chat.CustomerId ?? byUserId ?? byPhone ?? compatibleUsername
-               where reservations.Any(o => o.WhatsAppConversationId == chat.Id
-                   || _db.WhatsAppCommerceSessions.Any(s => s.ConversationId == chat.Id && s.OrderId == o.Id)
-                   || (customerId != null && o.CustomerId == customerId))
+               where directChats.Contains(chat.Id) || linkedChats.Contains(chat.Id)
+                   || reservedCustomers.Contains(customerId ?? 0)
                select chat;
     }
 
@@ -128,12 +133,11 @@ public partial class WhatsAppController
         await WhatsAppOperationalContacts.EnrichAsync(_db, TenantId, conversations, ct, _clock.UtcNow);
         var ids = conversations.Select(x => x.Id).ToArray();
         var chats = _db.WhatsAppConversations.AsNoTracking().Where(x => ids.Contains(x.Id));
-        var reservedChatIds = ChatsWithPendingReservations(chats).Select(x => x.Id);
+        var reservedChatIds = (await ChatsWithPendingReservations(chats).Select(x => x.Id).ToListAsync(ct)).ToHashSet();
         var labels = await InboxLabelStates(chats, day)
             .Select(x => new
             {
                 x.Conversation.Id, x.Conversation.IsSupplier, x.Pending, x.Taken, x.Conversation.IsPaymentPending, x.RemoteBranchId,
-                HasPendingReservation = reservedChatIds.Contains(x.Conversation.Id),
                 CustomLabelIds = _db.WhatsAppConversationLabels.Where(y => y.ConversationId == x.Conversation.Id)
                     .OrderBy(y => y.LabelId).Select(y => y.LabelId).ToList()
             })
@@ -142,7 +146,7 @@ public partial class WhatsAppController
         {
             if (!labels.TryGetValue(conversation.Id, out var entry)) continue;
             var values = new List<string>(6);
-            if (entry.HasPendingReservation) values.Add(ReservationLabel);
+            if (reservedChatIds.Contains(conversation.Id)) values.Add(ReservationLabel);
             if (entry.IsSupplier) values.Add(SupplierLabel);
             if (entry.Pending) values.Add(PendingLabel);
             if (entry.Taken) values.Add(TakenLabel);

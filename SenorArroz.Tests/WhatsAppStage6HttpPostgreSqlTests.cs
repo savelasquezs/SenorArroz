@@ -457,6 +457,50 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
 
     [PostgreSqlIntegrationFact]
     [Trait("Category", "PostgreSqlIntegration")]
+    public async Task Reservation_labels_keep_direct_and_session_links_within_order_access()
+    {
+        using (var tenant = _tenant.BeginTenantScope(1))
+        {
+            await using var db = Db();
+            await SeedManualAsync(db);
+            var direct = await db.Orders.SingleAsync();
+            direct.Type = OrderType.Reservation;
+            db.WhatsAppConversations.AddRange(new[] { 12, 13 }.Select(id => new WhatsAppConversation
+            {
+                Id = id, BranchId = 1, OperationalBranchId = 1, ChannelSettingId = 1,
+                AttentionMode = WhatsAppAttentionMode.Human, AssignedUserId = 7, PhoneNumber = $"5730000000{id}"
+            }));
+            db.Orders.AddRange(
+                new Order { Id = 92, BranchId = 2, OriginBranchId = 1, TakenById = 7,
+                    Type = OrderType.Reservation, Status = OrderStatus.Taken },
+                new Order { Id = 93, BranchId = 2, OriginBranchId = 2, TakenById = 7,
+                    WhatsAppConversationId = 13, Type = OrderType.Reservation, Status = OrderStatus.Taken });
+            db.WhatsAppCommerceSessions.Add(new WhatsAppCommerceSession
+            {
+                ConversationId = 12, ChannelSettingId = 1, BranchId = 2, OrderId = 92,
+                IdempotencyKey = "reservation-link", FlowTokenHash = "reservation-link", Status = "completed"
+            });
+            await db.SaveChangesAsync();
+        }
+
+        await using var app = await Stage6HttpAsync();
+        using var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Add("X-Test-Actor", "7");
+        foreach (var filter in new[] { "", "?label=reservation" })
+        {
+            using var response = await client.GetAsync($"/api/whatsapp/conversations/page{filter}");
+            response.EnsureSuccessStatusCode();
+            using var payload = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            var rows = payload.RootElement.GetProperty("data").GetProperty("items").EnumerateArray().ToArray();
+            var labeled = rows.Where(row => row.GetProperty("labels").EnumerateArray().Any(label => label.GetString() == "reservation"))
+                .Select(row => row.GetProperty("id").GetInt32()).Order().ToArray();
+            Assert.Equal(new[] { 11, 12 }, labeled);
+            if (filter.Length > 0) Assert.Equal(2, rows.Length);
+        }
+    }
+
+    [PostgreSqlIntegrationFact]
+    [Trait("Category", "PostgreSqlIntegration")]
     public async Task Chat_matches_unique_username_and_finds_pos_orders_and_delivered_reservations_from_today()
     {
         _clock.UtcNow = new DateTime(2026, 11, 19, 2, 0, 0, DateTimeKind.Utc);
