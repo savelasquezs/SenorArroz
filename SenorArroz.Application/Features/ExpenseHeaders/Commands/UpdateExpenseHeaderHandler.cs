@@ -56,6 +56,8 @@ public class UpdateExpenseHeaderHandler : IRequestHandler<UpdateExpenseHeaderCom
             throw new NotFoundException($"Gasto con ID {request.Id} no encontrado");
         }
         _branchContext.EnsureAccess(expenseHeader.BranchId);
+        if (expenseHeader.InventoryOperationKey?.StartsWith(WompiSettlementAccounting.ExpenseKeyPrefix, StringComparison.Ordinal) == true)
+            throw new BusinessException("La comisión de Wompi se corrige desde la liquidación del pago, no editando el gasto.");
         if (await _context.BranchInformalLoanPayments
                 .AsNoTracking()
                 .AnyAsync(x => x.ExpenseHeaderId == expenseHeader.Id, cancellationToken))

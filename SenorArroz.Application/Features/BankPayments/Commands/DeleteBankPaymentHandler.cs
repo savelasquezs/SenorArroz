@@ -40,6 +40,8 @@ public class DeleteBankPaymentHandler : IRequestHandler<DeleteBankPaymentCommand
             throw new BusinessException("Pedido asociado no encontrado");
         OrderAccessRules.EnsureAccess(order, _currentUser, _branchContext);
         OrderAccessRules.EnsurePaymentBranch(order, bankPayment.Bank.BranchId);
+        if (bankPayment.IsAppSettlement)
+            throw new BusinessException("El ingreso de una liquidación de app se elimina al desliquidar el pago.");
 
 
         if (!_businessRules.CanModifyPayments(order, _currentUser.Role))

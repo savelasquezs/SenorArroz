@@ -741,3 +741,13 @@ Al crear una reserva, los medios recibidos del sidebar se guardan como `Reservat
 - Los productos de regalo manuales admiten Admin/Superadmin/Cajero, con motivo y auditoría. Los demás beneficios manuales conservan autorización administrativa. La elegibilidad usa productos activos de Regalos del catálogo compartido del tenant, independientemente de la sucursal histórica de la categoría.
 - En pedidos de WhatsApp, la autorización se resuelve por acceso a la conversación; el destino explícito del pedido se valida como sucursal activa del mismo tenant. Un cajero asignado puede escoger ese destino sin transferir la conversación ni modificar la sucursal de su sesión.
 - El editor embebido utiliza los endpoints e idempotencia del POS existentes; no requiere SQL ni activa cambios experimentales del motor de IA.
+
+## Wompi: comisión al liquidar (2026-12-06)
+
+Los pagos pendientes de la app configurada en WompiPaymentIntegration conservan Amount (bruto) en el cuadre y su snapshot. ExpectedNetAmount es una referencia informativa, no un descuento de caja. Rappi conserva su flujo existente.
+
+Al liquidar se exige el valor real recibido, en pesos enteros, mayor que cero y sin superar el bruto. La diferencia bruto menos recibido se convierte en un gasto «Comisión Wompi», del proveedor Wompi y la sucursal del pedido, ligado al banco configurado para esa app. El ingreso bancario bruto menos ese gasto bancario equivale exactamente a la consignación real. La liquidación no crea una venta nueva; el gasto disminuye el global el día de la liquidación.
+
+Ingreso, gasto y estado liquidado se guardan en una única transacción. La clave de idempotencia del comprobante `wompi-settlement:<app_payment_id>` vincula cada comisión con su pago y evita duplicarla. El importe real queda en ActualSettledAmount. Una liquidación por lote reparte el real proporcionalmente al bruto, en pesos enteros, conservando el total exacto.
+
+La desliquidación autorizada revierte el ingreso bruto y su gasto juntos; se bloquea si el ingreso ya está verificado o si el gasto ya pertenece a un cierre de caja. No se permite editar o eliminar estos gastos ni sus ingresos bancarios por separado. No se reescriben cierres ni liquidaciones históricas y no se requiere cambio de esquema.

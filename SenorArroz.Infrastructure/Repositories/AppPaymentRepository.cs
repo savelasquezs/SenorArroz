@@ -232,7 +232,8 @@ public class AppPaymentRepository : IAppPaymentRepository
     {
         return await _context.AppPayments
             .Where(ap => ap.AppId == appId && !ap.IsSetted && !ap.IsReversed)
-            .SumAsync(ap => ap.ExpectedNetAmount ?? ap.Amount, cancellationToken);
+            .SumAsync(ap => _context.WompiPaymentIntegrations.Any(w => w.FinancialAppId == ap.AppId)
+                ? ap.Amount : ap.ExpectedNetAmount ?? ap.Amount, cancellationToken);
     }
 
     public async Task<int> GetTotalCountByAppAsync(int appId, DateTime? fromDate = null, DateTime? toDate = null, CancellationToken cancellationToken = default)

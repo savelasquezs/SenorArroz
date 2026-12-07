@@ -14,17 +14,20 @@ public class SettleAppPaymentHandler : IRequestHandler<SettleAppPaymentCommand, 
     private readonly IBankPaymentRepository _bankPaymentRepository;
     private readonly ICurrentUser _currentUser;
     private readonly IBranchContext _branchContext;
+    private readonly IApplicationDbContext _context;
 
     public SettleAppPaymentHandler(
         IAppPaymentRepository appPaymentRepository,
         IBankPaymentRepository bankPaymentRepository,
         ICurrentUser currentUser,
-        IBranchContext branchContext)
+        IBranchContext branchContext,
+        IApplicationDbContext context)
     {
         _appPaymentRepository = appPaymentRepository;
         _bankPaymentRepository = bankPaymentRepository;
         _currentUser = currentUser;
         _branchContext = branchContext;
+        _context = context;
     }
 
     public async Task<bool> Handle(SettleAppPaymentCommand request, CancellationToken cancellationToken)
@@ -48,9 +51,9 @@ public class SettleAppPaymentHandler : IRequestHandler<SettleAppPaymentCommand, 
             return true; // Already settled
         if (appPayment.IsReversed)
             throw new BusinessException("No se puede liquidar un pago revertido.");
-        if (appPayment.ExpectedNetAmount.HasValue)
+        if (appPayment.ExpectedNetAmount.HasValue || await WompiSettlementAccounting.IsWompiAsync(_context, appPayment.AppId, cancellationToken))
             throw new BusinessException(
-                "Los pagos Rappi deben liquidarse indicando el valor real consignado.");
+                "Este pago de app debe liquidarse indicando el valor real consignado.");
 
         // Mark app payment as settled
         var settled = await _appPaymentRepository.SettlePaymentsAsync(new[] { request.Id }, cancellationToken);

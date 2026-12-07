@@ -1,4 +1,5 @@
 using MediatR;
+using SenorArroz.Application.Common.Helpers;
 using Microsoft.EntityFrameworkCore;
 using SenorArroz.Application.Common.Interfaces;
 using SenorArroz.Domain.Exceptions;
@@ -37,6 +38,8 @@ public class DeleteExpenseHeaderHandler : IRequestHandler<DeleteExpenseHeaderCom
             throw new NotFoundException($"Gasto con ID {request.Id} no encontrado");
         }
         _branchContext.EnsureAccess(expenseHeader.BranchId);
+        if (expenseHeader.InventoryOperationKey?.StartsWith(WompiSettlementAccounting.ExpenseKeyPrefix, StringComparison.Ordinal) == true)
+            throw new BusinessException("La comisión de Wompi se elimina al desliquidar el pago, no eliminando el gasto por separado.");
         if (await _db.BranchInformalLoanPayments
                 .AsNoTracking()
                 .AnyAsync(x => x.ExpenseHeaderId == expenseHeader.Id, cancellationToken))

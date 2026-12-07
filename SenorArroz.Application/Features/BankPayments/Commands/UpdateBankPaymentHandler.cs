@@ -50,6 +50,8 @@ public class UpdateBankPaymentHandler : IRequestHandler<UpdateBankPaymentCommand
             throw new BusinessException("Pedido asociado no encontrado");
         OrderAccessRules.EnsureAccess(order, _currentUser, _branchContext);
         OrderAccessRules.EnsurePaymentBranch(order, bankPayment.Bank.BranchId);
+        if (bankPayment.IsAppSettlement)
+            throw new BusinessException("El ingreso de una liquidación de app se corrige desde la liquidación del pago.");
 
 
         // Validar permisos para modificar pagos

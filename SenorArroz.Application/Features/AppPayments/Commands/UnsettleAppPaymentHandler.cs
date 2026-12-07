@@ -56,12 +56,21 @@ public class UnsettleAppPaymentHandler : IRequestHandler<UnsettleAppPaymentComma
         if (trackedAppPayment == null)
             return false;
 
+        var commissionKey = WompiSettlementAccounting.ExpenseKey(appPayment.Id);
+        var commission = await _context.ExpenseHeaders
+            .Include(x => x.ExpenseDetails).Include(x => x.ExpenseBankPayments)
+            .SingleOrDefaultAsync(x => x.BranchId == appPayment.Order.BranchId
+                && x.InventoryOperationKey == commissionKey, cancellationToken);
+        if (commission is not null && await _context.CashRegisterClosures.AnyAsync(
+            x => x.BranchId == commission.BranchId && x.ClosedAt >= commission.CreatedAt, cancellationToken))
+            throw new BusinessException("La comisión de Wompi ya está incluida en un cierre de caja; no se puede desliquidar.");
+
         var sourceIds = AppSettlementBankPaymentSourceIds.Parse(settlementBankPayment.AppSettlementSourcePaymentIds);
         var remainingSourceIds = sourceIds
             .Where(id => id != appPayment.Id)
             .ToList();
 
-        var settledAmount = appPayment.ActualSettledAmount ?? appPayment.Amount;
+        var settledAmount = commission is not null ? appPayment.Amount : appPayment.ActualSettledAmount ?? appPayment.Amount;
         if (settlementBankPayment.Amount < settledAmount)
             throw new BusinessException("El ingreso bancario de la liquidación es menor al pago que se intenta desliquidar.");
 
@@ -78,6 +87,12 @@ public class UnsettleAppPaymentHandler : IRequestHandler<UnsettleAppPaymentComma
         trackedAppPayment.IsSetted = false;
         trackedAppPayment.ActualSettledAmount = null;
         trackedAppPayment.SettlementVariance = null;
+        if (commission is not null)
+        {
+            _context.ExpenseDetails.RemoveRange(commission.ExpenseDetails);
+            _context.ExpenseBankPayments.RemoveRange(commission.ExpenseBankPayments);
+            _context.ExpenseHeaders.Remove(commission);
+        }
         await _context.SaveChangesAsync(cancellationToken);
         return true;
     }

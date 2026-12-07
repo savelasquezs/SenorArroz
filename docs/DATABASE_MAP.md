@@ -692,3 +692,7 @@ Auditoría de 129 tablas public: lector existente con 39 concesiones SELECT por 
 ## Recordatorios operativos del POS
 
 `operational_reminder` contiene configuración por tenant y sucursal. `operational_reminder_state` mantiene una única fila mutable por tarea con fecha local y revisión; no guarda historial ni identidad del trabajador. Ambas tablas tienen RLS. Script aditivo: `add_operational_checklist.sql`; aplicar antes del despliegue. Configuración y descripción son la fuente para el POS y el snippet de Mintlify. Ver `docs/OPERATIONAL_CHECKLIST.md`.
+
+## Comisiones de liquidación Wompi (2026-12-06)
+
+Sin cambio de esquema. Se reutilizan ExpenseHeader/ExpenseDetail/ExpenseBankPayment y la clave única existente (tenant_id, branch_id, inventory_operation_key). Los comprobantes automáticos usan `wompi-settlement:<app_payment_id>`; las consultas y las reversiones conservan los filtros de tenant y sucursal. El pago bancario IsAppSettlement representa el bruto; la comisión ligada al mismo banco completa el neto guardado en AppPayment.ActualSettledAmount.

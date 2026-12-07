@@ -33,7 +33,8 @@ public static class CashRegisterUnsettledAppsHelper
             {
                 ap.AppId,
                 AppName = ap.App.Name,
-                Amount = ap.ExpectedNetAmount ?? ap.Amount
+                Amount = context.WompiPaymentIntegrations.Any(w => w.FinancialAppId == ap.AppId)
+                    ? ap.Amount : ap.ExpectedNetAmount ?? ap.Amount
             })
             .ToListAsync(cancellationToken);
 

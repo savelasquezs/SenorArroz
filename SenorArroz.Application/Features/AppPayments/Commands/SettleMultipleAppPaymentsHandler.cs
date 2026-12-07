@@ -10,7 +10,8 @@ namespace SenorArroz.Application.Features.AppPayments.Commands;
 public sealed class SettleMultipleAppPaymentsHandler(
     IApplicationDbContext db,
     ICurrentUser currentUser,
-    IBranchContext branchContext)
+    IBranchContext branchContext,
+    IClock? clock = null)
     : IRequestHandler<SettleMultipleAppPaymentsCommand, bool>
 {
     public async Task<bool> Handle(
@@ -50,40 +51,53 @@ public sealed class SettleMultipleAppPaymentsHandler(
             OrderAccessRules.EnsurePaymentBranch(payment.Order, payment.App.Bank.BranchId);
         }
 
+        var isWompi = await WompiSettlementAccounting.IsWompiAsync(db, appIds[0], ct);
         var containsEstimatedNet = payments.Any(x => x.ExpectedNetAmount.HasValue);
-        if (containsEstimatedNet && !request.ActualAmount.HasValue)
+        if ((isWompi || containsEstimatedNet) && !request.ActualAmount.HasValue)
             throw new BusinessException(
-                "Ingresa el valor real consignado por la app para liquidar pedidos Rappi.");
-        var expectedTotal = payments.Sum(x => x.ExpectedNetAmount ?? x.Amount);
+                "Ingresa el valor real consignado por la app para liquidar el pago.");
+        var expectedTotal = payments.Sum(x => isWompi ? x.Amount : x.ExpectedNetAmount ?? x.Amount);
         var actualTotal = request.ActualAmount ?? expectedTotal;
         if (actualTotal <= 0 || expectedTotal <= 0)
             throw new BusinessException("Los valores de la liquidación deben ser mayores que cero.");
+        if (isWompi && (actualTotal > expectedTotal || actualTotal != decimal.Truncate(actualTotal)
+            || payments.Any(x => x.Amount <= 0 || x.Amount != decimal.Truncate(x.Amount))))
+            throw new BusinessException("El valor recibido de Wompi debe estar en pesos enteros y no superar el importe original.");
 
         await using var transaction = db.Database.IsRelational() && db.Database.CurrentTransaction is null
             ? await db.Database.BeginTransactionAsync(ct) : null;
         var allocated = 0m;
+        var cumulativeExpected = 0m;
+        var settledAt = clock?.UtcNow ?? DateTime.UtcNow;
         for (var index = 0; index < payments.Count; index++)
         {
             var payment = payments[index];
-            var expected = payment.ExpectedNetAmount ?? payment.Amount;
+            var expected = isWompi ? payment.Amount : payment.ExpectedNetAmount ?? payment.Amount;
+            cumulativeExpected += expected;
             var actual = index == payments.Count - 1
                 ? actualTotal - allocated
+                : isWompi ? decimal.Round(actualTotal * cumulativeExpected / expectedTotal, 0, MidpointRounding.AwayFromZero) - allocated
                 : decimal.Round(
                     actualTotal * expected / expectedTotal,
-                    2,
+                    isWompi ? 0 : 2,
                     MidpointRounding.AwayFromZero);
             allocated += actual;
             payment.ActualSettledAmount = actual;
             payment.SettlementVariance = actual - expected;
             payment.IsSetted = true;
+            if (isWompi)
+                await WompiSettlementAccounting.AddCommissionAsync(db, payment, actual, currentUser.Id, settledAt, ct);
         }
 
         db.BankPayments.Add(new BankPayment
         {
             OrderId = payments[0].OrderId,
             BankId = bankIds[0],
-            Amount = actualTotal,
+            // Gross credit minus the linked bank commission equals the actual deposit.
+            Amount = isWompi ? expectedTotal : actualTotal,
             IsAppSettlement = true,
+            CreatedAt = settledAt,
+            UpdatedAt = settledAt,
             AppSettlementSourcePaymentIds =
                 AppSettlementBankPaymentSourceIds.Serialize(payments.Select(x => x.Id))
         });
