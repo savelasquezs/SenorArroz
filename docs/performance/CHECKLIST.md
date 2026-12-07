@@ -90,7 +90,7 @@ Versión inicial: 2026-10-12. [Inventario y normas](README.md) · [Plantilla de 
 | M18-F01 | Cargar y refrescar ruta activa | Pendiente | — | — | — | — |
 | M18-F02 | Cambiar estado entregas | Pendiente | — | — | — | — |
 | M18-F03 | Abrir navegación y contacto cliente | Pendiente | — | — | — | — |
-| M18-F04 | Reimprimir y consultar detalle | Pendiente | — | — | — | — |
+| M18-F04 | Reimprimir y consultar detalle | Bloqueado | 2026-12-06 | [Informe](reviews/2026-12-06-M18-F04.md) | [Flutter #28](https://github.com/savelasquezs/delivery_app/pull/28), [API #90 (existente)](https://github.com/savelasquezs/SenorArroz/pull/90) | PR borrador; CI y QA pendientes; sin migración |
 | M19-F01 | Inicio/cierre jornada | Pendiente | — | — | — | — |
 | M19-F02 | Scheduler GPS activo e inactivo | Pendiente | — | — | — | — |
 | M19-F03 | Validación y envío de ubicación | Pendiente | — | — | — | — |
