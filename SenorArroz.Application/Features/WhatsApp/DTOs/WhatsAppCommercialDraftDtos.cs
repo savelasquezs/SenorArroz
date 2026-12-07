@@ -29,6 +29,7 @@ public sealed record WhatsAppCommercialDraftDto(int SessionId, Guid AttemptId, i
     int Version, string Status, string CommercialStatus, CreateOrderDto Order, JsonElement? Editor,
     int? OrderId, string? CheckoutId, string? ConfirmationStatus, string? ConfirmationError,
     IReadOnlyList<WhatsAppInternalNote> InternalNotes, DateTime? OrderDate = null);
-public sealed record WhatsAppCommercialOrderDto(int OrderId, DateTime OrderDate, OrderStatus Status);
+public sealed record WhatsAppCommercialOrderDto(int OrderId, DateTime OrderDate, OrderStatus Status,
+    bool IsPendingReservation, DateTime? ReservedFor);
 public sealed record WhatsAppDraftQuoteDto(string Fingerprint, int Total, IReadOnlyList<string> Changes,
     IReadOnlyList<string> Errors);

@@ -483,9 +483,19 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
                 new Order { Id = 93, BranchId = 2, OriginBranchId = 1, TakenById = 7, CustomerId = 10,
                     Type = OrderType.Reservation, CreatedAt = _clock.UtcNow.AddDays(-2), PrepareAt = _clock.UtcNow.AddHours(-2), Status = OrderStatus.Delivered },
                 new Order { Id = 94, BranchId = 1, OriginBranchId = 1, TakenById = 7, CustomerId = 10,
-                    Type = OrderType.Reservation, CreatedAt = _clock.UtcNow, PrepareAt = _clock.UtcNow.AddHours(3), Status = OrderStatus.Taken },
+                    Type = OrderType.Reservation, CreatedAt = _clock.UtcNow, PrepareAt = _clock.UtcNow.AddHours(3),
+                    ReservedFor = _clock.UtcNow.AddHours(4), Status = OrderStatus.Taken },
                 new Order { Id = 95, BranchId = 2, OriginBranchId = 2, TakenById = 7, CustomerId = 10,
-                    Type = OrderType.Onsite, CreatedAt = _clock.UtcNow, Status = OrderStatus.Taken });
+                    Type = OrderType.Reservation, CreatedAt = _clock.UtcNow, ReservedFor = _clock.UtcNow.AddHours(4), Status = OrderStatus.Taken },
+                new Order { Id = 96, BranchId = 2, OriginBranchId = 1, TakenById = 7, CustomerId = 10,
+                    Type = OrderType.Reservation, CreatedAt = _clock.UtcNow.AddDays(-3), PrepareAt = _clock.UtcNow.AddDays(-2),
+                    ReservedFor = _clock.UtcNow.AddDays(-2).AddHours(1), Status = OrderStatus.OnTheWay },
+                new Order { Id = 97, BranchId = 1, TakenById = 7, CustomerId = 10,
+                    Type = OrderType.Reservation, CreatedAt = _clock.UtcNow.AddDays(-2), PrepareAt = _clock.UtcNow.AddHours(-3),
+                    ReservedFor = _clock.UtcNow.AddHours(-2), Status = OrderStatus.Ready },
+                new Order { Id = 98, BranchId = 1, TakenById = 7, CustomerId = 10,
+                    Type = OrderType.Reservation, CreatedAt = _clock.UtcNow.AddDays(-2), ReservedFor = _clock.UtcNow.AddDays(-1),
+                    Status = OrderStatus.Cancelled });
             await db.SaveChangesAsync();
             await db.Orders.Where(o => o.Id == 91)
                 .ExecuteUpdateAsync(setters => setters.SetProperty(o => o.CreatedAt, _clock.UtcNow.AddDays(-2)));
@@ -493,16 +503,28 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
         await using var app = await Stage6HttpAsync();
         using var client = app.GetTestClient();
         client.DefaultRequestHeaders.Add("X-Test-Actor", "7");
-        async Task<JsonElement> Get(string route)
+        async Task<JsonElement> GetData(string route)
         {
-            using var response = await client.GetAsync($"/api/whatsapp/conversations/11{route}");
+            using var response = await client.GetAsync($"/api/whatsapp/conversations{route}");
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             using var data = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
             return data.RootElement.GetProperty("data").Clone();
         }
+        Task<JsonElement> Get(string route) => GetData($"/11{route}");
+        async Task<int[]> ChatsWithReservations(string inbox = "") =>
+            (await GetData($"/page?label=reservation{inbox}")).GetProperty("items").EnumerateArray()
+                .Select(chat => chat.GetProperty("id").GetInt32()).ToArray();
+
         var today = (await Get("/commercial-orders/today")).EnumerateArray().ToArray();
-        Assert.Equal(new[] { 92, 93 }, today.Select(o => o.GetProperty("orderId").GetInt32()));
+        Assert.Equal(new[] { 92, 93, 97 }, today.Select(o => o.GetProperty("orderId").GetInt32()));
         Assert.Equal(_clock.UtcNow.AddHours(-2), today[1].GetProperty("orderDate").GetDateTime());
+        Assert.False(today[1].GetProperty("isPendingReservation").GetBoolean());
+        Assert.True(today[2].GetProperty("isPendingReservation").GetBoolean());
+        var visible = (await Get("/commercial-orders/today?includePendingReservations=true")).EnumerateArray().ToArray();
+        Assert.Equal(new[] { 94, 92, 93, 97, 96 }, visible.Select(o => o.GetProperty("orderId").GetInt32()));
+        Assert.Equal(_clock.UtcNow.AddHours(4), visible[0].GetProperty("reservedFor").GetDateTime());
+        Assert.Contains((await Get("")).GetProperty("labels").EnumerateArray(), label => label.GetString() == "reservation");
+        Assert.Equal(new[] { 11 }, await ChatsWithReservations());
         var lastDraft = await Get("/commercial-draft");
         Assert.Equal(_clock.UtcNow.AddDays(-2), lastDraft.GetProperty("orderDate").GetDateTime());
         using var start = await client.PostAsJsonAsync("/api/whatsapp/conversations/11/commercial-draft", new
@@ -518,10 +540,37 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
         {
             await using var db = Db();
             Assert.Equal(10, await db.WhatsAppCommerceSessions.Where(s => s.Status == "active").Select(s => s.CustomerId).SingleAsync());
+            var chat = await db.WhatsAppConversations.SingleAsync();
+            chat.AttentionMode = WhatsAppAttentionMode.Closed;
+            var reservations = await db.Orders.Where(o => o.Id == 94 || o.Id == 96 || o.Id == 97).ToListAsync();
+            foreach (var reservation in reservations)
+                if (reservation.Id == 96) reservation.Type = OrderType.Delivery;
+                else reservation.Status = OrderStatus.Delivered;
+            await db.SaveChangesAsync();
+        }
+        Assert.Equal(new[] { 11 }, await ChatsWithReservations("&inbox=closed"));
+        Assert.Empty(await ChatsWithReservations("&inbox=free"));
+        Assert.Contains((await Get("/commercial-orders/today?includePendingReservations=true")).EnumerateArray(),
+            o => o.GetProperty("orderId").GetInt32() == 96 && o.GetProperty("isPendingReservation").GetBoolean());
+        using (var tenant = _tenant.BeginTenantScope(1))
+        {
+            await using var db = Db();
+            var lastReservation = await db.Orders.SingleAsync(o => o.Id == 96);
+            lastReservation.Status = OrderStatus.Cancelled;
+            await db.SaveChangesAsync();
+        }
+        Assert.Empty(await ChatsWithReservations());
+        Assert.DoesNotContain((await Get("")).GetProperty("labels").EnumerateArray(), label => label.GetString() == "reservation");
+        using (var tenant = _tenant.BeginTenantScope(1))
+        {
+            await using var db = Db();
+            var reservation = await db.Orders.SingleAsync(o => o.Id == 94);
+            reservation.Status = OrderStatus.Taken;
             (await db.Customers.SingleAsync()).WhatsAppUserId = "CO.different_identity";
             await db.SaveChangesAsync();
         }
         Assert.Empty((await Get("/commercial-orders/today")).EnumerateArray());
+        Assert.Empty(await ChatsWithReservations());
 
         using (var tenant = _tenant.BeginTenantScope(1))
         {
@@ -531,6 +580,19 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
             await db.SaveChangesAsync();
         }
         Assert.Empty((await Get("/commercial-orders/today")).EnumerateArray());
+        Assert.Empty(await ChatsWithReservations());
+
+        using (var tenant = _tenant.BeginTenantScope(1))
+        {
+            await using var db = Db();
+            var chat = await db.WhatsAppConversations.SingleAsync();
+            chat.WhatsAppUserId = null;
+            chat.PhoneNumber = "+573000000001";
+            await db.SaveChangesAsync();
+        }
+        Assert.Equal(new[] { 11 }, await ChatsWithReservations());
+        Assert.Contains((await Get("/commercial-orders/today?includePendingReservations=true")).EnumerateArray(),
+            o => o.GetProperty("orderId").GetInt32() == 94);
     }
 
     [PostgreSqlIntegrationFact]

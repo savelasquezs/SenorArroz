@@ -47,7 +47,8 @@ public partial class WhatsAppController
 
     [HttpGet("conversations/{conversationId:int}/commercial-orders/today")]
     [Authorize(Roles = "Superadmin, Admin, Cashier")]
-    public async Task<IActionResult> GetTodayCommercialOrders(int conversationId, CancellationToken ct)
+    public async Task<IActionResult> GetTodayCommercialOrders(int conversationId, CancellationToken ct,
+        [FromQuery] bool includePendingReservations = false)
     {
         var conversation = await _db.WhatsAppConversations.AsNoTracking().SingleOrDefaultAsync(x => x.Id == conversationId, ct);
         if (conversation is null) return NotFound();
@@ -57,14 +58,30 @@ public partial class WhatsAppController
         var linkedIds = _db.WhatsAppCommerceSessions.Where(s => s.ConversationId == conversationId).Select(s => s.OrderId);
         var today = InboxDayStart();
         var tomorrow = today.AddDays(1);
-        var orders = await AccessibleCommercialOrders()
-            .Where(o => (o.PrepareAt ?? o.CreatedAt) >= today && (o.PrepareAt ?? o.CreatedAt) < tomorrow)
-            .Where(o => o.WhatsAppConversationId == conversationId || linkedIds.Contains(o.Id)
-                || (customerId != null && o.CustomerId == customerId))
-            .OrderByDescending(o => o.PrepareAt ?? o.CreatedAt).ThenByDescending(o => o.Id)
-            .Select(o => new WhatsAppCommercialOrderDto(o.Id, o.PrepareAt ?? o.CreatedAt, o.Status)).ToListAsync(ct);
+        var orders = await CommercialOrderReservationStates()
+            .Where(x => (x.Order.PrepareAt ?? x.Order.CreatedAt) >= today && (x.Order.PrepareAt ?? x.Order.CreatedAt) < tomorrow
+                || (includePendingReservations && x.IsPendingReservation))
+            .Where(x => x.Order.WhatsAppConversationId == conversationId || linkedIds.Contains(x.Order.Id)
+                || (customerId != null && x.Order.CustomerId == customerId))
+            .OrderByDescending(x => x.Order.PrepareAt ?? x.Order.CreatedAt).ThenByDescending(x => x.Order.Id)
+            .Select(x => new WhatsAppCommercialOrderDto(x.Order.Id, x.Order.PrepareAt ?? x.Order.CreatedAt, x.Order.Status,
+                x.IsPendingReservation, x.Order.ReservedFor)).ToListAsync(ct);
         return Ok(ApiResponse<IReadOnlyList<WhatsAppCommercialOrderDto>>.SuccessResponse(orders));
     }
+
+    private sealed class CommercialOrderReservationState
+    {
+        public required Order Order { get; init; }
+        public bool IsPendingReservation { get; init; }
+    }
+
+    private IQueryable<CommercialOrderReservationState> CommercialOrderReservationStates() =>
+        AccessibleCommercialOrders().Select(o => new CommercialOrderReservationState
+        {
+            Order = o,
+            IsPendingReservation = (o.Type == OrderType.Reservation || o.ReservedFor.HasValue)
+                && o.Status != OrderStatus.Delivered && o.Status != OrderStatus.Cancelled
+        });
 
     private IQueryable<Order> AccessibleCommercialOrders()
     {
