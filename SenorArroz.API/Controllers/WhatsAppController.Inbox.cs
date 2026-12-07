@@ -82,7 +82,7 @@ public partial class WhatsAppController
                 case PaymentLabel: query = query.Where(x => x.IsPaymentPending); break;
                 case PendingLabel: query = state.Where(x => x.Pending).Select(x => x.Conversation); break;
                 case TakenLabel: query = state.Where(x => x.Taken).Select(x => x.Conversation); break;
-                case ReservationLabel: query = ChatsWithPendingReservations(query); break;
+                case ReservationLabel: break;
                 default:
                     if (TryGetCustomLabelId(request.Label, out var labelId))
                     {
@@ -130,6 +130,14 @@ public partial class WhatsAppController
             catch (Exception ex) when (ex is FormatException or JsonException)
             { return BadRequest(ApiResponse<WhatsAppConversationPageDto>.ErrorResponse("El cursor no corresponde a esta bandeja o usuario. Actualiza la lista.")); }
         }
+        HashSet<int>? reservedChatIds = null;
+        if (request.Label == ReservationLabel)
+        {
+            reservedChatIds = await PendingReservationChatIdsAsync(query, cancellationToken);
+            var matchingReservationIds = reservedChatIds.ToArray();
+            query = query.Where(x => matchingReservationIds.Contains(x.Id));
+        }
+
         var ranked = query.Select(x => new
         {
             Conversation = x,
@@ -166,7 +174,7 @@ public partial class WhatsAppController
             dto.AttentionReason = WhatsAppAiDiagnosticsMapper.SanitizeTechnicalDetail(dto.AttentionReason);
             return dto;
         }).ToArray();
-        await EnrichInboxLabelsAsync(items, day, cancellationToken);
+        await EnrichInboxLabelsAsync(items, day, cancellationToken, reservedChatIds);
         var last = page.LastOrDefault();
         var next = more && last is not null ? Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(
             new InboxCursor(scope, DateTime.SpecifyKind(last.Activity, DateTimeKind.Utc), last.Id))) : null;

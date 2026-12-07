@@ -48,42 +48,96 @@ public partial class WhatsAppController
         return unroutedOnly ? query.Where(x => x.ChannelSettingId != null && x.OperationalBranchId == null) : query;
     }
 
-    private IQueryable<WhatsAppConversation> ChatsWithPendingReservations(IQueryable<WhatsAppConversation> chats)
+    private sealed record ReservationIdentity(
+        int Id, bool Active, string? UserId, string? Username, string? Phone1, string? Phone2, List<string> Phones);
+
+    private static IQueryable<ReservationIdentity> ReservationIdentities(IQueryable<Customer> customers) =>
+        customers.Select(c => new ReservationIdentity(c.Id, c.Active, c.WhatsAppUserId, c.WhatsAppUsername, c.Phone1, c.Phone2,
+            c.Phones.Where(p => p.Active).Select(p => p.PhoneNormalized).ToList()));
+
+    private static string[] ReservationIdentityKeys(IEnumerable<string?> keys) =>
+        keys.OfType<string>().Distinct().ToArray();
+
+    private static ReservationIdentity? UniqueReservationIdentity(IEnumerable<ReservationIdentity> matches)
     {
-        var reservations = CommercialOrderReservationStates().Where(x => x.IsPendingReservation).Select(x => x.Order);
-        var reservationIds = reservations.Select(o => (int?)o.Id);
-        var directChats = reservations.Where(o => o.WhatsAppConversationId.HasValue)
-            .Select(o => o.WhatsAppConversationId!.Value);
-        var linkedChats = _db.WhatsAppCommerceSessions.Where(s => reservationIds.Contains(s.OrderId))
-            .Select(s => s.ConversationId);
-        var reservedCustomers = reservations.Where(o => o.CustomerId.HasValue).Select(o => o.CustomerId!.Value);
+        var distinct = matches.DistinctBy(c => c.Id).Take(2).ToArray();
+        return distinct.Length == 1 ? distinct[0] : null;
+    }
+
+    private async Task<HashSet<int>> PendingReservationChatIdsAsync(
+        IQueryable<WhatsAppConversation> chats, CancellationToken ct)
+    {
+        var reservations = await CommercialOrderReservationStates().Where(x => x.IsPendingReservation)
+            .Select(x => new { x.Order.Id, x.Order.WhatsAppConversationId, x.Order.CustomerId }).ToListAsync(ct);
+        if (reservations.Count == 0) return [];
+
+        var orderIds = reservations.Select(o => o.Id).ToArray();
+        var result = reservations.Where(o => o.WhatsAppConversationId.HasValue)
+            .Select(o => o.WhatsAppConversationId!.Value).ToHashSet();
+        var sessionChats = await _db.WhatsAppCommerceSessions.AsNoTracking()
+            .Where(s => s.OrderId.HasValue && orderIds.Contains(s.OrderId.Value))
+            .Select(s => s.ConversationId).Distinct().ToListAsync(ct);
+        result.UnionWith(sessionChats);
+
+        var reservedCustomerIds = reservations.Where(o => o.CustomerId.HasValue).Select(o => o.CustomerId!.Value).Distinct().ToArray();
+        if (reservedCustomerIds.Length == 0) return result;
+
         var customers = _db.Customers.AsNoTracking().Where(c => c.TenantId == TenantId);
-        var activeCustomers = customers.Where(c => c.Active);
-        return from chat in chats
-               let phone = chat.PhoneNumber != null && chat.PhoneNumber.StartsWith("+") ? chat.PhoneNumber.Substring(1) : chat.PhoneNumber
-               let mobile = phone != null && phone.Length == 12 && phone.StartsWith("57") ? phone.Substring(2) : phone
-               let byUserId = activeCustomers
-                   .Where(c => chat.WhatsAppUserId != null && c.WhatsAppUserId == chat.WhatsAppUserId)
-                   .GroupBy(c => c.WhatsAppUserId).Where(g => g.Count() == 1)
-                   .Select(g => (int?)g.Min(c => c.Id)).FirstOrDefault()
-               let byPhone = activeCustomers.Where(c => chat.WhatsAppUserId == null
-                   && mobile != null && mobile.Length == 10 && mobile.StartsWith("3")
-                   && (c.Phones.Any(p => p.Active && p.PhoneNormalized == mobile)
-                       || c.Phone1 == mobile || c.Phone2 == mobile || c.Phone1 == phone || c.Phone2 == phone))
-                   .GroupBy(c => c.TenantId).Where(g => g.Count() == 1)
-                   .Select(g => (int?)g.Min(c => c.Id)).FirstOrDefault()
-               let byUsername = activeCustomers
-                   .Where(c => phone == null && chat.WhatsAppUsername != null && c.WhatsAppUsername == chat.WhatsAppUsername)
-                   .GroupBy(c => c.WhatsAppUsername).Where(g => g.Count() == 1)
-                   .Select(g => (int?)g.Min(c => c.Id)).FirstOrDefault()
-               let compatibleUsername = customers.Where(c => c.Id == byUsername
-                   && (c.WhatsAppUserId == null || c.WhatsAppUserId.Trim() == "" || c.WhatsAppUserId == chat.WhatsAppUserId)
-                   && (chat.WhatsAppUserId == null || !customers.Any(other => other.Id != c.Id && other.WhatsAppUserId == chat.WhatsAppUserId)))
-                   .Select(c => (int?)c.Id).FirstOrDefault()
-               let customerId = chat.CustomerId ?? byUserId ?? byPhone ?? compatibleUsername
-               where directChats.Contains(chat.Id) || linkedChats.Contains(chat.Id)
-                   || reservedCustomers.Contains(customerId ?? 0)
-               select chat;
+        var reserved = await ReservationIdentities(customers.Where(c => c.Active && reservedCustomerIds.Contains(c.Id))).ToListAsync(ct);
+        var reservedUsers = ReservationIdentityKeys(reserved.Select(c => c.UserId));
+        var reservedNames = ReservationIdentityKeys(reserved.Select(c => c.Username));
+        var reservedPhones = ReservationIdentityKeys(reserved.SelectMany(c => c.Phones.Cast<string?>().Append(c.Phone1).Append(c.Phone2)));
+
+        var matchingChats = await (from chat in chats
+            let phone = chat.PhoneNumber != null && chat.PhoneNumber.StartsWith("+") ? chat.PhoneNumber.Substring(1) : chat.PhoneNumber
+            let mobile = phone != null && phone.Length == 12 && phone.StartsWith("57") ? phone.Substring(2) : phone
+            let mobileEligible = chat.WhatsAppUserId == null && mobile != null && mobile.Length == 10 && mobile.StartsWith("3")
+            where (chat.CustomerId.HasValue && reservedCustomerIds.Contains(chat.CustomerId.Value))
+                || (!chat.CustomerId.HasValue &&
+                    ((chat.WhatsAppUserId != null && reservedUsers.Contains(chat.WhatsAppUserId))
+                    || (mobileEligible && (reservedPhones.Contains(mobile!) || reservedPhones.Contains(phone!)))
+                    || (phone == null && chat.WhatsAppUsername != null && reservedNames.Contains(chat.WhatsAppUsername))))
+            select new { chat.Id, chat.CustomerId, chat.WhatsAppUserId, chat.WhatsAppUsername, Phone = phone, Mobile = mobile, MobileEligible = mobileEligible })
+            .ToListAsync(ct);
+        result.UnionWith(matchingChats.Where(chat => chat.CustomerId.HasValue).Select(chat => chat.Id));
+        var unresolved = matchingChats.Where(chat => !result.Contains(chat.Id)).ToArray();
+        if (unresolved.Length == 0) return result;
+
+        var userKeys = ReservationIdentityKeys(unresolved.Select(chat => chat.WhatsAppUserId));
+        var usernameKeys = ReservationIdentityKeys(unresolved.Where(chat => chat.Phone == null).Select(chat => chat.WhatsAppUsername));
+        var mobileChats = unresolved.Where(chat => chat.MobileEligible).ToArray();
+        var mobiles = ReservationIdentityKeys(mobileChats.Select(chat => chat.Mobile));
+        var phoneKeys = ReservationIdentityKeys(mobileChats.SelectMany(chat => new[] { chat.Phone, chat.Mobile }));
+        var candidates = await ReservationIdentities(customers.Where(c =>
+            (c.WhatsAppUserId != null && userKeys.Contains(c.WhatsAppUserId)) || (c.Active &&
+                ((c.WhatsAppUsername != null && usernameKeys.Contains(c.WhatsAppUsername))
+                || (c.Phone1 != null && phoneKeys.Contains(c.Phone1))
+                || (c.Phone2 != null && phoneKeys.Contains(c.Phone2))
+                || c.Phones.Any(p => p.Active && mobiles.Contains(p.PhoneNormalized)))))).ToListAsync(ct);
+        var users = candidates.ToLookup(c => c.UserId);
+        var active = candidates.Where(c => c.Active).ToArray();
+        var usernames = active.ToLookup(c => c.Username);
+        var normalizedPhones = active.SelectMany(c => c.Phones.Select(phone => (phone, c))).ToLookup(pair => pair.phone, pair => pair.c);
+        var legacyPhones = active.SelectMany(c => new[] { (c.Phone1, c), (c.Phone2, c) }).ToLookup(pair => pair.Item1, pair => pair.c);
+        var reservedIds = reservedCustomerIds.ToHashSet();
+
+        foreach (var chat in unresolved)
+        {
+            var customer = chat.WhatsAppUserId == null ? null : UniqueReservationIdentity(users[chat.WhatsAppUserId].Where(c => c.Active));
+            if (customer is null && chat.MobileEligible)
+                customer = UniqueReservationIdentity(normalizedPhones[chat.Mobile!]
+                    .Concat(legacyPhones[chat.Mobile]).Concat(legacyPhones[chat.Phone]));
+            if (customer is null && chat.Phone == null && chat.WhatsAppUsername != null)
+            {
+                var byUsername = UniqueReservationIdentity(usernames[chat.WhatsAppUsername]);
+                if (byUsername is not null
+                    && (byUsername.UserId?.Trim(' ') is null or "" || byUsername.UserId == chat.WhatsAppUserId)
+                    && (chat.WhatsAppUserId == null || users[chat.WhatsAppUserId].All(c => c.Id == byUsername.Id)))
+                    customer = byUsername;
+            }
+            if (customer is not null && reservedIds.Contains(customer.Id)) result.Add(chat.Id);
+        }
+        return result;
     }
 
     private IQueryable<InboxLabelState> InboxLabelStates(IQueryable<WhatsAppConversation> query, DateTime start)
@@ -127,13 +181,14 @@ public partial class WhatsAppController
                };
     }
 
-    private async Task EnrichInboxLabelsAsync(IReadOnlyList<WhatsAppConversationDto> conversations, DateTime day, CancellationToken ct)
+    private async Task EnrichInboxLabelsAsync(IReadOnlyList<WhatsAppConversationDto> conversations, DateTime day, CancellationToken ct,
+        HashSet<int>? reservedChatIds = null)
     {
         if (conversations.Count == 0) return;
         await WhatsAppOperationalContacts.EnrichAsync(_db, TenantId, conversations, ct, _clock.UtcNow);
         var ids = conversations.Select(x => x.Id).ToArray();
         var chats = _db.WhatsAppConversations.AsNoTracking().Where(x => ids.Contains(x.Id));
-        var reservedChatIds = (await ChatsWithPendingReservations(chats).Select(x => x.Id).ToListAsync(ct)).ToHashSet();
+        reservedChatIds ??= await PendingReservationChatIdsAsync(chats, ct);
         var labels = await InboxLabelStates(chats, day)
             .Select(x => new
             {
