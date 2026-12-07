@@ -82,6 +82,7 @@ public partial class WhatsAppController
                 case PaymentLabel: query = query.Where(x => x.IsPaymentPending); break;
                 case PendingLabel: query = state.Where(x => x.Pending).Select(x => x.Conversation); break;
                 case TakenLabel: query = state.Where(x => x.Taken).Select(x => x.Conversation); break;
+                case ReservationLabel: query = ChatsWithPendingReservations(query); break;
                 default:
                     if (TryGetCustomLabelId(request.Label, out var labelId))
                     {
