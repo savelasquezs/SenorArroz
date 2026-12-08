@@ -253,7 +253,7 @@ public partial class WhatsAppController
                 else
                 {
                     var order = await ReadCommercialDraftAsync(session, conversation, ct);
-                    var quote = await QuoteDraftAsync(session, order, ct);
+                    var quote = await QuoteDraftAsync(session, order, confirming: action == "confirm", ct);
                     if (action == "quote") return Ok(ApiResponse<WhatsAppDraftQuoteDto>.SuccessResponse(quote));
                     if (quote.Errors.Count > 0)
                         throw new BusinessException(string.Join(" ", quote.Errors)) { Code = "whatsapp_draft_validation" };
@@ -339,7 +339,7 @@ public partial class WhatsAppController
             throw new BusinessException("Hay productos ajenos al restaurante.");
     }
 
-    private async Task<WhatsAppDraftQuoteDto> QuoteDraftAsync(WhatsAppCommerceSession session, CreateOrderDto order, CancellationToken ct)
+    private async Task<WhatsAppDraftQuoteDto> QuoteDraftAsync(WhatsAppCommerceSession session, CreateOrderDto order, bool confirming, CancellationToken ct)
     {
         var errors = new List<string>();
         var changes = new List<string>();
@@ -370,6 +370,11 @@ public partial class WhatsAppController
         }
         if ((order.Type != OrderType.Onsite || order.BranchId != _branchContext.EffectiveBranchId) && string.IsNullOrWhiteSpace(order.GuestName)) errors.Add("Indica quién recibe o recoge.");
         if (order.Type == OrderType.Reservation && !order.ReservedFor.HasValue) errors.Add("Selecciona la fecha y hora de entrega.");
+        if (OrderScheduleRules.GetPastTimeError(order.ReservedFor, order.PrepareAt, _clock.UtcNow) is { } scheduleError)
+        {
+            if (confirming) throw scheduleError;
+            errors.Add(scheduleError.Message);
+        }
         if (order.PrepareAt > order.ReservedFor) errors.Add("La preparación debe ser anterior a la entrega.");
         var bankIds = order.BankPayments.Select(x => x.BankId).Distinct().ToArray();
         if (await _db.Banks.CountAsync(x => bankIds.Contains(x.Id) && x.BranchId == order.BranchId && x.Active, ct) != bankIds.Length) errors.Add("Revisa los bancos de la sucursal que prepara.");

@@ -655,6 +655,44 @@ public sealed partial class WhatsAppOperationalBranchTests
     }
 
     [Fact]
+    public async Task Shared_schedule_can_expire_between_quote_and_confirmation()
+    {
+        await using var db = CreateDb();
+        await SeedCentralConversationAsync(db, 1, 7);
+        await SeedCommercialCatalogAsync(db);
+        var minute = new DateTime(2026, 12, 7, 20, 0, 0, DateTimeKind.Utc);
+        var clock = new FakeClock(minute.AddSeconds(59));
+        var controller = CreateController(db, clock: clock);
+        var started = DraftPayload(await controller.StartCommercialDraft(11, new(), default));
+        var saved = DraftPayload(await controller.SaveCommercialDraft(11, new()
+        {
+            SessionId = started.SessionId, ExpectedVersion = started.Version,
+            Order = new() { BranchId = 2, GuestName = "Cliente", Type = OrderType.Reservation,
+                PrepareAt = minute, ReservedFor = minute.AddHours(1),
+                OrderDetails = [new() { ProductId = 31, Quantity = 1, UnitPrice = 10000 }] },
+        }, default));
+        var sender = CommercialSender(db, clock);
+        var request = new WhatsAppDraftWriteDto { SessionId = saved.SessionId, ExpectedVersion = saved.Version };
+        async Task<WhatsAppDraftQuoteDto> QuoteAsync() =>
+            Assert.IsType<ApiResponse<WhatsAppDraftQuoteDto>>(Assert.IsType<OkObjectResult>(
+                await controller.CommercialDraftAction(11, "quote", request, sender.Object, default)).Value).Data!;
+
+        var quote = await QuoteAsync();
+        Assert.Empty(quote.Errors);
+        request.ReviewedFingerprint = quote.Fingerprint;
+        clock.UtcNow = minute.AddMinutes(1);
+
+        var expiredQuote = await QuoteAsync();
+        Assert.Contains("La hora de preparación ya pasó.", expiredQuote.Errors);
+        Assert.NotEqual(quote.Fingerprint, expiredQuote.Fingerprint);
+        var error = await Assert.ThrowsAsync<BusinessException>(() =>
+            controller.CommercialDraftAction(11, "confirm", request, sender.Object, default));
+        Assert.Equal("order_schedule_in_past", error.Code);
+        Assert.Equal(saved.Version, DraftPayload(await controller.GetCommercialDraft(11, default)).Version);
+        Assert.Empty(db.Orders);
+    }
+
+    [Fact]
     public async Task Shared_confirmation_creates_one_order_without_queueing_a_whatsapp_message()
     {
         await using var db = CreateDb();
