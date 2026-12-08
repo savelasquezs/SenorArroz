@@ -93,9 +93,6 @@ public class RecordLocationHandler : IRequestHandler<RecordLocationCommand, Reco
         var live = isLatest && recorded >= now.AddMinutes(-2) && recorded <= now.AddSeconds(15)
             && session.Status == DeliveryWorkSessionStatus.Active && session.AutoCloseAt > now;
         int? routeId = request.DeliveryRouteId;
-        if (routeId.HasValue && !await _db.DeliveryRoutes.AsNoTracking().AnyAsync(r =>
-            r.Id == routeId && r.DeliverymanId == deliverymanId && r.BranchId == branchId, ct))
-            throw new BusinessException("La ruta indicada no pertenece al domiciliario.");
         if (live && !routeId.HasValue)
         {
             routeId = await DeliveryRouteScope.Current(_db, branchId, deliverymanId, now)
@@ -104,7 +101,10 @@ public class RecordLocationHandler : IRequestHandler<RecordLocationCommand, Reco
         }
         else if (routeId.HasValue)
         {
-            var capturedRoute = await _db.DeliveryRoutes.AsNoTracking().SingleAsync(r => r.Id == routeId, ct);
+            // Validate ownership and read the capture window from the same database snapshot.
+            var capturedRoute = await _db.DeliveryRoutes.AsNoTracking().SingleOrDefaultAsync(r =>
+                r.Id == routeId && r.DeliverymanId == deliverymanId && r.BranchId == branchId, ct)
+                ?? throw new BusinessException("La ruta indicada no pertenece al domiciliario.");
             if (!DeliveryRouteScope.ContainsCapture(capturedRoute, session, recorded))
                 routeId = null;
         }
