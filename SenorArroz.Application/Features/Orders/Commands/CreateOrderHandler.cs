@@ -174,6 +174,9 @@ public class CreateOrderHandler : IRequestHandler<CreateOrderCommand, OrderDto>
             if (previous is not null) return previous;
         }
 
+        if (OrderScheduleRules.GetPastTimeError(request.Order.ReservedFor, request.Order.PrepareAt, _clock.UtcNow) is { } scheduleError)
+            throw scheduleError;
+
         await ValidateAndStampManualBenefitAsync(request.Order, branchId, cancellationToken);
 
         var order = _mapper.Map<Order>(request.Order);

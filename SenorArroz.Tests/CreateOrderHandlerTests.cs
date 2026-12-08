@@ -114,7 +114,7 @@ public class CreateOrderHandlerTests
         return new ApplicationDbContext(opts, currentTenant: TestTenantContext.Default, tenantExecutionContext: TestTenantContext.Default);
     }
 
-    private static CreateOrderHandler BuildHandler(ICurrentUser currentUser, ApplicationDbContext db)
+    private static CreateOrderHandler BuildHandler(ICurrentUser currentUser, ApplicationDbContext db, IClock? clock = null)
     {
         var mapper = new MapperConfiguration(cfg =>
         {
@@ -128,7 +128,7 @@ public class CreateOrderHandlerTests
             mapper,
             currentUser,
             new NullNotificationService(),
-            new SystemUtcClock());
+            clock ?? new SystemUtcClock());
     }
 
     private static CreateOrderDto MinimalDeliveryOrder() => new()
@@ -232,6 +232,29 @@ public class CreateOrderHandlerTests
         var ex = await Assert.ThrowsAsync<BusinessException>(() =>
             handler.Handle(command, CancellationToken.None));
         Assert.Contains("reserva", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData(-600, -660, "entrega")]
+    [InlineData(60, -1, "preparación")]
+    public async Task Creation_rejects_expired_schedule_before_persisting(int deliveryMinutes, int preparationMinutes, string field)
+    {
+        using var db = CreateInMemoryContext(Guid.NewGuid().ToString());
+        db.Branches.Add(new Branch { Id = 1, Name = "Manrique", IsActive = true });
+        await db.SaveChangesAsync();
+        var currentMinute = new DateTime(2026, 12, 7, 20, 0, 0, DateTimeKind.Utc);
+        var handler = BuildHandler(new FakeCurrentUser(Roles.Cashier), db, new FakeClock(currentMinute.AddSeconds(59)));
+        var order = MinimalDeliveryOrder();
+        order.Type = OrderType.Reservation;
+        order.ReservedFor = currentMinute.AddMinutes(deliveryMinutes);
+        order.PrepareAt = currentMinute.AddMinutes(preparationMinutes);
+
+        var command = new CreateOrderCommand { Order = order };
+        var error = await Assert.ThrowsAsync<BusinessException>(() => handler.Handle(command, default));
+
+        Assert.Equal("order_schedule_in_past", error.Code);
+        Assert.Contains(field, error.Message);
+        Assert.Empty(db.Orders);
     }
 
     [Fact]
