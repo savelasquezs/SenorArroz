@@ -106,9 +106,8 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
             else if (customer is not null && (hash is null || hash != NormalizeHash(customer.MediaSha256)))
                 status = "courierReview";
         }
-        var candidates = payment.IsVerified || !Eligible(payment) || receipt?.AlertId is not null ||
-            receipt?.AutoBlocked == true && !Roles.IsAdminOrSuperadmin(user.Role)
-            ? [] : await CandidatesAsync(payment, reading, account, ct);
+        var candidates = payment.IsVerified || !Eligible(payment) || receipt?.AlertId is not null
+            ? [] : await CandidatesAsync(payment, receipt?.AutoBlocked == true ? null : reading, account, ct);
         return new(true, status, receipt?.Rule,
             receipt?.ConversationId ?? payment.Order.WhatsAppConversationId, receipt?.MessageId,
             payment.IsVerified, payment.VerifiedAt, reading is null ? null : reading with { SourceAccountHash = null }, candidates,
@@ -193,11 +192,11 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
         if (payment.IsVerified && receipt?.AlertId == alertId) return Change(payment);
         if (payment.IsVerified || receipt?.AlertId is not null)
             throw new BusinessException("Este pago ya tiene una decisión registrada.");
-        if (receipt?.AutoBlocked == true && !Roles.IsAdminOrSuperadmin(user.Role))
-            throw new BusinessException("Un administrador debe revisar el cambio de este pago.");
         if (receipt?.ReceiptDeliverymanId is not null && !await ReceiptStillAppliesAsync(payment, receipt, ct))
             throw new BusinessException("Vuelve a revisar el vínculo con el comprobante del domiciliario.");
-        if (!await ManualCandidates(payment, Reading(receipt), account).AnyAsync(x => x.Id == alertId, ct))
+        // A changed payment must use its current data, not the invalidated receipt's date.
+        var reading = receipt?.AutoBlocked == true ? null : Reading(receipt);
+        if (!await ManualCandidates(payment, reading, account).AnyAsync(x => x.Id == alertId, ct))
             throw new BusinessException("El abono ya no está disponible para este pago.");
 
         VerifyManually(payment, receipt, alertId, user.Id);

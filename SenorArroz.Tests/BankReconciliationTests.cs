@@ -286,6 +286,148 @@ public sealed class BankReconciliationPostgreSqlTests
     }
 
     [BankReconciliationPostgreSqlFact]
+    public async Task Cashier_can_assign_a_changed_payment_using_its_current_amount_without_automatic_verification()
+    {
+        await using var database = await CreateDatabaseAsync();
+        await using var db = database.Context();
+        await SeedAsync(db);
+        using var http = new HttpClient();
+        var cashier = Service(db, http, automatic: true);
+        await cashier.LinkAsync(10, 20, default);
+        await StoreReadingAsync(db, 10);
+        await AddAlertAsync(db, "previous-amount", 729);
+        await db.BankPayments.Where(p => p.Id == 10)
+            .ExecuteUpdateAsync(s => s.SetProperty(p => p.Amount, 70300m));
+        db.Set<BankTransferAlert>().Add(new BankTransferAlert
+        {
+            MessageKey = "current-amount",
+            Format = "direct",
+            Account = "1234",
+            Amount = 70300m,
+            OperationDate = new DateOnly(2026, 12, 3),
+            Minute = 1001,
+            Payer = "PAGADOR DE PRUEBA"
+        });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        await cashier.ProcessAsync(default);
+        var detail = (await cashier.DetailAsync(10, default))!;
+        Assert.Equal("paymentChanged", detail.Status);
+        Assert.False(detail.IsVerified);
+        var candidate = Assert.Single(detail.Candidates);
+        Assert.Equal(70300m, candidate.Amount);
+        var previous = await db.Set<BankTransferAlert>().SingleAsync(a => a.MessageKey == "previous-amount");
+        await Assert.ThrowsAsync<BusinessException>(() => cashier.ConfirmAsync(10, previous.Id, default));
+
+        await cashier.ConfirmAsync(10, candidate.Id, default);
+        db.ChangeTracker.Clear();
+        var verified = (await cashier.DetailAsync(10, default))!;
+        Assert.True(verified.IsVerified);
+        Assert.Equal("manual", verified.Rule);
+        var receipt = await db.Set<BankPaymentReceipt>().AsNoTracking().SingleAsync();
+        Assert.False(receipt.AutoBlocked);
+        Assert.Equal(20, receipt.MessageId);
+        Assert.Equal(candidate.Id, receipt.AlertId);
+        Assert.Contains(await db.Set<BankReconciliationAudit>().AsNoTracking().ToListAsync(),
+            a => a.Action == "manual" && a.UserId == 1 && a.AlertId == candidate.Id);
+    }
+
+    [BankReconciliationPostgreSqlFact]
+    public async Task Changed_payment_candidates_use_the_current_bank_and_payment_date_instead_of_the_old_receipt()
+    {
+        await using var database = await CreateDatabaseAsync();
+        await using var db = database.Context();
+        await SeedAsync(db);
+        using var http = new HttpClient();
+        var cashier = Service(db, http, automatic: false);
+        await cashier.LinkAsync(10, 20, default);
+        var day = new DateOnly(2026, 12, 3);
+        var oldReading = JsonSerializer.Serialize(new ReceiptReading(29500m, "2026-12-02", "12:09", null,
+            "1234", "Ana María", "completed"));
+        await db.Set<BankPaymentReceipt>().ExecuteUpdateAsync(s => s.SetProperty(r => r.ReadingJson, oldReading));
+        db.Banks.Add(new Bank { Id = 2, BranchId = 1, Name = "Otra cuenta", Type = BankType.Normal });
+        await db.SaveChangesAsync();
+        await db.BankPayments.Where(p => p.Id == 10).ExecuteUpdateAsync(s => s.SetProperty(p => p.BankId, 2));
+        await AddAlertAsync(db, "previous-bank", 729);
+        db.Set<BankTransferAlert>().AddRange(
+            new BankTransferAlert
+            {
+                MessageKey = "current-bank",
+                Format = "direct",
+                Account = "4321",
+                Amount = 29500m,
+                OperationDate = day,
+                Minute = 729,
+                Payer = "Ana Maria Prueba"
+            },
+            new BankTransferAlert
+            {
+                MessageKey = "previous-receipt-date",
+                Format = "direct",
+                Account = "4321",
+                Amount = 29500m,
+                OperationDate = day.AddDays(-1),
+                Minute = 729,
+                Payer = "Ana Maria Prueba"
+            });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var detail = (await cashier.DetailAsync(10, default))!;
+        var candidate = Assert.Single(detail.Candidates);
+        var currentAlert = await db.Set<BankTransferAlert>().SingleAsync(a => a.MessageKey == "current-bank");
+        Assert.Equal(currentAlert.Id, candidate.Id);
+        foreach (var rejected in await db.Set<BankTransferAlert>().Where(a => a.Id != candidate.Id).ToListAsync())
+            await Assert.ThrowsAsync<BusinessException>(() => cashier.ConfirmAsync(10, rejected.Id, default));
+        await cashier.ConfirmAsync(10, candidate.Id, default);
+        Assert.True((await cashier.DetailAsync(10, default))!.IsVerified);
+    }
+
+    [BankReconciliationPostgreSqlFact]
+    public async Task Changed_payment_confirmation_rechecks_current_amount_bank_eligibility_and_alert_ownership()
+    {
+        await using var database = await CreateDatabaseAsync();
+        await using var db = database.Context();
+        await SeedAsync(db);
+        using var http = new HttpClient();
+        var cashier = Service(db, http, automatic: false);
+        await cashier.LinkAsync(10, 20, default);
+        await StoreReadingAsync(db, 10);
+        await db.BankPayments.Where(p => p.Id == 10).ExecuteUpdateAsync(s => s.SetProperty(p => p.Amount, 30000m));
+        await db.BankPayments.Where(p => p.Id == 10).ExecuteUpdateAsync(s => s.SetProperty(p => p.Amount, 29500m));
+        await AddAlertAsync(db, "available", 729);
+        db.Banks.Add(new Bank { Id = 2, BranchId = 1, Name = "Otra cuenta", Type = BankType.Normal });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var candidate = Assert.Single((await cashier.DetailAsync(10, default))!.Candidates);
+
+        await db.BankPayments.Where(p => p.Id == 10).ExecuteUpdateAsync(s => s.SetProperty(p => p.Amount, 30000m));
+        await AssertRejectedAsync();
+        await db.BankPayments.Where(p => p.Id == 10)
+            .ExecuteUpdateAsync(s => s.SetProperty(p => p.Amount, 29500m).SetProperty(p => p.BankId, 2));
+        await AssertRejectedAsync();
+        await db.BankPayments.Where(p => p.Id == 10).ExecuteUpdateAsync(s => s.SetProperty(p => p.BankId, 1));
+        await db.Orders.Where(o => o.Id == 10).ExecuteUpdateAsync(s => s.SetProperty(o => o.Status, OrderStatus.Cancelled));
+        await AssertRejectedAsync();
+        await db.Orders.Where(o => o.Id == 10).ExecuteUpdateAsync(s => s.SetProperty(o => o.Status, OrderStatus.Taken));
+        await db.Banks.Where(b => b.Id == 1).ExecuteUpdateAsync(s => s.SetProperty(b => b.Active, false));
+        await AssertRejectedAsync();
+        await db.Banks.Where(b => b.Id == 1).ExecuteUpdateAsync(s => s.SetProperty(b => b.Active, true));
+        db.ChangeTracker.Clear();
+        await cashier.ConfirmAsync(11, candidate.Id, default);
+        await AssertRejectedAsync();
+        Assert.False(await db.BankPayments.Where(p => p.Id == 10).Select(p => p.IsVerified).SingleAsync());
+        Assert.Single(await db.Set<BankPaymentReceipt>().Where(r => r.AlertId == candidate.Id).ToListAsync());
+
+        async Task AssertRejectedAsync()
+        {
+            db.ChangeTracker.Clear();
+            await Assert.ThrowsAsync<BusinessException>(() => cashier.ConfirmAsync(10, candidate.Id, default));
+        }
+    }
+
+    [BankReconciliationPostgreSqlFact]
     public async Task Same_minute_collision_stays_open_and_concurrent_manual_claims_use_an_alert_once()
     {
         await using var database = await CreateDatabaseAsync();
