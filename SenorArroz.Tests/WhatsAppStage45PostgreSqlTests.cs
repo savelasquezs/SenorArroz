@@ -12,6 +12,40 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
 {
     [PostgreSqlIntegrationFact]
     [Trait("Category", "PostgreSqlIntegration")]
+    public async Task Stage45_Discard_respects_the_production_status_constraint_and_keeps_the_reservation()
+    {
+        using var tenant = _tenant.BeginTenantScope(1);
+        await using var db = Db();
+        await SeedManualAsync(db);
+        await db.Database.ExecuteSqlRawAsync("""
+            ALTER TABLE whatsapp_commerce_session ADD CONSTRAINT whatsapp_commerce_session_status_check
+                CHECK (status IN ('active', 'completed', 'abandoned', 'expired'))
+            """);
+        var reservation = await db.Orders.SingleAsync();
+        reservation.Type = OrderType.Reservation;
+        reservation.ReservedFor = _clock.UtcNow.Date.AddDays(1).AddHours(17);
+        await db.SaveChangesAsync();
+
+        var controller = Stage23Controller(db, 7);
+        var draft = CommercialPayload(await controller.StartCommercialDraft(11, new(), default));
+        var discarded = CommercialPayload(await controller.CommercialDraftAction(11, "cancel", new()
+        {
+            SessionId = draft.SessionId, ExpectedVersion = draft.Version,
+        }, null!, default));
+
+        await using var verify = Db();
+        Assert.Equal("abandoned", discarded.Status);
+        Assert.Equal("no_sale", discarded.CommercialStatus);
+        Assert.Equal(draft.Version + 1, discarded.Version);
+        Assert.Equal("abandoned", (await verify.WhatsAppCommerceSessions.SingleAsync()).Status);
+        var savedReservation = await verify.Orders.SingleAsync();
+        Assert.Equal(reservation.Id, savedReservation.Id);
+        Assert.Equal(reservation.ReservedFor, savedReservation.ReservedFor);
+        Assert.Equal(OrderStatus.Taken, savedReservation.Status);
+    }
+
+    [PostgreSqlIntegrationFact]
+    [Trait("Category", "PostgreSqlIntegration")]
     public async Task Stage45_Concurrent_confirmations_return_one_remote_order_without_automatic_message()
     {
         using var tenant = _tenant.BeginTenantScope(1);
