@@ -268,6 +268,23 @@ public partial class WhatsAppController : ControllerBase
             "Plantillas obtenidas."));
     }
 
+    [HttpGet("reservation-confirmations")]
+    [Authorize(Roles = "Superadmin, Admin, Cashier")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public Task<ActionResult<ApiResponse<ReservationConfirmationBatch>>> GetReservationConfirmations(CancellationToken ct) =>
+        _manualOperations.GetReservationConfirmationsAsync(ct);
+
+    [HttpPost("reservation-confirmations/{orderId:int}")]
+    [Authorize(Roles = "Superadmin, Admin, Cashier")]
+    public Task<ActionResult<ApiResponse<ReservationConfirmationResult>>> SendReservationConfirmation(
+        int orderId, ReservationConfirmationRequest request, CancellationToken ct)
+    {
+        if (_manualQueue is not null)
+            return _manualQueue.EnqueueAsync<ReservationConfirmationResult>(ReservationConfirmationOperation, null,
+                JsonSerializer.SerializeToElement(new { orderId, request.Date }), Request, ct);
+        return _manualOperations.SendReservationConfirmationAsync(orderId, request, ct);
+    }
+
     [HttpPost("send-template")]
     [RequestSizeLimit(32768)]
     [Authorize(Roles = "Superadmin, Admin, Cashier")]
