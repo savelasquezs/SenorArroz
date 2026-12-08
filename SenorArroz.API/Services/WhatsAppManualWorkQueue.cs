@@ -219,6 +219,9 @@ public sealed class WhatsAppManualWorkQueue(ApplicationDbContext db, ICurrentUse
                     "send-menu" => Capture(await operations.SendMenu(command.ConversationId!.Value, ct)),
                     "send-quick-reply" => Capture(await operations.SendQuickReply(command.ConversationId!.Value, command.Body.Deserialize<SendWhatsAppQuickReplyDto>(JsonOptions)!, ct)),
                     "send-template" => Capture(await operations.SendTemplate(command.Body.Deserialize<SendWhatsAppTemplateDto>(JsonOptions)!, ct)),
+                    WhatsAppManualOperations.ReservationConfirmationOperation => Capture(await operations.SendReservationConfirmationAsync(
+                        command.Body.GetProperty("orderId").GetInt32(),
+                        command.Body.Deserialize<WhatsAppManualOperations.ReservationConfirmationRequest>(JsonOptions)!, ct)),
                     "sync-templates" => Capture(await operations.SyncTemplates(command.Body.Deserialize<SyncWhatsAppTemplatesDto>(JsonOptions), ct)),
                     "send-media" => await SendMediaAsync(command, ct),
                     "send-sticker" => await SendMediaAsync(command, ct, asSticker: true),

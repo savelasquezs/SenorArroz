@@ -6,6 +6,7 @@ using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using SenorArroz.API.Services;
@@ -42,6 +43,7 @@ public sealed partial class WhatsAppManualOperations : ControllerBase
     private readonly IInventoryService? _inventory;
     private readonly IFirebaseGcsStorage? _menuStorage;
     private readonly bool _externalProcessing;
+    private readonly IMemoryCache? _cache;
     private int TenantId => _currentTenant?.TenantId ?? _commerceFlow.TenantId;
 
     private readonly WhatsAppWebhookProcessor _webhookProcessor;
@@ -51,7 +53,8 @@ public sealed partial class WhatsAppManualOperations : ControllerBase
         IOptions<WhatsAppCloudOptions> whatsAppOptions, ILogger<WhatsAppController> logger,
         WhatsAppAttentionService attention, WhatsAppCommerceFlowService commerceFlow,
         WhatsAppWebhookProcessor processor, ICurrentTenant? currentTenant = null, IInventoryService? inventory = null,
-        IOptions<WhatsAppProcessingOptions>? processing = null, IFirebaseGcsStorage? menuStorage = null)
+        IOptions<WhatsAppProcessingOptions>? processing = null, IFirebaseGcsStorage? menuStorage = null,
+        IMemoryCache? cache = null)
     {
         _db = db;
         _currentUser = currentUser;
@@ -68,6 +71,7 @@ public sealed partial class WhatsAppManualOperations : ControllerBase
         _inventory = inventory;
         _menuStorage = menuStorage;
         _externalProcessing = processing?.Value.External == true;
+        _cache = cache;
     }
 
     public async Task<ActionResult<ApiResponse<WhatsAppTemplateSyncResultDto>>> SyncTemplates(

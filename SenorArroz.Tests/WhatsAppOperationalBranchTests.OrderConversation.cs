@@ -14,6 +14,84 @@ namespace SenorArroz.Tests;
 
 public sealed partial class WhatsAppOperationalBranchTests
 {
+    [Theory]
+    [InlineData(false, "• 2 × Arroz especial\n• —\n• —")]
+    [InlineData(true, "• 2 × Arroz especial\n• 1 × Gaseosa 1,5 L\n• 2 × Chicharrón · 1 × Agua")]
+    public async Task Reservation_confirmation_uses_the_fixed_line_today_and_deduplicates_each_order(bool hasExtras, string expectedProducts)
+    {
+        await using var db = CreateDb();
+        await SeedCentralConversationAsync(db, 1, 7);
+        const string numberId = "4008724282488249";
+        const string templateName = "confirmacion_reserva_del_dia";
+        const string customerPhone = "573001234567";
+        var now = new DateTime(2026, 12, 9, 1, 0, 0, DateTimeKind.Utc);
+        var delivery = new DateTime(2026, 12, 8, 17, 30, 0, DateTimeKind.Utc);
+        var date = new DateOnly(2026, 12, 8);
+        db.WhatsAppBranchSettings.Add(new WhatsAppBranchSetting { Id = 2, TenantId = 1, BranchId = 1,
+            PhoneNumberId = numberId, BusinessAccountId = "account", AccessToken = "test-token",
+            IsActive = true, IsVerified = true, CoexistenceEnabled = true });
+        db.Customers.Add(new Customer { Id = 12, TenantId = 1, BranchId = 1, Name = "Cliente", Active = true, Phone1 = "3001234567" });
+        var reservation = Reservation(25, 1, delivery);
+        AddProduct(10, "Arroz especial", 2);
+        if (hasExtras)
+        {
+            AddProduct(11, "Gaseosa 1,5 L", 1);
+            AddProduct(12, "Chicharrón", 2);
+            AddProduct(13, "Agua", 1);
+        }
+        var cancelled = Reservation(26, 1, delivery);
+        cancelled.Status = OrderStatus.Cancelled;
+        var pickup = Reservation(27, 1, delivery);
+        pickup.AddressId = null;
+        db.Orders.AddRange(reservation, cancelled, pickup, Reservation(28, 1, delivery.AddDays(1)), Reservation(29, 2, delivery));
+        await db.SaveChangesAsync();
+
+        var cloud = new Mock<IWhatsAppCloudClient>(MockBehavior.Strict);
+        cloud.Setup(x => x.GetMessageTemplatesAsync("account", "test-token", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new WhatsAppCloudTemplateSyncResult(true, [
+                new("approved", templateName, "es_CO", "UTILITY", "APPROVED",
+                    """[{"type":"BODY","text":"Productos:\n• {{1}}\n• {{2}}\n• {{3}}\nTotal con domicilio: {{4}}. Hoy a las {{5}}."}]""")], null));
+        cloud.Setup(x => x.SendTemplateMessageAsync(numberId, "test-token", customerPhone, templateName,
+            "es_CO", It.IsAny<IReadOnlyList<string>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new WhatsAppCloudSendResult(true, "wamid.confirmation", null));
+        var controller = CreateController(db, cloud: cloud.Object, clock: Mock.Of<IClock>(x => x.UtcNow == now));
+
+        var batch = Read(await controller.GetReservationConfirmations(default));
+        Assert.Equal(date, batch.Date);
+        Assert.Equal(new[] { 25 }, batch.OrderIds);
+        Assert.Equal("skipped", Read(await controller.SendReservationConfirmation(29, new(date), default)).Status);
+        Assert.Equal("sent", Read(await controller.SendReservationConfirmation(25, new(date), default)).Status);
+        Assert.Equal("alreadySent", Read(await controller.SendReservationConfirmation(25, new(date), default)).Status);
+
+        var message = await db.WhatsAppMessages.Include(x => x.Conversation).SingleAsync();
+        Assert.Equal(2, message.Conversation.BranchLineId);
+        Assert.Equal("wamid.confirmation", message.WhatsAppMessageId);
+        Assert.Contains(expectedProducts, message.TextBody);
+        Assert.Contains("$61.000", message.TextBody);
+        Assert.Contains("12:30", message.TextBody);
+        cloud.Verify(x => x.SendTemplateMessageAsync(numberId, "test-token", customerPhone, templateName,
+            "es_CO", It.IsAny<IReadOnlyList<string>>(), It.IsAny<CancellationToken>()), Times.Once);
+
+        var admin = CreateController(db, branchId: 2, role: "Superadmin", cloud: cloud.Object, clock: Mock.Of<IClock>(x => x.UtcNow == now));
+        Assert.Equal(new[] { 25, 29 }, Read(await admin.GetReservationConfirmations(default)).OrderIds);
+
+        void AddProduct(int id, string name, int quantity)
+        {
+            var product = new Product { Id = id, TenantId = 1, Name = name };
+            db.Products.Add(product);
+            reservation.OrderDetails.Add(new OrderDetail { Id = id, TenantId = 1, Product = product, ProductId = id, Quantity = quantity });
+        }
+
+        static Order Reservation(int id, int branch, DateTime date) => new()
+        {
+            Id = id, TenantId = 1, BranchId = branch, TakenById = 7, CustomerId = 12, AddressId = 20,
+            Type = OrderType.Reservation, Status = OrderStatus.Taken, ReservedFor = date, Total = 61000, DeliveryFee = 6000
+        };
+
+        static T Read<T>(ActionResult<ApiResponse<T>> response) =>
+            Assert.IsType<ApiResponse<T>>(Assert.IsType<OkObjectResult>(response.Result).Value).Data!;
+    }
+
     [Fact]
     public async Task Order_deliveryman_contact_prefers_matching_work_phone_and_requires_customer_chat()
     {
