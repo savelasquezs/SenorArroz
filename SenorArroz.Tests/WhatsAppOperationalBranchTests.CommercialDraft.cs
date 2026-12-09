@@ -60,6 +60,7 @@ public sealed partial class WhatsAppOperationalBranchTests
     [InlineData("Ropa vieja con chicharrón súper", 1, 1)]
     [InlineData("dos ropavieja super familiar com chicharron", 1, 2)]
     [InlineData("ropa vieja sin chicharrón para 7 personas", 2, 1)]
+    [InlineData("ropa vieja sin chicharrón de 7 porciones", 2, 1)]
     [InlineData("2 yucas x5", 7, 2)]
     [InlineData("Yuca x12", 8, 1)]
     [InlineData("Yuca x5 para dos personas", 7, 1)]
@@ -75,6 +76,8 @@ public sealed partial class WhatsAppOperationalBranchTests
     [InlineData("manzana personal", 16, 1)]
     [InlineData("2 Hit mango de 1 litro", 17, 2)]
     [InlineData("un arroz ropa vieja de 58000", 25, 1)]
+    [InlineData("una porción de ropa vieja", 19, 1)]
+    [InlineData("ropa vieja de una porción", 19, 1)]
     [InlineData("2 arroces ropa vieja de $58.000", 25, 2)]
     [InlineData("ropa vieja de 58,000", 25, 1)]
     [InlineData("ropa vieja de 58 mil", 25, 1)]
@@ -113,13 +116,23 @@ public sealed partial class WhatsAppOperationalBranchTests
     [InlineData("ropa vieja para dos", 20, 0)]
     [InlineData("ropa vieja para 3", 21, 22)]
     [InlineData("ropa vieja dúo para 3", 20, 0)]
+    [InlineData("ropa vieja de $19.000 para 2 personas", 19, 0)]
     [InlineData("paisa familiar", 23, 24)]
-    public void Suggestions_use_the_requested_size_or_house_portion_defaults(string text, int first, int second)
+    public void Suggestions_use_the_requested_size_price_or_catalog_capacity(string text, int first, int second)
     {
         var match = Assert.Single(WhatsAppProductSuggestions.Find(text, SuggestionCatalog));
         if (second == 0) Assert.Equal(first, match.Product?.Id);
         else Assert.Equal(new[] { first, second }, match.Offer!.Products.Select(p => p.Id));
         Assert.Equal(1, match.Quantity);
+    }
+
+    [Fact]
+    public void Suggestions_follow_catalog_capacity_when_the_menu_changes()
+    {
+        var catalog = SuggestionCatalog.Where(p => p.Id is 19 or 20)
+            .Select(p => p.Id == 20 ? p with { ServesMin = 3, ServesMax = 4 } : p).ToArray();
+        var match = Assert.Single(WhatsAppProductSuggestions.Find("Ropa Vieja para dos personas", catalog));
+        Assert.Equal(19, match.Product?.Id);
     }
 
     [Fact]
@@ -189,18 +202,59 @@ public sealed partial class WhatsAppOperationalBranchTests
     [InlineData("Ropa Vieja", null, "Súper", 11, null, null)]
     [InlineData(null, null, "¿Cuánto cuesta el Ropa Vieja Dúo?", 1, 33000, 37000)]
     [InlineData("Ropa Vieja", null, "¿Cuánto vale el Dúo?", 1, 33000, 37000)]
+    [InlineData(null, null, "Una porción de ropa vieja", 1, 19000, 21000)]
+    [InlineData(null, null, "Porción de ropa vieja", 1, 19000, 21000)]
+    [InlineData(null, null, "¿Cuánto cuesta una porción de ropa vieja?", 1, 19000, 21000)]
+    [InlineData(null, null, "Una porción de arroz paisa", 1, 18000, 20000)]
+    [InlineData(null, null, "Ropa Vieja para 1 persona", 1, 19000, 21000)]
+    [InlineData(null, null, "Ropa Vieja para 2 personas", 1, 33000, 37000)]
+    [InlineData(null, null, "Ropa Vieja para 3 personas", 1, 44000, 50000)]
+    [InlineData(null, null, "Ropa Vieja para 4 personas", 1, 44000, 50000)]
+    [InlineData(null, null, "Ropa Vieja para 6 personas", 1, 58000, 66000)]
+    [InlineData(null, null, "Ropa Vieja para 8 personas", 1, 61000, 66000)]
+    [InlineData(null, null, "Ropa Vieja para 9 personas", 1, 61000, 66000)]
+    [InlineData(null, null, "Ropa Vieja de 7 a 8 porciones", 1, 61000, 66000)]
+    [InlineData("Ropa Vieja", null, "para ocho personas", 1, 61000, 66000)]
+    [InlineData(null, null, "Ropa vieja\n1porción", 1, 19000, 21000)]
+    [InlineData("Ropa Vieja", null, "1porción", 1, 19000, 21000)]
+    [InlineData("Una porción", "¿Cuál arroz prefieres?", "Ropa Vieja", 1, 19000, 21000)]
+    [InlineData(null, null, "Ropa Vieja para 5  personas", 1, 58000, 66000)]
+    [InlineData(null, null, "Ropa Vieja para 7 personas", 1, 61000, 66000)]
+    [InlineData(null, null, "Ropa Vieja de 5 porciones", 1, 58000, 66000)]
+    [InlineData(null, null, "Ropa Vieja 7 porciones", 1, 61000, 66000)]
+    [InlineData(null, null, "¿Tienen Ropa Vieja para 7 personas?", 1, 61000, 66000)]
+    [InlineData("Ropa Vieja", "¿Para cuántas personas?", "para cinco personas", 1, 58000, 66000)]
+    [InlineData("Para 7 personas", "¿Cuál arroz prefieres?", "Ropa Vieja", 1, 61000, 66000)]
+    [InlineData("Ropa Vieja", null, "¿El de 7 porciones?", 1, 61000, 66000)]
+    [InlineData(null, null, "¿Tiene cebolla el Ropa Vieja para 7 personas?", 1, null, null)]
+    [InlineData(null, null, "¿Qué ingredientes trae el Ropa Vieja para 5 personas?", 1, null, null)]
+    [InlineData(null, null, "¿Tienen combos con arroz Ropa Vieja para 7 personas?", 1, null, null)]
     public async Task Suggestions_prepare_chicharron_choices_from_the_same_order(
         string? first, string? question, string body, int minutes, int? without, int? with)
     {
         await using var db = CreateDb();
         await SeedCentralConversationAsync(db, 1, 7);
         db.ProductCategories.Add(new ProductCategory { Id = 4, BranchId = 1, Name = "Arroces", StorefrontRole = "rice" });
-        db.CommercialProfiles.Add(new CommercialProfile { Id = 4, BranchId = 1, Name = "Ropa Vieja" });
+        db.CommercialProfiles.AddRange(
+            new CommercialProfile { Id = 4, BranchId = 1, Name = "Ropa Vieja" },
+            new CommercialProfile { Id = 5, BranchId = 1, Name = "Ropa Vieja con chicharrón" },
+            new CommercialProfile { Id = 6, BranchId = 1, Name = "Paisa" },
+            new CommercialProfile { Id = 7, BranchId = 1, Name = "Paisa con chicharrón" });
         db.Products.AddRange(SuggestionCatalog.Where(p => p.Role == "rice" && p.Name.Contains("ropa vieja"))
-            .Select(p => new Product { Id = p.Id, CategoryId = 4, CommercialProfileId = 4, Name = p.Name, Price = p.Price }));
+            .Select(p => new Product { Id = p.Id, CategoryId = 4,
+                CommercialProfileId = p.Name.Contains("con chicharrón") ? 5 : 4, Name = p.Name, Price = p.Price,
+                ServesPeopleMin = p.ServesMin, ServesPeopleMax = p.ServesMax }));
         db.Products.AddRange(
-            new Product { Id = 27, CategoryId = 4, CommercialProfileId = 4, Name = "Arroz ropa vieja con chicharrón Dúo", Price = 37000 },
-            new Product { Id = 28, CategoryId = 4, CommercialProfileId = 4, Name = "Arroz ropa vieja con chicharrón Familiar", Price = 66000 });
+            new Product { Id = 27, CategoryId = 4, CommercialProfileId = 5, Name = "Arroz ropa vieja con chicharrón Dúo",
+                Price = 37000, ServesPeopleMin = 2, ServesPeopleMax = 3 },
+            new Product { Id = 28, CategoryId = 4, CommercialProfileId = 5, Name = "Arroz ropa vieja con chicharrón Familiar",
+                Price = 66000, ServesPeopleMin = 5, ServesPeopleMax = 6 },
+            new Product { Id = 29, CategoryId = 4, CommercialProfileId = 5, Name = "Arroz ropa vieja con chicharrón Personal",
+                Price = 21000, ServesPeopleMin = 1, ServesPeopleMax = 2 },
+            new Product { Id = 30, CategoryId = 4, CommercialProfileId = 6, Name = "Arroz paisa Personal",
+                Price = 18000, ServesPeopleMin = 1, ServesPeopleMax = 2 },
+            new Product { Id = 31, CategoryId = 4, CommercialProfileId = 7, Name = "Arroz paisa con chicharrón Personal",
+                Price = 20000, ServesPeopleMin = 1, ServesPeopleMax = 2 });
         var at = new DateTime(2026, 12, 6, 15, 0, 0, DateTimeKind.Utc);
         if (first is not null)
             db.WhatsAppMessages.Add(new WhatsAppMessage { Id = 91, ConversationId = 11, Direction = WhatsAppMessageDirection.Inbound, Timestamp = at, TextBody = first });
@@ -219,6 +273,7 @@ public sealed partial class WhatsAppOperationalBranchTests
         if (first is not null) Assert.Empty(messages.Single(x => x.MessageId == 91).Suggestions);
         var choices = Assert.Single(suggestion);
         Assert.Equal("choices", choices.Kind);
+        Assert.Equal(1, choices.Quantity);
         Assert.Equal(new[] { WhatsAppProductSuggestions.ChoiceLabelWithPrice("Sin chicharrón", without.Value),
                 WhatsAppProductSuggestions.ChoiceLabelWithPrice("Con chicharrón", with!.Value) },
             choices.ChoiceOptions!.Select(option => option.Name));
