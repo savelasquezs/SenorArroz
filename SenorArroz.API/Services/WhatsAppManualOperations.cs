@@ -303,16 +303,13 @@ public sealed partial class WhatsAppManualOperations : ControllerBase
             var quantity = 1;
             if (source is not null)
             {
-                var text = await _db.WhatsAppMessages.AsNoTracking()
-                    .Where(x => x.Id == source.MessageId && x.ConversationId == conversationId
-                        && x.Direction == WhatsAppMessageDirection.Inbound && x.Type == WhatsAppMessageType.Text
-                        && !x.IsHistorical && x.HiddenAt == null
-                        && x.AiProcessingError != WhatsAppCommercialDraft.ProductApplied && x.AiProcessingError != "order_product_unavailable")
-                    .Select(x => x.TextBody).SingleOrDefaultAsync(ct);
-                if (text is null || source.ChoiceIndex < 0) return Invalid("La sugerencia ya no está disponible.");
+                if (source.ChoiceIndex < 0) return Invalid("La sugerencia ya no está disponible.");
                 var catalog = await WhatsAppProductSuggestions.Catalog(_db.Products.Where(x =>
                     StorefrontCommerceService.PublicRoles.Contains(x.Category.StorefrontRole))).ToListAsync(ct);
-                var match = WhatsAppProductSuggestions.Find(text, catalog).ElementAtOrDefault(source.ChoiceIndex);
+                var sources = await WhatsAppProductSuggestionSources.ReadAsync(_db, conversationId, [source.MessageId], catalog, ct);
+                if (!sources.TryGetValue(source.MessageId, out var context) || context.CartPayload is not null)
+                    return Invalid("La sugerencia ya no está disponible.");
+                var match = WhatsAppProductSuggestions.Find(context.Text, catalog).ElementAtOrDefault(source.ChoiceIndex);
                 offer = match?.Offer;
                 if (offer is null || offer.Products[0].GroupId != productGroupId || offer.Products[0].Id != source.ProductId)
                     return Invalid("Las presentaciones cambiaron. Vuelve a consultar el mensaje.");

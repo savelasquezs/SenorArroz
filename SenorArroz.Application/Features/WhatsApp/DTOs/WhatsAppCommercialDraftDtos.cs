@@ -21,8 +21,9 @@ public sealed record WhatsAppProductChoiceSourceDto(int MessageId, int ChoiceInd
 public sealed record WhatsAppInternalNote(int UserId, string Text, DateTime CreatedAt);
 public sealed record WhatsAppProductChoiceGroupDto(int Id, string Name, bool IsRice, string? Shortcut);
 public sealed record WhatsAppProductSuggestionsRequest(int[] MessageIds);
+public sealed record WhatsAppProductSuggestionActivityRequest(string Action, string[] SuggestionIds);
 public sealed record WhatsAppProductSuggestionDto(string Kind, int? ProductId, string? Name, int Quantity,
-    int? UnitPrice, bool Available, string? Reply, int? ChoiceGroupId = null, int? ChoiceIndex = null);
+    int? UnitPrice, bool Available, string? Reply, int? ChoiceGroupId = null, int? ChoiceIndex = null, string? AuditId = null);
 public sealed record WhatsAppMessageProductSuggestionsDto(int MessageId, IReadOnlyList<WhatsAppProductSuggestionDto> Suggestions);
 public sealed record WhatsAppProductSuggestionsDto(int BranchId, IReadOnlyList<WhatsAppMessageProductSuggestionsDto> Messages);
 public sealed record WhatsAppCommercialDraftDto(int SessionId, Guid AttemptId, int ConversationId,
