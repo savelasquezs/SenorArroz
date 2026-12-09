@@ -411,6 +411,72 @@ public class DeliveryWorkSessionTests
             It.IsAny<CancellationToken>()), Times.Never);
     }
 
+    [Theory]
+    [InlineData(99, 1, 7)]
+    [InlineData(20, 2, 7)]
+    [InlineData(20, 1, 8)]
+    public async Task RecordLocation_ExplicitRouteMissingOrNotOwned_IsRejected(int routeId, int ownerId, int branchId)
+    {
+        await using var db = CreateDb();
+        var now = new DateTime(2026, 7, 20, 23, 0, 0, DateTimeKind.Utc);
+        db.DeliveryWorkSessions.Add(new DeliveryWorkSession
+        {
+            Id = 10, DeliverymanId = 1, BranchId = 7,
+            DeviceInstallationId = "device-a", DevicePlatform = "android",
+            StartedAt = now.AddHours(-1), AutoCloseAt = now.AddHours(1),
+            LastCommunicationAt = now, Status = DeliveryWorkSessionStatus.Active,
+        });
+        db.DeliveryRoutes.Add(new DeliveryRoute
+        {
+            Id = 20, DeliverymanId = ownerId, BranchId = branchId,
+            Status = DeliveryRouteStatus.Completed, LastAssignmentAtUtc = now.AddMinutes(-20),
+            CompletedAtUtc = now.AddMinutes(-2),
+        });
+        await db.SaveChangesAsync();
+        var notifications = new Mock<IOrderNotificationService>();
+        var handler = new RecordLocationHandler(db, CurrentUser().Object, notifications.Object, new FakeClock(now));
+
+        var error = await Assert.ThrowsAsync<BusinessException>(() => handler.Handle(new RecordLocationCommand
+        {
+            WorkSessionId = 10, ClientPointId = Guid.NewGuid(), DeliveryRouteId = routeId,
+            Latitude = 4m, Longitude = -74m, RecordedAt = now.AddMinutes(-5),
+        }, default));
+
+        Assert.Equal("La ruta indicada no pertenece al domiciliario.", error.Message);
+        Assert.Empty(db.DeliverymanLocations);
+        notifications.Verify(x => x.NotifyDeliverymanLocation(It.IsAny<int>(), It.IsAny<int>(),
+            It.IsAny<int?>(), It.IsAny<double>(), It.IsAny<double>(), It.IsAny<DateTime>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task RecordLocation_OwnedRouteOutsideCaptureWindow_StoresPointWithoutRoute()
+    {
+        await using var db = CreateDb();
+        var now = new DateTime(2026, 7, 20, 23, 0, 0, DateTimeKind.Utc);
+        db.DeliveryWorkSessions.Add(new DeliveryWorkSession
+        {
+            Id = 10, DeliverymanId = 1, BranchId = 7,
+            DeviceInstallationId = "device-a", DevicePlatform = "android",
+            StartedAt = now.AddHours(-1), AutoCloseAt = now.AddHours(1),
+            LastCommunicationAt = now, Status = DeliveryWorkSessionStatus.Active,
+        });
+        db.DeliveryRoutes.Add(new DeliveryRoute
+        {
+            Id = 20, DeliverymanId = 1, BranchId = 7,
+            Status = DeliveryRouteStatus.Completed, LastAssignmentAtUtc = now.AddMinutes(-20),
+            CompletedAtUtc = now.AddMinutes(-10),
+        });
+        await db.SaveChangesAsync();
+        var handler = new RecordLocationHandler(db, CurrentUser().Object,
+            Mock.Of<IOrderNotificationService>(), new FakeClock(now));
+        await handler.Handle(new RecordLocationCommand
+        {
+            WorkSessionId = 10, ClientPointId = Guid.NewGuid(), DeliveryRouteId = 20,
+            Latitude = 4m, Longitude = -74m, RecordedAt = now.AddMinutes(-5),
+        }, default);
+        Assert.Null(Assert.Single(db.DeliverymanLocations).DeliveryRouteId);
+    }
+
     [Fact]
     public async Task RecordLocation_CapturedAfterSessionEnd_IsRejected()
     {
