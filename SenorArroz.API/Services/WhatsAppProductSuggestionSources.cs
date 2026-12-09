@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using SenorArroz.Application.Common.Helpers;
 using SenorArroz.Application.Common.Interfaces;
+using SenorArroz.Domain.Entities;
 using SenorArroz.Domain.Enums;
 
 namespace SenorArroz.API.Services;
@@ -9,6 +10,9 @@ internal static class WhatsAppProductSuggestionSources
 {
     private const int Neighbors = 2;
     private const int WindowMinutes = 3;
+
+    public static IQueryable<Product> PublicCatalog(IApplicationDbContext db) => db.Products.AsNoTracking()
+        .Where(p => p.Active && StorefrontCommerceService.PublicRoles.Contains(p.Category.StorefrontRole));
 
     internal sealed record Source(int Id, DateTime Timestamp, string Text, bool CanSuggest, string? CartPayload)
     {

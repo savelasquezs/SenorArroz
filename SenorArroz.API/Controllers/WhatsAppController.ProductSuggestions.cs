@@ -57,11 +57,16 @@ public partial class WhatsAppController
             {
                 if (m.Offer is { } offer)
                 {
-                    if (offer.Products[0].GroupId is int groupId && offer.Products.All(p => p.GroupId.HasValue))
-                        return new WhatsAppProductSuggestionDto("choices", offer.Products[0].Id, offer.Name, m.Quantity, null,
-                            order.BranchId > 0 && offer.Products.Any(p => CanAddSuggestedProduct(available, p.Id,
-                                quantities[p.Id].Sum(x => (long)x.Quantity) + m.Quantity)),
-                            null, groupId, index);
+                    if (offer.GroupId is int groupId)
+                    {
+                        var availableProducts = offer.Products.Where(p => order.BranchId > 0 && CanAddSuggestedProduct(available, p.Id,
+                            quantities[p.Id].Sum(x => (long)x.Quantity) + m.Quantity)).ToArray();
+                        var options = offer.UnitPrice.HasValue ? availableProducts.Select(p =>
+                            new WhatsAppProductSuggestionOptionDto(p.Id, WhatsAppProductSuggestions.PriceChoiceLabel(p.Name))).ToArray() : null;
+                        return new WhatsAppProductSuggestionDto("choices", offer.Products[0].Id, offer.Name, m.Quantity, offer.UnitPrice,
+                            availableProducts.Length > 0, offer.UnitPrice is int price ? WhatsAppProductSuggestions.PriceChoiceQuestion(price, m.Quantity) : null,
+                            groupId, index, ChoiceOptions: options);
+                    }
                     return new WhatsAppProductSuggestionDto("clarify", null, offer.Name, m.Quantity, null, false,
                         $"¿Qué presentación de {offer.Name} prefieres?");
                 }
@@ -87,8 +92,7 @@ public partial class WhatsAppController
     }
 
     private Task<List<WhatsAppProductSuggestions.CatalogProduct>> ReadProductSuggestionCatalogAsync(CancellationToken ct) =>
-        WhatsAppProductSuggestions.Catalog(_db.Products.Where(x =>
-            StorefrontCommerceService.PublicRoles.Contains(x.Category.StorefrontRole))).ToListAsync(ct);
+        WhatsAppProductSuggestions.Catalog(WhatsAppProductSuggestionSources.PublicCatalog(_db)).ToListAsync(ct);
 
     private IReadOnlyList<WhatsAppProductSuggestions.Match> MatchCatalogCart(WhatsAppCatalogCart cart,
         IReadOnlyDictionary<int, WhatsAppProductSuggestions.CatalogProduct> catalog)

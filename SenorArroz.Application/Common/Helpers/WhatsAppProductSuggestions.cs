@@ -10,7 +10,13 @@ public static class WhatsAppProductSuggestions
 {
     public sealed record CatalogProduct(int Id, string Name, string? Family, string? Role, string? Presentation,
         int? ServesMin, int? ServesMax, int Price, int? GroupId = null);
-    public sealed record ChoiceOffer(string Name, CatalogProduct[] Products, bool ChicharronVariants = false);
+    public const int PriceChoiceGroupId = 0;
+
+    public sealed record ChoiceOffer(string Name, CatalogProduct[] Products, bool ChicharronVariants = false, int? UnitPrice = null)
+    {
+        public int? GroupId => UnitPrice.HasValue ? PriceChoiceGroupId
+            : Products.All(p => p.GroupId.HasValue) ? Products[0].GroupId : null;
+    }
     public sealed record Match(CatalogProduct? Product, int Quantity, string? Reply, bool Clarification = false, ChoiceOffer? Offer = null);
 
     public static IQueryable<CatalogProduct> Catalog(IQueryable<Product> products) =>
@@ -83,14 +89,26 @@ public static class WhatsAppProductSuggestions
         if (!rice && !explicitChoice && !selection.Groups["intent"].Success) return null;
         if (ReadRicePrice(selection.Groups["amount"].Value) is not int price) return null;
 
-        var matches = catalog.Where(p => p.Price == price && (!rice || p.Role == "rice")).Take(2).ToArray();
-        if (matches.Length != 1)
-            return Clarify(matches.Length == 0
-                ? "¿Qué producto buscas? No encuentro ese precio en el catálogo."
-                : $"Hay varios productos de $ {price.ToString("N0", Colombian)}. ¿Cuál prefieres?");
         var count = quantity.Success ? Number(quantity.Value) : 1;
-        return count is > 0 and <= 999 ? new(matches[0], count.Value, null) : Clarify("¿Me confirmas la cantidad que quieres?");
+        if (count is not (> 0 and <= 999)) return Clarify("¿Me confirmas la cantidad que quieres?");
+        var matches = catalog.Where(p => p.Price == price && (!rice || p.Role == "rice")).OrderBy(p => p.Id).ToArray();
+        return matches.Length switch
+        {
+            0 => Clarify("¿Qué producto buscas? No encuentro ese precio en el catálogo."),
+            1 => new(matches[0], count.Value, null),
+            _ => new(null, count.Value, null, Offer: PriceOffer(price, matches))
+        };
     }
+
+    private static ChoiceOffer PriceOffer(int price, CatalogProduct[] products) =>
+        new($"Productos de ${price.ToString("N0", Colombian)}", products, UnitPrice: price);
+
+    public static string PriceChoiceQuestion(int price, int quantity) => quantity == 1
+        ? $"¿Cuál de estas opciones de ${price.ToString("N0", Colombian)} prefieres?"
+        : $"¿Cuál de estas opciones de ${price.ToString("N0", Colombian)} prefieres para las {quantity} unidades?";
+
+    public static string PriceChoiceLabel(string name) => name.StartsWith("Arroz ", StringComparison.OrdinalIgnoreCase)
+        ? Colombian.TextInfo.ToTitleCase(name[6..]) : name;
 
     public static (string? Family, string? Size) ChicharronContext(string? message, IEnumerable<CatalogProduct> catalog)
     {
@@ -209,7 +227,7 @@ public static class WhatsAppProductSuggestions
                 if (products.Length == 0)
                     return Clarify($"¿Me confirmas la presentación? El precio de $ {unitPrice.ToString("N0", Colombian)} no coincide con el catálogo.");
             }
-            if (sizes.Length == 0 && !capacity.Success && (expectedPrice is null || products.Length != 1))
+            if (sizes.Length == 0 && !capacity.Success && expectedPrice is null)
                 return Clarify(variants.Length > 1 && products.Select(WithChicharron).Distinct().Count() > 1
                     ? "¿Qué tamaño prefieres y lo quieres con o sin chicharrón?" : "¿Qué tamaño prefieres?");
             if (products.Length == 0)
@@ -220,7 +238,8 @@ public static class WhatsAppProductSuggestions
                 var offeredSizes = products.SelectMany(ProductSizes).Distinct().ToArray();
                 if (offeredSizes.Length == 1) name += $" · {SizeLabel(offeredSizes[0])}";
                 var options = products.OrderBy(p => p.ServesMax).ThenBy(WithChicharron).ThenBy(p => p.Id).ToArray();
-                offer = new(name, options, options.Select(WithChicharron).Distinct().Count() > 1);
+                offer = expectedPrice is int priceForOptions ? PriceOffer(priceForOptions, options)
+                    : new(name, options, options.Select(WithChicharron).Distinct().Count() > 1);
             }
         }
         else if (family.Key is "papas" or "yuca")

@@ -39,7 +39,8 @@ public partial class WhatsAppController
                   WHEN 'shown' THEN shown_at IS NULL
                   WHEN 'added' THEN kind = 'add' AND added_at IS NULL
                   WHEN 'options_sent' THEN kind = 'choices' AND options_sent_at IS NULL
-                  WHEN 'reply_prepared' THEN kind IN ('clarify', 'reply') AND reply_prepared_at IS NULL
+                  WHEN 'reply_prepared' THEN (kind IN ('clarify', 'reply') OR kind = 'choices' AND choice_group_id = 0)
+                      AND reply_prepared_at IS NULL
                   WHEN 'reply_sent' THEN kind IN ('clarify', 'reply') AND reply_sent_at IS NULL
                   WHEN 'reply_edited' THEN kind IN ('clarify', 'reply') AND reply_edited_at IS NULL
               END
@@ -57,7 +58,7 @@ public partial class WhatsAppController
             Suggestions = m.Suggestions.Select(s => s with
             {
                 AuditId = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
-                    new { conversationId, branchId, m.MessageId, s.Kind, s.ProductId, s.Quantity, s.UnitPrice, s.Reply, s.ChoiceGroupId, s.ChoiceIndex })))
+                    new { conversationId, branchId, m.MessageId, s.Kind, s.ProductId, s.Quantity, s.UnitPrice, s.Reply, s.ChoiceGroupId, s.ChoiceIndex, s.ChoiceOptions })))
             }).ToArray()
         }).ToArray();
         var rows = withIds.SelectMany(m => m.Suggestions.Select(s => new

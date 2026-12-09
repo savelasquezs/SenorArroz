@@ -1174,7 +1174,10 @@ public sealed partial class WhatsAppWebhookProcessor
             : WhatsAppCommercialDraft.SuggestedProductAnswerKey(prompt.SessionId, source);
         if (_db.WhatsAppMessages.Local.Any(x => x.AgentDispatchKey == answerKey)
             || await _db.WhatsAppMessages.AnyAsync(x => x.AgentDispatchKey == answerKey, ct)) return false;
-        var product = await WhatsAppCommercialDraft.ChoiceCatalog(_db).SingleOrDefaultAsync(x =>
+        var catalog = groupId == WhatsAppProductSuggestions.PriceChoiceGroupId && source is not null
+            ? WhatsAppProductSuggestionSources.PublicCatalog(_db)
+            : WhatsAppCommercialDraft.ChoiceCatalog(_db);
+        var product = await catalog.SingleOrDefaultAsync(x =>
             x.Id == productId && x.Active && (source != null || x.CommercialProfileId == groupId) && x.Price == price, ct);
         if (product is null || !await _db.Branches.AnyAsync(x => x.Id == order.BranchId && x.IsActive, ct)) return false;
         if (_inventory is not null)
