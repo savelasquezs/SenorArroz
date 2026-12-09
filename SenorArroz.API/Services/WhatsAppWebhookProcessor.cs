@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text;
 using System.Text.RegularExpressions;
+using AutoMapper;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -10,11 +11,13 @@ using SenorArroz.API.Services;
 using SenorArroz.Application.Common.Interfaces;
 using SenorArroz.Application.Common.Helpers;
 using SenorArroz.Application.Common.Services;
+using SenorArroz.Application.Common.Kitchen;
 using SenorArroz.Application.Features.Orders.DTOs;
 using SenorArroz.Application.Features.WhatsApp.DTOs;
 using SenorArroz.Application.Options;
 using SenorArroz.Domain.Entities;
 using SenorArroz.Domain.Enums;
+using SenorArroz.Domain.Interfaces.Repositories;
 using SenorArroz.Domain.Services;
 using SenorArroz.Shared.Models;
 
@@ -37,6 +40,9 @@ public sealed partial class WhatsAppWebhookProcessor
     private readonly WhatsAppCommerceFlowService _commerceFlow;
     private readonly ICurrentTenant? _currentTenant;
     private readonly IInventoryService? _inventory;
+    private readonly IOrderNotificationService? _orderNotifications;
+    private readonly IMapper? _orderMapper;
+    private readonly IOrderRepository? _orderRepository;
     private int TenantId => _currentTenant?.TenantId ?? _commerceFlow.TenantId;
     private readonly int _aiMaxPersistentAttempts;
     private readonly Lazy<IAgentToolExecutor>? _toolExecutor;
@@ -62,7 +68,10 @@ public sealed partial class WhatsAppWebhookProcessor
         IInventoryService? inventory = null,
         Lazy<IAgentToolExecutor>? toolExecutor = null,
         IOptions<WhatsAppProcessingOptions>? processing = null,
-        IOptions<WhatsAppCloudOptions>? cloudOptions = null)
+        IOptions<WhatsAppCloudOptions>? cloudOptions = null,
+        IOrderNotificationService? orderNotifications = null,
+        IMapper? orderMapper = null,
+        IOrderRepository? orderRepository = null)
     {
         _db = db;
         _clock = clock;
@@ -80,6 +89,9 @@ public sealed partial class WhatsAppWebhookProcessor
         _commerceFlow = commerceFlow;
         _currentTenant = currentTenant;
         _inventory = inventory;
+        _orderNotifications = orderNotifications;
+        _orderMapper = orderMapper;
+        _orderRepository = orderRepository;
         _toolExecutor = toolExecutor;
         _externalProcessing = processing?.Value.External == true;
         _cloudOptions = cloudOptions?.Value ?? new();
@@ -1078,12 +1090,13 @@ public sealed partial class WhatsAppWebhookProcessor
             released.Add((chat, previousUser));
         }
 
+        var updatedOrders = new List<(Order Order, KitchenOrderAddedLineDto Line)>();
         foreach (var (message, choice) in selections)
         {
             var selection = choice!.Value;
             var isProduct = selection.Prefix == WhatsAppCommercialDraft.ProductChoicePrefix;
             var applied = message.Conversation.AttentionMode == WhatsAppAttentionMode.Human
-                && await ApplyCommercialChoiceAsync(message, selection, ct);
+                && await ApplyCommercialChoiceAsync(message, selection, updatedOrders, ct);
             message.AiProcessingStatus = WhatsAppAiProcessingStatus.NotApplicable;
             message.AiProcessedAt = _clock.UtcNow;
             message.AiProcessingError = isProduct
@@ -1097,12 +1110,31 @@ public sealed partial class WhatsAppWebhookProcessor
         }
         await _db.SaveChangesAsync(ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
+        if (_orderNotifications is not null)
+            foreach (var changes in updatedOrders.GroupBy(x => x.Order.Id))
+            {
+                var order = changes.First().Order;
+                try
+                {
+                    await _orderNotifications.NotifyOrderManagementChanged(order.Id, order.BranchId, order.OriginBranchId, order.ManagementVersion);
+                    if (_orderMapper is not null && _orderRepository is not null
+                        && KitchenOrderNotificationEligibility.IsVisibleToActiveKitchen(order, _clock.UtcNow)
+                        && await _orderRepository.GetByIdWithDetailsAsync(order.Id, ct) is { } persisted)
+                        await _orderNotifications.NotifyOrderModifiedToKitchen(_orderMapper.Map<OrderDto>(persisted),
+                            "content", new KitchenOrderModificationSummary { AddedLines = changes.Select(x => x.Line).ToList() });
+                }
+                catch (Exception error)
+                {
+                    _logger.LogWarning(error, "Taken order {OrderId} updated from WhatsApp; notification failed.", order.Id);
+                }
+            }
         return released;
     }
 
     private readonly record struct CommercialSelection(string? ContextId, string Prefix, Guid RequestId, int OptionId);
 
-    private async Task<bool> ApplyCommercialChoiceAsync(WhatsAppMessage message, CommercialSelection selection, CancellationToken ct)
+    private async Task<bool> ApplyCommercialChoiceAsync(WhatsAppMessage message, CommercialSelection selection,
+        List<(Order Order, KitchenOrderAddedLineDto Line)> updatedOrders, CancellationToken ct)
     {
         if (string.IsNullOrEmpty(selection.ContextId)) return false;
         var conversation = await _db.WhatsAppConversations.AsNoTracking().SingleOrDefaultAsync(x => x.Id == message.Conversation.Id, ct);
@@ -1111,7 +1143,7 @@ public sealed partial class WhatsAppWebhookProcessor
             && x.Direction == WhatsAppMessageDirection.Outbound && x.Status != WhatsAppMessageStatus.Failed
             && x.AgentDispatchKey != null && x.AgentDispatchKey.StartsWith(selection.Prefix));
         var sent = await prompts.Where(x => x.WhatsAppMessageId == selection.ContextId)
-            .Select(x => new { x.AgentDispatchKey, x.RawPayload }).SingleOrDefaultAsync(ct);
+            .Select(x => new { x.AgentDispatchKey, x.RawPayload, x.SentByUserId }).SingleOrDefaultAsync(ct);
         if (string.IsNullOrWhiteSpace(sent?.RawPayload)) return false;
         var prompt = JsonSerializer.Deserialize<WhatsAppCommercialDraft.ChoicePrompt>(sent.RawPayload, WhatsAppCommercialDraft.JsonOptions);
         if (prompt is null || prompt.RequestId != selection.RequestId || prompt.AttentionRevision != conversation.AttentionRevision)
@@ -1124,7 +1156,18 @@ public sealed partial class WhatsAppWebhookProcessor
         if (latest?.StartsWith(requestPrefix, StringComparison.Ordinal) != true) return false;
         var session = await _db.WhatsAppCommerceSessions.Where(x => x.ConversationId == conversation.Id)
             .OrderByDescending(x => x.Id).FirstOrDefaultAsync(ct);
-        if (session?.Status != "active" || session.Id != prompt.SessionId) return false;
+        if (session is null || session.Id != prompt.SessionId) return false;
+        if (prompt.TakenOrderId is int takenOrderId)
+        {
+            if (selection.Prefix != WhatsAppCommercialDraft.ProductChoicePrefix || sent.SentByUserId is not int actorId
+                || conversation.AssignedUserId != actorId || session.OrderId != takenOrderId)
+                return false;
+            var updated = await ApplyTakenProductChoiceAsync(message, prompt, session, actorId, selection.OptionId, ct);
+            if (!updated.HasValue) return false;
+            updatedOrders.Add(updated.Value);
+            return true;
+        }
+        if (session.Status != "active") return false;
         var order = WhatsAppCommercialDraft.Read(session, conversation);
         if (order.CustomerId != prompt.CustomerId || order.BranchId != prompt.BranchId || order.Type != prompt.OrderType)
             return false;
@@ -1167,19 +1210,11 @@ public sealed partial class WhatsAppWebhookProcessor
     private async Task<bool> ApplyProductChoiceAsync(WhatsAppMessage message, WhatsAppCommercialDraft.ChoicePrompt prompt,
         CreateOrderDto order, JsonObject? editor, int productId, CancellationToken ct)
     {
-        if (prompt.ProductGroupId is not int groupId || prompt.ProductPrices?.TryGetValue(productId, out var price) != true
-            || order.OrderDetails.Count >= 200 || prompt.Quantity is < 1 or > 999) return false;
-        var source = prompt.ProductChoiceSource;
-        var answerKey = source is null ? $"{WhatsAppCommercialDraft.ProductAnswerPrefix}{prompt.RequestId:N}"
-            : WhatsAppCommercialDraft.SuggestedProductAnswerKey(prompt.SessionId, source);
-        if (_db.WhatsAppMessages.Local.Any(x => x.AgentDispatchKey == answerKey)
-            || await _db.WhatsAppMessages.AnyAsync(x => x.AgentDispatchKey == answerKey, ct)) return false;
-        var catalog = groupId == WhatsAppProductSuggestions.PriceChoiceGroupId && source is not null
-            ? WhatsAppProductSuggestionSources.PublicCatalog(_db)
-            : WhatsAppCommercialDraft.ChoiceCatalog(_db);
-        var product = await catalog.SingleOrDefaultAsync(x =>
-            x.Id == productId && x.Active && (source != null || x.CommercialProfileId == groupId) && x.Price == price, ct);
-        if (product is null || !await _db.Branches.AnyAsync(x => x.Id == order.BranchId && x.IsActive, ct)) return false;
+        if (order.OrderDetails.Count >= 200) return false;
+        var choice = await ResolveProductChoiceAsync(prompt, productId, ct);
+        if (!choice.HasValue) return false;
+        var (product, answerKey) = choice.Value;
+        var price = product.Price;
         if (_inventory is not null)
         {
             var availability = (await _inventory.GetAvailabilityAsync([productId], order.BranchId, ct, true)).SingleOrDefault();
@@ -1202,6 +1237,81 @@ public sealed partial class WhatsAppWebhookProcessor
         message.AgentDispatchKey = answerKey;
         message.TextBody = prompt.Quantity == 1 ? $"Producto elegido: {product.Name}" : $"Producto elegido: {prompt.Quantity} × {product.Name}";
         return true;
+    }
+
+    private async Task<(Product Product, string AnswerKey)?> ResolveProductChoiceAsync(
+        WhatsAppCommercialDraft.ChoicePrompt prompt, int productId, CancellationToken ct)
+    {
+        if (prompt.ProductGroupId is not int groupId || prompt.ProductPrices?.TryGetValue(productId, out var price) != true
+            || price < 0 || prompt.Quantity is < 1 or > 999) return null;
+        var source = prompt.ProductChoiceSource;
+        var key = source is null ? $"{WhatsAppCommercialDraft.ProductAnswerPrefix}{prompt.RequestId:N}"
+            : WhatsAppCommercialDraft.SuggestedProductAnswerKey(prompt.SessionId, source);
+        if (_db.WhatsAppMessages.Local.Any(x => x.AgentDispatchKey == key)
+            || await _db.WhatsAppMessages.AnyAsync(x => x.AgentDispatchKey == key, ct)) return null;
+        var catalog = groupId == WhatsAppProductSuggestions.PriceChoiceGroupId && source is not null
+            ? WhatsAppProductSuggestionSources.PublicCatalog(_db)
+            : WhatsAppCommercialDraft.ChoiceCatalog(_db);
+        var product = await catalog.SingleOrDefaultAsync(x =>
+            x.Id == productId && x.Active && (source != null || x.CommercialProfileId == groupId) && x.Price == price, ct);
+        return product is not null && await _db.Branches.AnyAsync(x => x.Id == prompt.BranchId && x.IsActive, ct) ? (product, key) : null;
+    }
+
+    private async Task<(Order Order, KitchenOrderAddedLineDto Line)?> ApplyTakenProductChoiceAsync(
+        WhatsAppMessage message, WhatsAppCommercialDraft.ChoicePrompt prompt, WhatsAppCommerceSession session,
+        int actorId, int productId, CancellationToken ct)
+    {
+        if (_db.Database.ProviderName?.Contains("Npgsql", StringComparison.Ordinal) == true)
+            await _db.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT id FROM \"order\" WHERE id = {prompt.TakenOrderId} AND tenant_id = {TenantId} FOR UPDATE", ct);
+        var order = await WhatsAppCommercialDraft.TakenOrder(_db, session, message.ConversationId)
+            .Include(o => o.OrderDetails).ThenInclude(d => d.Product).SingleOrDefaultAsync(ct);
+        if (order is null || order.BranchId != prompt.BranchId || order.CustomerId != prompt.CustomerId
+            || (order.Type ?? OrderType.Onsite) != prompt.OrderType || order.OrderDetails.Count >= 200) return null;
+        var actor = await _db.Users.AsNoTracking().SingleOrDefaultAsync(u => u.Id == actorId && u.Active && u.WebAccessEnabled, ct);
+        if (actor?.Role is not (UserRole.Superadmin or UserRole.Admin or UserRole.Cashier)
+            || actor.Role != UserRole.Superadmin && actor.BranchId != order.BranchId && actor.BranchId != order.OriginBranchId) return null;
+
+        var choice = await ResolveProductChoiceAsync(prompt, productId, ct);
+        if (!choice.HasValue) return null;
+        var (product, answerKey) = choice.Value;
+        var subtotal = (long)product.Price * prompt.Quantity;
+        if (subtotal + order.Total > int.MaxValue || subtotal + order.Subtotal > int.MaxValue) return null;
+        if (_inventory is not null)
+        {
+            var availability = (await _inventory.GetAvailabilityAsync([productId], order.BranchId, ct, true)).SingleOrDefault();
+            if (availability?.Available != true || availability.MaximumQuantity is int max && prompt.Quantity > max
+                || !await _inventory.TryReserveAddedProductAsync(order, product, prompt.Quantity, $"wa-choice:{prompt.RequestId:N}", ct))
+                return null;
+        }
+
+        var before = order.Total;
+        var detail = new OrderDetail
+        {
+            TenantId = order.TenantId, ProductId = product.Id, Quantity = prompt.Quantity,
+            UnitPrice = product.Price, Subtotal = (int)subtotal
+        };
+        order.Subtotal += (int)subtotal;
+        order.Total += (int)subtotal;
+        order.ManagementVersion++;
+        await _db.SaveChangesAsync(ct);
+        order.OrderDetails.Add(detail);
+        await _db.SaveChangesAsync(ct);
+        await _db.ReloadOrderForManagementAsync(order.Id, ct);
+        _db.EntityAuditLogs.Add(new EntityAuditLog
+        {
+            TenantId = order.TenantId, BranchId = order.BranchId, EntityType = "order_management",
+            EntityId = order.Id, OperationType = "updated", ChangedAt = _clock.UtcNow,
+            BusinessDate = _clock.UtcNow.AddHours(-5).Date, ChangedByUserId = actorId,
+            SummaryText = $"Pedido #{order.Id}: el cliente agregó {product.Name} por WhatsApp",
+            MetadataJson = JsonSerializer.Serialize(new { productId, prompt.Quantity, price = product.Price, previousTotal = before, total = order.Total })
+        });
+        var raw = JsonNode.Parse(message.RawPayload!)!.AsObject();
+        raw["_posTakenOrderChoice"] = JsonSerializer.SerializeToNode(new WhatsAppTakenOrderChoiceDto(order.Id, order.Total), WhatsAppCommercialDraft.JsonOptions);
+        message.RawPayload = raw.ToJsonString();
+        message.AgentDispatchKey = answerKey;
+        message.TextBody = $"Producto agregado al pedido #{order.Id}: {prompt.Quantity} × {product.Name}";
+        return (order, new KitchenOrderAddedLineDto { ProductName = product.Name, Quantity = prompt.Quantity });
     }
 
     private static CommercialSelection? ReadCommercialChoice(string? rawPayload)
@@ -1531,6 +1641,12 @@ public sealed partial class WhatsAppWebhookProcessor
         dto.CustomerReaction = message.CustomerReaction;
         dto.BusinessReaction = message.BusinessReaction;
         ReadMessageContent(dto, message.RawPayload);
+        if (dto.DraftProductApplied && message.RawPayload is not null)
+        {
+            using var json = JsonDocument.Parse(message.RawPayload);
+            if (json.RootElement.TryGetProperty("_posTakenOrderChoice", out var choice))
+                dto.TakenOrderChoice = choice.Deserialize<WhatsAppTakenOrderChoiceDto>(WhatsAppCommercialDraft.JsonOptions);
+        }
         return dto;
     }
 

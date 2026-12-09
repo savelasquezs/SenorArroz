@@ -39,7 +39,7 @@ public partial class WhatsAppController
                   WHEN 'shown' THEN shown_at IS NULL
                   WHEN 'added' THEN kind = 'add' AND added_at IS NULL
                   WHEN 'options_sent' THEN kind = 'choices' AND options_sent_at IS NULL
-                  WHEN 'reply_prepared' THEN (kind IN ('clarify', 'reply') OR kind = 'choices' AND choice_group_id = 0)
+                  WHEN 'reply_prepared' THEN kind IN ('clarify', 'reply', 'choices')
                       AND reply_prepared_at IS NULL
                   WHEN 'reply_sent' THEN kind IN ('clarify', 'reply') AND reply_sent_at IS NULL
                   WHEN 'reply_edited' THEN kind IN ('clarify', 'reply') AND reply_edited_at IS NULL

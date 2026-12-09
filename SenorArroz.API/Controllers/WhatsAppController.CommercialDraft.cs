@@ -401,13 +401,18 @@ public partial class WhatsAppController
             var checkout = await _db.StorefrontCheckouts.AsNoTracking().SingleOrDefaultAsync(x => x.PublicId == session.CheckoutId, ct);
             if (checkout is not null && checkout.Status != "review_required" && checkout.ExpiresAt <= _clock.UtcNow) commercialStatus = "no_sale";
         }
-        var orderDate = session.OrderId is int orderId ? await _db.Orders.AsNoTracking().Where(o => o.Id == orderId)
-            .Select(o => o.PrepareAt ?? (DateTime?)o.CreatedAt).SingleOrDefaultAsync(ct) : null;
+        var orderInfo = session.OrderId is int orderId ? await _db.Orders.AsNoTracking().Where(o => o.Id == orderId)
+            .Select(o => new { Date = o.PrepareAt ?? (DateTime?)o.CreatedAt, o.Status }).SingleOrDefaultAsync(ct) : null;
+        var takenOrderId = orderInfo?.Status == OrderStatus.Taken
+            ? await WhatsAppCommercialDraft.TakenOrder(_db, session, conversation.Id)
+                .Select(o => (int?)o.Id).SingleOrDefaultAsync(ct)
+            : null;
         return new(session.Id, session.CorrelationId, session.ConversationId, session.Version, session.Status, commercialStatus,
             await ReadCommercialDraftAsync(session, conversation, ct),
             session.EditorJson is null ? null : JsonSerializer.Deserialize<JsonElement>(session.EditorJson),
             session.OrderId, session.CheckoutId, message?.Status, message?.LastError,
-            JsonSerializer.Deserialize<List<WhatsAppInternalNote>>(session.InternalNotesJson, WhatsAppCommercialDraft.JsonOptions) ?? [], orderDate);
+            JsonSerializer.Deserialize<List<WhatsAppInternalNote>>(session.InternalNotesJson, WhatsAppCommercialDraft.JsonOptions) ?? [],
+            orderInfo?.Date, takenOrderId);
     }
     private async Task EnrichCommercialSummariesAsync(IReadOnlyList<WhatsAppConversationDto> conversations, CancellationToken ct)
     {

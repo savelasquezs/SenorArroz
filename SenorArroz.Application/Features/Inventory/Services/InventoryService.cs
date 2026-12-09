@@ -88,6 +88,68 @@ public sealed class InventoryService(
     public Task ConsumeOrderAsync(Order order, string operationKey, CancellationToken ct)
         => ExecuteMutationAsync(() => ConsumeOrderCoreAsync(order, operationKey, ct), ct);
 
+    public async Task<bool> TryReserveAddedProductAsync(Order order, Product product, int quantity, string operationKey, CancellationToken ct)
+    {
+        var existing = await db.OrderInventoryAllocations.Where(x => x.OrderId == order.Id).ToArrayAsync(ct);
+        var snapshot = existing.Where(x => x.ProductId == product.Id).ToArray();
+        if (!product.InventoryEnabled && snapshot.Length == 0) return true;
+        var quantities = order.OrderDetails.GroupBy(x => x.ProductId)
+            .ToDictionary(g => g.Key, g => g.Sum(d => d.Quantity));
+        var changes = new List<(OrderInventoryAllocation Allocation, decimal Quantity)>();
+        if (snapshot.Length > 0)
+        {
+            var ordered = quantities.GetValueOrDefault(product.Id);
+            if (ordered <= 0 || snapshot.Any(x => x.ConsumedQuantity > 0)) return false;
+            changes.AddRange(snapshot.Select(x => (x, x.BaseQuantity * quantity / ordered)));
+        }
+        else
+        {
+            if (existing.Length != 0) quantities.Clear();
+            quantities[product.Id] = quantities.GetValueOrDefault(product.Id) + quantity;
+            var ids = quantities.Keys.ToArray();
+            var tracked = await db.Products.Where(x => ids.Contains(x.Id) && x.InventoryEnabled)
+                .ToDictionaryAsync(x => x.Id, x => x.InventoryControlMode, ct);
+            var requirements = (await db.ProductExpenseRequirements.Where(x => ids.Contains(x.ProductId)).ToArrayAsync(ct))
+                .ToLookup(x => x.ProductId);
+            foreach (var item in tracked)
+            {
+                if (!requirements.Contains(item.Key)) return false;
+                changes.AddRange(requirements[item.Key].Select(recipe => (new OrderInventoryAllocation
+                {
+                    OrderId = order.Id, ProductId = item.Key, ExpenseId = recipe.ExpenseId, ControlMode = item.Value
+                }, recipe.BaseQuantity * quantities[item.Key])));
+            }
+        }
+
+        var deferred = order.Type == OrderType.Reservation && order.PrepareAt > clock.UtcNow;
+        var locked = new List<(InventoryBalance Balance, decimal Quantity)>();
+        if (!deferred)
+        {
+            foreach (var group in changes.Where(x => x.Allocation.ControlMode == InventoryControlMode.Strict)
+                .GroupBy(x => x.Allocation.ExpenseId).OrderBy(x => x.Key))
+            {
+                var required = group.Sum(x => x.Allocation.BaseQuantity - x.Allocation.ReservedQuantity + x.Quantity);
+                var balance = await LockBalanceAsync(order.BranchId, group.Key, ct);
+                if (balance.QuantityOnHand - balance.QuantityReserved < required) return false;
+                locked.Add((balance, required));
+            }
+        }
+        foreach (var (allocation, additional) in changes)
+        {
+            allocation.BaseQuantity += additional;
+            if (!deferred && allocation.ControlMode == InventoryControlMode.Strict)
+                allocation.ReservedQuantity = allocation.BaseQuantity;
+            if (allocation.Id == 0) db.OrderInventoryAllocations.Add(allocation);
+        }
+        foreach (var (balance, reserved) in locked)
+        {
+            balance.QuantityReserved += reserved;
+            AddMovement(order.BranchId, balance.ExpenseId, InventoryMovementType.Reservation, 0, reserved,
+                balance.AverageUnitCost, operationKey, order.Id, createdById: order.TakenById);
+        }
+        return true;
+    }
+
     private async Task ConsumeOrderCoreAsync(Order order, string operationKey, CancellationToken ct)
     {
         if (await db.InventoryMovements.AnyAsync(x => x.OperationKey == operationKey, ct)) return;
@@ -97,6 +159,8 @@ public sealed class InventoryService(
             await SnapshotAndReserveAsync(order, false, $"{operationKey}:snapshot", ct);
             allocations = await db.OrderInventoryAllocations.Where(x => x.OrderId == order.Id && x.ConsumedQuantity == 0).ToArrayAsync(ct);
         }
+        if (allocations.Any(x => x.ControlMode == InventoryControlMode.Strict && x.ReservedQuantity < x.BaseQuantity))
+            await ReserveStrictAsync(order, $"{operationKey}:reserve", ct);
         var grouped = allocations.GroupBy(x => new { x.ExpenseId, x.ControlMode }).OrderBy(x => x.Key.ExpenseId);
         foreach (var group in grouped)
         {
@@ -540,12 +604,12 @@ public sealed class InventoryService(
 
     private async Task ReserveStrictAsync(Order order, string operationKey, CancellationToken ct)
     {
-        var allocations = await db.OrderInventoryAllocations.Where(x => x.OrderId == order.Id && x.ControlMode == InventoryControlMode.Strict && x.ReservedQuantity == 0 && x.ConsumedQuantity == 0).ToArrayAsync(ct);
+        var allocations = await db.OrderInventoryAllocations.Where(x => x.OrderId == order.Id && x.ControlMode == InventoryControlMode.Strict && x.ReservedQuantity < x.BaseQuantity && x.ConsumedQuantity == 0).ToArrayAsync(ct);
         var groups = allocations.GroupBy(x => x.ExpenseId).OrderBy(x => x.Key).ToArray();
         var locked = new List<(IGrouping<int, OrderInventoryAllocation> Group, InventoryBalance Balance, decimal Quantity)>(groups.Length);
         foreach (var group in groups)
         {
-            var quantity = group.Sum(x => x.BaseQuantity);
+            var quantity = group.Sum(x => x.BaseQuantity - x.ReservedQuantity);
             var balance = await LockBalanceAsync(order.BranchId, group.Key, ct);
             if (balance.QuantityOnHand - balance.QuantityReserved < quantity)
                 throw new BusinessException("No hay inventario suficiente para confirmar una o más bebidas");

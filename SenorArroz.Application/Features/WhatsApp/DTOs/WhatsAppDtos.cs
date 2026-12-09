@@ -252,6 +252,7 @@ public class WhatsAppMessageDto
     public string? BusinessReaction { get; set; }
     public bool DraftAddressApplied { get; set; }
     public bool DraftProductApplied { get; set; }
+    public WhatsAppTakenOrderChoiceDto? TakenOrderChoice { get; set; }
     public string Source { get; set; } = "api";
     public bool IsHistorical { get; set; }
     public int Id { get; set; }

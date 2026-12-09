@@ -90,6 +90,30 @@ public sealed class InventoryServiceTests
     }
 
     [Fact]
+    public async Task AddingProductToTakenOrder_reserves_only_extra_units_and_leaves_snapshot_intact_when_unavailable()
+    {
+        await using var db = Context(nameof(AddingProductToTakenOrder_reserves_only_extra_units_and_leaves_snapshot_intact_when_unavailable));
+        var product = new Product { Id = 1, Name = "Gaseosa", InventoryEnabled = true, InventoryControlMode = InventoryControlMode.Strict };
+        var order = new Order { Id = 1, BranchId = 1, Status = OrderStatus.Taken, Type = OrderType.Onsite,
+            OrderDetails = [new OrderDetail { ProductId = 1, Quantity = 2 }] };
+        var allocation = new OrderInventoryAllocation { OrderId = 1, ProductId = 1, ExpenseId = 1,
+            BaseQuantity = 2, ReservedQuantity = 2, ControlMode = InventoryControlMode.Strict };
+        var balance = new InventoryBalance { BranchId = 1, ExpenseId = 1, QuantityOnHand = 3, QuantityReserved = 2 };
+        db.AddRange(product, order, allocation, balance);
+        await db.SaveChangesAsync();
+
+        var service = Service(db);
+        Assert.False(await service.TryReserveAddedProductAsync(order, product, 2, "add:without-stock", default));
+        Assert.Equal(2, allocation.BaseQuantity);
+        Assert.True(await service.TryReserveAddedProductAsync(order, product, 1, "add:with-stock", default));
+        await db.SaveChangesAsync();
+        Assert.Equal(3, allocation.BaseQuantity);
+        Assert.Equal(3, allocation.ReservedQuantity);
+        Assert.Equal(3, balance.QuantityReserved);
+        Assert.Equal(1, (await db.InventoryMovements.SingleAsync()).ReservedDelta);
+    }
+
+    [Fact]
     public async Task RecordingPurchase_IncreasesBalanceAndCalculatesWeightedCostOnce()
     {
         await using var db = Context(nameof(RecordingPurchase_IncreasesBalanceAndCalculatesWeightedCostOnce));
