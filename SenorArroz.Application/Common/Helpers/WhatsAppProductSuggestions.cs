@@ -239,6 +239,7 @@ public static class WhatsAppProductSuggestions
                 remaining = Regex.Replace(remaining, $@"\b(?:{Sizes})\b", " ");
 
             var capacity = Regex.Match(remaining, Capacity);
+            int? requestedCapacity = null;
             if (capacity.Success)
             {
                 var min = capacity.Groups["singlePortion"].Success ? 1 : Number(capacity.Groups["min"].Value);
@@ -246,9 +247,8 @@ public static class WhatsAppProductSuggestions
                 if (min is not > 0 || max is not > 0 || max < min) return Clarify("¿Para cuántas personas lo necesitas?");
                 if (size is null)
                 {
-                    size = min == max ? min switch { 1 => "personal", 2 => "duo", 3 => "trio", _ => null } : null;
-                    if (size is null)
-                        products = products.Where(p => p.ServesMin <= min && p.ServesMax >= max).ToArray();
+                    requestedCapacity = min;
+                    products = products.Where(p => p.ServesMin <= min && p.ServesMax >= max).ToArray();
                 }
                 remaining = remaining.Remove(capacity.Index, capacity.Length).Insert(capacity.Index, " ");
             }
@@ -260,6 +260,8 @@ public static class WhatsAppProductSuggestions
                 if (products.Length == 0)
                     return Clarify($"¿Me confirmas la presentación? El precio de $ {unitPrice.ToString("N0", Colombian)} no coincide con el catálogo.");
             }
+            if (requestedCapacity is int people && products.Any(p => p.ServesMin == people))
+                products = products.Where(p => p.ServesMin == people).ToArray();
             if (sizes.Length == 0 && !capacity.Success && expectedPrice is null)
                 return Clarify(variants.Length > 1 && products.Select(WithChicharron).Distinct().Count() > 1
                     ? "¿Qué tamaño prefieres y lo quieres con o sin chicharrón?" : "¿Qué tamaño prefieres?");

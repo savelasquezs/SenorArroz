@@ -116,13 +116,23 @@ public sealed partial class WhatsAppOperationalBranchTests
     [InlineData("ropa vieja para dos", 20, 0)]
     [InlineData("ropa vieja para 3", 21, 22)]
     [InlineData("ropa vieja dúo para 3", 20, 0)]
+    [InlineData("ropa vieja de $19.000 para 2 personas", 19, 0)]
     [InlineData("paisa familiar", 23, 24)]
-    public void Suggestions_use_the_requested_size_or_house_portion_defaults(string text, int first, int second)
+    public void Suggestions_use_the_requested_size_price_or_catalog_capacity(string text, int first, int second)
     {
         var match = Assert.Single(WhatsAppProductSuggestions.Find(text, SuggestionCatalog));
         if (second == 0) Assert.Equal(first, match.Product?.Id);
         else Assert.Equal(new[] { first, second }, match.Offer!.Products.Select(p => p.Id));
         Assert.Equal(1, match.Quantity);
+    }
+
+    [Fact]
+    public void Suggestions_follow_catalog_capacity_when_the_menu_changes()
+    {
+        var catalog = SuggestionCatalog.Where(p => p.Id is 19 or 20)
+            .Select(p => p.Id == 20 ? p with { ServesMin = 3, ServesMax = 4 } : p).ToArray();
+        var match = Assert.Single(WhatsAppProductSuggestions.Find("Ropa Vieja para dos personas", catalog));
+        Assert.Equal(19, match.Product?.Id);
     }
 
     [Fact]
@@ -196,6 +206,15 @@ public sealed partial class WhatsAppOperationalBranchTests
     [InlineData(null, null, "Porción de ropa vieja", 1, 19000, 21000)]
     [InlineData(null, null, "¿Cuánto cuesta una porción de ropa vieja?", 1, 19000, 21000)]
     [InlineData(null, null, "Una porción de arroz paisa", 1, 18000, 20000)]
+    [InlineData(null, null, "Ropa Vieja para 1 persona", 1, 19000, 21000)]
+    [InlineData(null, null, "Ropa Vieja para 2 personas", 1, 33000, 37000)]
+    [InlineData(null, null, "Ropa Vieja para 3 personas", 1, 44000, 50000)]
+    [InlineData(null, null, "Ropa Vieja para 4 personas", 1, 44000, 50000)]
+    [InlineData(null, null, "Ropa Vieja para 6 personas", 1, 58000, 66000)]
+    [InlineData(null, null, "Ropa Vieja para 8 personas", 1, 61000, 66000)]
+    [InlineData(null, null, "Ropa Vieja para 9 personas", 1, 61000, 66000)]
+    [InlineData(null, null, "Ropa Vieja de 7 a 8 porciones", 1, 61000, 66000)]
+    [InlineData("Ropa Vieja", null, "para ocho personas", 1, 61000, 66000)]
     [InlineData(null, null, "Ropa vieja\n1porción", 1, 19000, 21000)]
     [InlineData("Ropa Vieja", null, "1porción", 1, 19000, 21000)]
     [InlineData("Una porción", "¿Cuál arroz prefieres?", "Ropa Vieja", 1, 19000, 21000)]
@@ -232,8 +251,10 @@ public sealed partial class WhatsAppOperationalBranchTests
                 Price = 66000, ServesPeopleMin = 5, ServesPeopleMax = 6 },
             new Product { Id = 29, CategoryId = 4, CommercialProfileId = 5, Name = "Arroz ropa vieja con chicharrón Personal",
                 Price = 21000, ServesPeopleMin = 1, ServesPeopleMax = 2 },
-            new Product { Id = 30, CategoryId = 4, CommercialProfileId = 6, Name = "Arroz paisa Personal", Price = 18000 },
-            new Product { Id = 31, CategoryId = 4, CommercialProfileId = 7, Name = "Arroz paisa con chicharrón Personal", Price = 20000 });
+            new Product { Id = 30, CategoryId = 4, CommercialProfileId = 6, Name = "Arroz paisa Personal",
+                Price = 18000, ServesPeopleMin = 1, ServesPeopleMax = 2 },
+            new Product { Id = 31, CategoryId = 4, CommercialProfileId = 7, Name = "Arroz paisa con chicharrón Personal",
+                Price = 20000, ServesPeopleMin = 1, ServesPeopleMax = 2 });
         var at = new DateTime(2026, 12, 6, 15, 0, 0, DateTimeKind.Utc);
         if (first is not null)
             db.WhatsAppMessages.Add(new WhatsAppMessage { Id = 91, ConversationId = 11, Direction = WhatsAppMessageDirection.Inbound, Timestamp = at, TextBody = first });
