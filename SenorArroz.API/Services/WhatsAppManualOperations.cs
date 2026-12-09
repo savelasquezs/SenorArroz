@@ -283,11 +283,19 @@ public sealed partial class WhatsAppManualOperations : ControllerBase
             return Forbid();
         var session = await _db.WhatsAppCommerceSessions.AsNoTracking()
             .Where(x => x.ConversationId == conversationId).OrderByDescending(x => x.Id).FirstOrDefaultAsync(ct);
-        if (session?.Status != "active" || session.Id != request.SessionId || session.Version != request.ExpectedVersion
+        if (session is null || session.Id != request.SessionId || session.Version != request.ExpectedVersion
             || conversation.AttentionRevision != request.AttentionVersion)
             return Conflict(ApiResponse<WhatsAppMessageDto[]>.ErrorResponse("El pedido o su atención cambió. Revisa el borrador."));
 
-        var order = WhatsAppCommercialDraft.Read(session, conversation);
+        var taken = productGroupId.HasValue && request.TakenOrderId is int orderId
+            ? await WhatsAppCommercialDraft.TakenOrder(_db, session, conversationId).AsNoTracking()
+                .SingleOrDefaultAsync(o => o.Id == orderId, ct)
+            : null;
+        if ((request.TakenOrderId.HasValue || session.Status != "active") && taken is null)
+            return Conflict(ApiResponse<WhatsAppMessageDto[]>.ErrorResponse("El pedido cambió o dejó de estar tomado. Revisa antes de enviar."));
+        if (taken is not null) OrderAccessRules.EnsureAccess(taken, _currentUser, _branchContext);
+        var order = taken is null ? WhatsAppCommercialDraft.Read(session, conversation)
+            : new CreateOrderDto { BranchId = taken.BranchId, CustomerId = taken.CustomerId, Type = taken.Type ?? OrderType.Onsite };
         if (order.BranchId <= 0 || !await _db.Branches.AnyAsync(x => x.Id == order.BranchId && x.IsActive, ct))
             return Invalid("Elige primero la sucursal que prepara el pedido.");
         if (!await IsServiceWindowOpenAsync(conversation, ct))
@@ -299,29 +307,30 @@ public sealed partial class WhatsAppManualOperations : ControllerBase
         if (productGroupId.HasValue)
         {
             var source = request.ProductChoiceSource;
+            var priceChoices = productGroupId == WhatsAppProductSuggestions.PriceChoiceGroupId;
+            if (priceChoices && source?.OptionProductIds is not { Length: > 0 })
+                return Invalid("Vuelve a preparar las opciones del mensaje.");
             WhatsAppProductSuggestions.ChoiceOffer? offer = null;
             var quantity = 1;
             if (source is not null)
             {
-                var text = await _db.WhatsAppMessages.AsNoTracking()
-                    .Where(x => x.Id == source.MessageId && x.ConversationId == conversationId
-                        && x.Direction == WhatsAppMessageDirection.Inbound && x.Type == WhatsAppMessageType.Text
-                        && !x.IsHistorical && x.HiddenAt == null
-                        && x.AiProcessingError != WhatsAppCommercialDraft.ProductApplied && x.AiProcessingError != "order_product_unavailable")
-                    .Select(x => x.TextBody).SingleOrDefaultAsync(ct);
-                if (text is null || source.ChoiceIndex < 0) return Invalid("La sugerencia ya no está disponible.");
-                var catalog = await WhatsAppProductSuggestions.Catalog(_db.Products.Where(x =>
-                    StorefrontCommerceService.PublicRoles.Contains(x.Category.StorefrontRole))).ToListAsync(ct);
-                var match = WhatsAppProductSuggestions.Find(text, catalog).ElementAtOrDefault(source.ChoiceIndex);
+                if (source.ChoiceIndex < 0) return Invalid("La sugerencia ya no está disponible.");
+                var catalog = await WhatsAppProductSuggestions.Catalog(WhatsAppProductSuggestionSources.PublicCatalog(_db)).ToListAsync(ct);
+                var sources = await WhatsAppProductSuggestionSources.ReadAsync(_db, conversationId, [source.MessageId], catalog, ct);
+                if (!sources.TryGetValue(source.MessageId, out var context) || context.CartPayload is not null)
+                    return Invalid("La sugerencia ya no está disponible.");
+                var match = WhatsAppProductSuggestions.Find(context.Text, catalog).ElementAtOrDefault(source.ChoiceIndex);
                 offer = match?.Offer;
-                if (offer is null || offer.Products[0].GroupId != productGroupId || offer.Products[0].Id != source.ProductId)
+                if (offer is null || offer.GroupId != productGroupId || offer.Products[0].Id != source.ProductId)
                     return Invalid("Las presentaciones cambiaron. Vuelve a consultar el mensaje.");
                 var answerKey = WhatsAppCommercialDraft.SuggestedProductAnswerKey(session.Id, source);
                 if (await _db.WhatsAppMessages.AnyAsync(x => x.AgentDispatchKey == answerKey, ct))
                     return Invalid("El cliente ya eligió una opción para esta sugerencia.");
                 quantity = match!.Quantity;
             }
-            var catalogChoices = WhatsAppCommercialDraft.ChoiceCatalog(_db).Include(x => x.CommercialProfile).Where(x => x.Active);
+            var catalogChoices = priceChoices
+                ? WhatsAppProductSuggestionSources.PublicCatalog(_db).Where(x => x.Price == offer!.UnitPrice)
+                : WhatsAppCommercialDraft.ChoiceCatalog(_db).Include(x => x.CommercialProfile).Where(x => x.Active);
             var offeredIds = offer?.Products.Select(p => p.Id).ToArray();
             var products = await (offeredIds is null ? catalogChoices.Where(x => x.CommercialProfileId == productGroupId)
                 : catalogChoices.Where(x => offeredIds.Contains(x.Id))).OrderBy(x => x.Price)
@@ -335,8 +344,30 @@ public sealed partial class WhatsAppManualOperations : ControllerBase
                 products.RemoveAll(x => !available.Contains(x.Id));
             }
             if (products.Count == 0) return Invalid("No hay presentaciones disponibles para la sucursal que prepara.");
+
+            if (source?.OptionProductIds is not null
+                && (source.OptionProductIds.Length != products.Count
+                    || !products.Select(p => p.Id).ToHashSet().SetEquals(source.OptionProductIds)))
+                return Invalid("Cambió la disponibilidad de las opciones. Vuelve a preparar la pregunta.");
+
+            if (priceChoices)
+            {
+                var confirmed = source!.OptionProductIds!;
+                var byId = products.ToDictionary(p => p.Id);
+                var priceOptions = confirmed.Select(id =>
+                {
+                    var product = byId[id];
+                    var label = WhatsAppProductSuggestions.PriceChoiceLabel(product.Name);
+                    return new CommercialChoice(id, label, label, product.Name, label, product.Price);
+                }).ToArray();
+                return await SendChoicePromptAsync(conversation, session, order, setting, recipient,
+                    WhatsAppProductSuggestions.PriceChoiceQuestion(offer!.UnitPrice!.Value, quantity),
+                    "Ver opciones", priceOptions, productGroupId, ct, source, quantity, taken?.Id);
+            }
+
             var name = offer?.Name ?? products[0].CommercialProfile!.Name;
-            var body = quantity == 1 ? $"Elige una presentación de {name}." : $"Elige la presentación para {quantity} unidades de {name}.";
+            var body = offer?.IsChicharronPair == true ? WhatsAppProductSuggestions.ChicharronChoiceQuestion(name, quantity)
+                : quantity == 1 ? $"Elige una presentación de {name}." : $"Elige la presentación para {quantity} unidades de {name}.";
             var productOptions = products.Select(x => ProductChoice(x, x.CommercialProfile!.Name)).ToArray();
             if (offer?.ChicharronVariants == true)
             {
@@ -347,17 +378,18 @@ public sealed partial class WhatsAppManualOperations : ControllerBase
                 productOptions = presentations.Select(x =>
                 {
                     if (x.Presentation is not { } presentation) return ProductChoice(x.Product, x.Product.CommercialProfile!.Name);
-                    var variant = presentation.WithChicharron ? "Con chicharrón" : "Sin chicharrón";
+                    var variant = WhatsAppProductSuggestions.ChicharronLabel(presentation.WithChicharron);
                     var label = showSize ? $"{WhatsAppProductSuggestions.SizeLabel(presentation.Size)} · {variant.ToLowerInvariant()}" : variant;
                     var price = "$" + x.Product.Price.ToString("N0", CultureInfo.GetCultureInfo("es-CO"));
-                    return new CommercialChoice(x.Product.Id, label, label, price, $"{label} · {price}", x.Product.Price);
+                    return new CommercialChoice(x.Product.Id, label, label, price,
+                        WhatsAppProductSuggestions.ChoiceLabelWithPrice(label, x.Product.Price), x.Product.Price);
                 }).ToArray();
             }
             if (source is not null && productOptions.Length <= 3
                 && productOptions.Any(x => x.ButtonLabel != x.Preview) && productOptions.All(x => x.ButtonLabel.Length <= 20))
                 body += "\n" + string.Join("\n", productOptions.Select(option => option.Preview));
             return await SendChoicePromptAsync(conversation, session, order, setting, recipient,
-                body, "Ver opciones", productOptions, productGroupId, ct, source, quantity);
+                body, "Ver opciones", productOptions, productGroupId, ct, source, quantity, taken?.Id);
         }
 
         if (order.Type is not (OrderType.Delivery or OrderType.Reservation)) return Invalid("El pedido no requiere una dirección.");
@@ -418,8 +450,10 @@ public sealed partial class WhatsAppManualOperations : ControllerBase
         WhatsAppConversation conversation, WhatsAppCommerceSession session,
         CreateOrderDto order, ConversationChannelCredentials setting,
         string recipient, string body, string listButton, CommercialChoice[] options, int? productGroupId, CancellationToken ct,
-        WhatsAppProductChoiceSourceDto? source = null, int quantity = 1)
+        WhatsAppProductChoiceSourceDto? source = null, int quantity = 1, int? takenOrderId = null)
     {
+        if (takenOrderId.HasValue)
+            body = $"Tu pedido #{takenOrderId} ya fue tomado. Agregaremos la opción que elijas.\n\n{body}";
         var prefix = productGroupId.HasValue ? WhatsAppCommercialDraft.ProductChoicePrefix : WhatsAppCommercialDraft.AddressChoicePrefix;
         var scope = WhatsAppCommercialDraft.ChoiceScope(prefix, productGroupId, source);
         var requestId = Guid.NewGuid();
@@ -450,7 +484,7 @@ public sealed partial class WhatsAppManualOperations : ControllerBase
                 order.CustomerId, order.BranchId, order.Type, order.AddressId,
                 AddressIds: productGroupId.HasValue ? null : group.Select(x => x.Id).ToArray(),
                 ProductGroupId: productGroupId, ProductPrices: productGroupId.HasValue ? group.ToDictionary(x => x.Id, x => x.Price) : null,
-                ProductChoiceSource: source, Quantity: quantity);
+                ProductChoiceSource: source, Quantity: quantity, TakenOrderId: takenOrderId);
             var message = new WhatsAppMessage
             {
                 ConversationId = conversation.Id,

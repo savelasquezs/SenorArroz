@@ -23,7 +23,15 @@ public static class WhatsAppCommercialDraft
     public sealed record ChoicePrompt(Guid RequestId, int SessionId, long AttentionRevision, int? CustomerId,
         int BranchId, OrderType OrderType, int? PreviousAddressId, int[]? AddressIds = null,
         int? ProductGroupId = null, Dictionary<int, int>? ProductPrices = null,
-        WhatsAppProductChoiceSourceDto? ProductChoiceSource = null, int Quantity = 1);
+        WhatsAppProductChoiceSourceDto? ProductChoiceSource = null, int Quantity = 1, int? TakenOrderId = null);
+
+    public static IQueryable<Order> TakenOrder(IApplicationDbContext db, WhatsAppCommerceSession? session, int conversationId)
+    {
+        var orderId = session is { Status: "completed", CommercialStatus: "order_taken" } ? session.OrderId : null;
+        return db.Orders.Where(o => o.Id == orderId && o.WhatsAppConversationId == conversationId && o.Status == OrderStatus.Taken
+            && !db.ElectronicInvoiceDocuments.Any(d => d.OrderId == o.Id && d.Kind == "invoice"
+                && (d.Status == "pending" || d.Status == "processing" || d.Status == "verifying" || d.Status == "issued")));
+    }
 
     public static string? ChoicePrefix(string? id) =>
         id?.StartsWith(AddressChoicePrefix, StringComparison.Ordinal) == true ? AddressChoicePrefix

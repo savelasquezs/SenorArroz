@@ -51,7 +51,9 @@ public sealed partial class WhatsAppOperationalBranchTests
         new(21, "Arroz ropa vieja Trío", "Ropa Vieja", "rice", null, 3, 4, 44000),
         new(22, "Arroz ropa vieja con chicharrón Trío", "Ropa Vieja Chich", "rice", null, 3, 4, 50000),
         new(23, "Arroz paisa Familiar", "Paisa", "rice", "Familiar", 5, 6, 53000),
-        new(24, "Arroz paisa con chicharrón Familiar", "Paisa Chich", "rice", "Familiar", 5, 6, 61000)
+        new(24, "Arroz paisa con chicharrón Familiar", "Paisa Chich", "rice", "Familiar", 5, 6, 61000),
+        new(25, "Arroz ropa vieja Familiar", "Ropa Vieja", "rice", "Familiar", 5, 6, 58000),
+        new(26, "Arroz carbonara Familiar", "Carbonara", "rice", "Familiar", 5, 6, 58000)
     ];
 
     [Theory]
@@ -72,6 +74,19 @@ public sealed partial class WhatsAppOperationalBranchTests
     [InlineData("Manzana litro y medio", 15, 1)]
     [InlineData("manzana personal", 16, 1)]
     [InlineData("2 Hit mango de 1 litro", 17, 2)]
+    [InlineData("un arroz ropa vieja de 58000", 25, 1)]
+    [InlineData("2 arroces ropa vieja de $58.000", 25, 2)]
+    [InlineData("ropa vieja de 58,000", 25, 1)]
+    [InlineData("ropa vieja de 58 mil", 25, 1)]
+    [InlineData("ropa vieja trío de 50mil", 22, 1)]
+    [InlineData("Arroz ropa vieja con chicharrón\nDe 50.000\nCalle 20 #12-30", 22, 1)]
+    [InlineData("Arroz ropa vieja con chicharrón\nTrío 50.000\nCalle 20 #12-30", 22, 1)]
+    [InlineData("ropa vieja súper\ncon chicharrón", 1, 1)]
+    [InlineData("paisa familiar de $61.000", 24, 1)]
+    [InlineData("el de 50 mil", 22, 1)]
+    [InlineData("quiero dos arroces de $50.000", 22, 2)]
+    [InlineData("¿Me das el de 50.000?", 22, 1)]
+    [InlineData("arroz de 31mil", 3, 1)]
     public void Suggestions_match_catalog_product_and_order_quantity(string input, int productId, int quantity)
     {
         var match = Assert.Single(WhatsAppProductSuggestions.Find(input, SuggestionCatalog));
@@ -140,8 +155,104 @@ public sealed partial class WhatsAppOperationalBranchTests
     [InlineData("Manzana personal de litro y medio")]
     [InlineData("una Coca Cola 1.5 L o 400 ml")]
     [InlineData("2 Hit de un litro")]
+    [InlineData("ropa vieja familiar con chicharrón de 58000")]
+    [InlineData("ropa vieja de máximo 58000")]
+    [InlineData("ropa vieja con domicilio de 58000")]
+    [InlineData("el de 58 mil")]
+    [InlineData("$50.000")]
+    [InlineData("pago con $50.000")]
+    [InlineData("el total es 50.000")]
     public void Suggestions_leave_unclear_orders_to_the_cashier(string input)
         => Assert.DoesNotContain(WhatsAppProductSuggestions.Find(input, SuggestionCatalog), m => m.Product is not null && m.Reply is null);
+
+    [Theory]
+    [InlineData("ropa vieja súper", "con chicharrón", 1)]
+    [InlineData("un ropa vieja con chicharrón", "Trío", 22)]
+    [InlineData("un ropa vieja con chicharrón", "Trío 50.000", 22)]
+    [InlineData("ropa vieja", "el de 58 mil", 25)]
+    [InlineData("ropa vieja", "58000", 25)]
+    public void Suggestions_complete_the_same_rice_from_a_followup(string initial, string continuation, int productId)
+    {
+        var merged = WhatsAppProductSuggestions.CompleteRice(initial, continuation, SuggestionCatalog);
+        Assert.NotNull(merged);
+        Assert.Equal(productId, Assert.Single(WhatsAppProductSuggestions.Find(merged, SuggestionCatalog)).Product?.Id);
+        Assert.Null(WhatsAppProductSuggestions.CompleteRice(initial, "y un paisa dúo", SuggestionCatalog));
+        Assert.Null(WhatsAppProductSuggestions.CompleteRice(initial, "mejor sin chicharrón", SuggestionCatalog));
+    }
+
+    [Theory]
+    [InlineData("Familiar", null, "Ropa Vieja", 1, 58000, 66000)]
+    [InlineData("Ropa Vieja", null, "2 porciones", 1, 33000, 37000)]
+    [InlineData("Ropa Vieja", null, "Súper", 5, 61000, 66000)]
+    [InlineData("Ropa Vieja", "¿Qué tamaño prefieres?", "Dúo", 6, 33000, 37000)]
+    [InlineData("Ropa Vieja", "¿Qué dirección tienes?", "Dúo", 1, null, null)]
+    [InlineData("Ropa Vieja", null, "Súper", 11, null, null)]
+    [InlineData(null, null, "¿Cuánto cuesta el Ropa Vieja Dúo?", 1, 33000, 37000)]
+    [InlineData("Ropa Vieja", null, "¿Cuánto vale el Dúo?", 1, 33000, 37000)]
+    public async Task Suggestions_prepare_chicharron_choices_from_the_same_order(
+        string? first, string? question, string body, int minutes, int? without, int? with)
+    {
+        await using var db = CreateDb();
+        await SeedCentralConversationAsync(db, 1, 7);
+        db.ProductCategories.Add(new ProductCategory { Id = 4, BranchId = 1, Name = "Arroces", StorefrontRole = "rice" });
+        db.CommercialProfiles.Add(new CommercialProfile { Id = 4, BranchId = 1, Name = "Ropa Vieja" });
+        db.Products.AddRange(SuggestionCatalog.Where(p => p.Role == "rice" && p.Name.Contains("ropa vieja"))
+            .Select(p => new Product { Id = p.Id, CategoryId = 4, CommercialProfileId = 4, Name = p.Name, Price = p.Price }));
+        db.Products.AddRange(
+            new Product { Id = 27, CategoryId = 4, CommercialProfileId = 4, Name = "Arroz ropa vieja con chicharrón Dúo", Price = 37000 },
+            new Product { Id = 28, CategoryId = 4, CommercialProfileId = 4, Name = "Arroz ropa vieja con chicharrón Familiar", Price = 66000 });
+        var at = new DateTime(2026, 12, 6, 15, 0, 0, DateTimeKind.Utc);
+        if (first is not null)
+            db.WhatsAppMessages.Add(new WhatsAppMessage { Id = 91, ConversationId = 11, Direction = WhatsAppMessageDirection.Inbound, Timestamp = at, TextBody = first });
+        if (question is not null)
+            db.WhatsAppMessages.Add(new WhatsAppMessage { Id = 92, ConversationId = 11, Direction = WhatsAppMessageDirection.Outbound, Timestamp = at.AddSeconds(10), TextBody = question });
+        db.WhatsAppMessages.Add(new WhatsAppMessage { Id = 93, ConversationId = 11, Direction = WhatsAppMessageDirection.Inbound, Timestamp = at.AddMinutes(minutes), TextBody = body });
+        await db.SaveChangesAsync();
+        var response = Assert.IsType<OkObjectResult>(await CreateController(db).GetProductSuggestions(11, new([91, 93]), default));
+        var messages = Assert.IsType<ApiResponse<WhatsAppProductSuggestionsDto>>(response.Value).Data!.Messages;
+        var suggestion = messages.Single(x => x.MessageId == 93).Suggestions;
+        if (without is null)
+        {
+            Assert.Empty(suggestion);
+            return;
+        }
+        if (first is not null) Assert.Empty(messages.Single(x => x.MessageId == 91).Suggestions);
+        var choices = Assert.Single(suggestion);
+        Assert.Equal("choices", choices.Kind);
+        Assert.Equal(new[] { WhatsAppProductSuggestions.ChoiceLabelWithPrice("Sin chicharrón", without.Value),
+                WhatsAppProductSuggestions.ChoiceLabelWithPrice("Con chicharrón", with!.Value) },
+            choices.ChoiceOptions!.Select(option => option.Name));
+    }
+
+    [Fact]
+    public async Task Suggested_product_uses_latest_message_even_when_requested_alone()
+    {
+        await using var db = CreateDb();
+        await SeedCentralConversationAsync(db, 1, 7);
+        db.ProductCategories.Add(new ProductCategory { Id = 4, BranchId = 1, Name = "Arroces", StorefrontRole = "rice" });
+        db.Products.AddRange(
+            new Product { Id = 1, CategoryId = 4, Name = "Arroz ropa vieja con chicharrón Súper", Price = 84000 },
+            new Product { Id = 2, CategoryId = 4, Name = "Arroz ropa vieja Súper", Price = 73000 });
+        var timestamp = new DateTime(2026, 12, 6, 15, 0, 0, DateTimeKind.Utc);
+        db.WhatsAppMessages.AddRange(
+            new WhatsAppMessage { Id = 91, ConversationId = 11, Direction = WhatsAppMessageDirection.Inbound, Timestamp = timestamp, TextBody = "ropa vieja súper" },
+            new WhatsAppMessage { Id = 92, ConversationId = 11, Direction = WhatsAppMessageDirection.Inbound, Timestamp = timestamp.AddSeconds(4), TextBody = "con chicharrón" },
+            new WhatsAppMessage { Id = 93, ConversationId = 11, Direction = WhatsAppMessageDirection.Outbound, Timestamp = timestamp.AddSeconds(6), TextBody = "Con gusto" },
+            new WhatsAppMessage { Id = 94, ConversationId = 11, Direction = WhatsAppMessageDirection.Inbound, Timestamp = timestamp.AddSeconds(8), TextBody = "sin chicharrón" });
+        await db.SaveChangesAsync();
+        var controller = CreateController(db);
+
+        var full = Assert.IsType<ApiResponse<WhatsAppProductSuggestionsDto>>(Assert.IsType<OkObjectResult>(
+            await controller.GetProductSuggestions(11, new([91, 92, 94]), default)).Value).Data!;
+        Assert.Empty(full.Messages.Single(m => m.MessageId == 91).Suggestions);
+        Assert.Empty(full.Messages.Single(m => m.MessageId == 94).Suggestions);
+        var standalone = Assert.IsType<ApiResponse<WhatsAppProductSuggestionsDto>>(Assert.IsType<OkObjectResult>(
+            await controller.GetProductSuggestions(11, new([92]), default)).Value).Data!;
+        var suggestion = Assert.Single(Assert.Single(standalone.Messages).Suggestions);
+        Assert.Equal(1, suggestion.ProductId);
+        Assert.Equal(84000, suggestion.UnitPrice);
+        Assert.Equal(suggestion, Assert.Single(full.Messages.Single(m => m.MessageId == 92).Suggestions));
+    }
 
     [Fact]
     public async Task Suggested_product_save_checks_owner_price_stock_preparing_branch_and_duplicate()
@@ -268,13 +379,19 @@ public sealed partial class WhatsAppOperationalBranchTests
         Assert.Equal(shortcut, WhatsAppCommercialDraft.ProductChoiceShortcut(name, isRice));
 
     [Theory]
-    [InlineData("Arroz Paisa", 5, false, false)]
-    [InlineData("Papas a la francesa", 2, false, false)]
-    [InlineData("Yuca", 2, false, false)]
-    [InlineData("Arroz Paisa", 5, true, false)]
-    [InlineData("Ropa Vieja", 2, false, true)]
-    [InlineData("Ropa Vieja", 2, true, true)]
-    public async Task Product_choices_use_catalog_prices_and_apply_once_to_the_active_draft(string name, int count, bool priceChanged, bool contextual)
+    [InlineData("Arroz Paisa", 5, false, false, false, false)]
+    [InlineData("Papas a la francesa", 2, false, false, false, false)]
+    [InlineData("Yuca", 2, false, false, false, false)]
+    [InlineData("Arroz Paisa", 5, true, false, false, false)]
+    [InlineData("Ropa Vieja", 2, false, true, false, false)]
+    [InlineData("Ropa Vieja", 2, true, true, false, false)]
+    [InlineData("Ropa Vieja", 2, false, true, true, false)]
+    [InlineData("Ropa Vieja", 2, true, true, true, false)]
+    [InlineData("Ropa Vieja", 2, false, true, false, true)]
+    [InlineData("Ropa Vieja", 2, false, true, true, true)]
+    [InlineData("Ropa Vieja", 2, true, true, true, true)]
+    public async Task Product_choices_use_catalog_prices_and_apply_once_to_the_target(
+        string name, int count, bool priceChanged, bool contextual, bool priceOffer, bool taken)
     {
         const int groupId = 3;
         const string recipient = "573121234567";
@@ -285,19 +402,23 @@ public sealed partial class WhatsAppOperationalBranchTests
         conversation.LastCustomerMessageAt = DateTime.UtcNow;
         db.CommercialProfiles.Add(new CommercialProfile { Id = groupId, BranchId = 1, Name = name });
         var isRice = count == 5;
-        const string selectedVariant = "Arroz ropa vieja con chicharrón Súper";
+        var selectedVariant = priceOffer ? "Arroz carbonara Familiar" : "Arroz ropa vieja con chicharrón Súper";
+        var firstPrice = priceOffer ? 58000 : contextual ? 77000 : 5000;
+        var selectedPrice = priceOffer ? 58000 : contextual ? 84000 : 10000;
+        var choiceGroup = priceOffer ? WhatsAppProductSuggestions.PriceChoiceGroupId : groupId;
+        const int orderId = 351;
         db.ProductCategories.Add(new ProductCategory { Id = 4, BranchId = 1, Name = name,
             StorefrontRole = isRice || contextual ? "rice" : "addition" });
         if (contextual)
         {
-            db.CommercialProfiles.Add(new CommercialProfile { Id = groupId + 1, BranchId = 1, Name = "Ropa Vieja Chich" });
+            db.CommercialProfiles.Add(new CommercialProfile { Id = groupId + 1, BranchId = 1, Name = priceOffer ? "Carbonara" : "Ropa Vieja Chich" });
             db.Products.AddRange(
-                new Product { Id = 1, CategoryId = 4, CommercialProfileId = groupId, Name = "Arroz ropa vieja Súper",
-                    Price = 77000, ServesPeopleMin = 7, ServesPeopleMax = 9 },
+                new Product { Id = 1, CategoryId = 4, CommercialProfileId = groupId, Name = priceOffer ? "Arroz ropa vieja Familiar" : "Arroz ropa vieja Súper",
+                    Price = firstPrice, ServesPeopleMin = 7, ServesPeopleMax = 9 },
                 new Product { Id = 2, CategoryId = 4, CommercialProfileId = groupId + 1, Name = selectedVariant,
-                    Price = 84000, ServesPeopleMin = 7, ServesPeopleMax = 9 });
+                    Price = selectedPrice, ServesPeopleMin = 7, ServesPeopleMax = 9 });
             db.WhatsAppMessages.Add(new WhatsAppMessage { Id = 91, ConversationId = 11, Direction = WhatsAppMessageDirection.Inbound,
-                TextBody = "Dos cajas de 7 porciones ropa vieja" });
+                TextBody = priceOffer ? "Dos de $58.000" : "Dos cajas de 7 porciones ropa vieja" });
         }
         else
         {
@@ -321,14 +442,17 @@ public sealed partial class WhatsAppOperationalBranchTests
                 optionId = rows[1].Id;
                 return new(true, "product-prompt", null);
             });
-        cloud.Setup(x => x.SendReplyButtonsMessageAsync("phone", "token", recipient, It.Is<string>(body => body.Contains(name)),
+        cloud.Setup(x => x.SendReplyButtonsMessageAsync("phone", "token", recipient, It.Is<string>(body => body.Contains(priceOffer ? "$58.000" : name)),
             It.IsAny<IReadOnlyList<WhatsAppReplyButton>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((string _, string _, string _, string body, IReadOnlyList<WhatsAppReplyButton> buttons, CancellationToken _) =>
             {
                 Assert.False(isRice);
                 Assert.Equal(2, buttons.Count);
-                Assert.Equal(contextual ? "Con chicharrón" : "Tamaño 2 · $10.000", buttons[1].Title);
-                if (contextual)
+                if (taken) Assert.Contains($"pedido #{orderId} ya fue tomado", body);
+                Assert.Equal(priceOffer ? "Carbonara Familiar" : contextual ? "Con chicharrón" : "Tamaño 2 · $10.000", buttons[1].Title);
+                if (priceOffer)
+                    Assert.Equal("Ropa Vieja Familiar", buttons[0].Title);
+                else if (contextual)
                 {
                     Assert.Equal("Sin chicharrón", buttons[0].Title);
                     Assert.Contains("Ropa Vieja · Súper", body);
@@ -347,10 +471,33 @@ public sealed partial class WhatsAppOperationalBranchTests
         {
             SessionId = draft.SessionId, ExpectedVersion = draft.Version,
             Order = new() { BranchId = 2, Type = OrderType.Delivery, Notes = "Mantener nota del cajero",
-                OrderDetails = [new() { ProductId = 1, Quantity = 3, UnitPrice = contextual ? 77000 : 5000 }] },
+                OrderDetails = [new() { ProductId = 1, Quantity = 3, UnitPrice = firstPrice }] },
             Editor = JsonSerializer.SerializeToElement(new { orderItems = new[] { new { productId = 1, quantity = 3 } } })
         }, default));
         var request = new WhatsAppDraftWriteDto { SessionId = saved.SessionId, ExpectedVersion = saved.Version };
+        var initialTotal = 3 * firstPrice + 1000;
+        if (taken)
+        {
+            if (!await db.Users.AnyAsync(x => x.Id == 7))
+                db.Users.Add(new User { Id = 7, BranchId = 1, Role = UserRole.Cashier });
+            var session = await db.WhatsAppCommerceSessions.SingleAsync(x => x.Id == saved.SessionId);
+            db.Orders.Add(new Order
+            {
+                Id = orderId, WhatsAppConversationId = 11, BranchId = 2, OriginBranchId = 1, TakenById = 7,
+                Type = OrderType.Delivery, Status = OrderStatus.Taken, Subtotal = firstPrice * 3, Total = initialTotal,
+                DeliveryFee = 3000, DiscountTotal = 2000, PaidInStoreCashAmount = 10000,
+                Notes = "Mantener nota del cajero",
+                OrderDetails = [new OrderDetail { ProductId = 1, Quantity = 3, UnitPrice = firstPrice,
+                    Subtotal = firstPrice * 3 - 2000, Discount = 2000 }]
+            });
+            session.Status = "completed";
+            session.CommercialStatus = "order_taken";
+            session.OrderId = orderId;
+            await db.SaveChangesAsync();
+            Assert.Equal(orderId, DraftPayload(await controller.GetCommercialDraft(11, default)).TakenOrderId);
+            Assert.IsType<ConflictObjectResult>((await controller.SendCommercialProductChoices(11, choiceGroup, request, default)).Result);
+            request.TakenOrderId = orderId;
+        }
         if (contextual)
         {
             var result = Assert.IsType<OkObjectResult>(await controller.GetProductSuggestions(11, new([91]), default));
@@ -358,10 +505,17 @@ public sealed partial class WhatsAppOperationalBranchTests
             var offer = Assert.Single(Assert.Single(suggestions.Messages).Suggestions);
             Assert.Equal("choices", offer.Kind);
             Assert.Equal(2, offer.Quantity);
-            Assert.Equal(groupId, offer.ChoiceGroupId);
-            request.ProductChoiceSource = new(91, offer.ChoiceIndex!.Value, offer.ProductId!.Value);
+            Assert.Equal(choiceGroup, offer.ChoiceGroupId);
+            if (priceOffer)
+            {
+                Assert.Equal(new[] { "Ropa Vieja Familiar", "Carbonara Familiar" }, offer.ChoiceOptions!.Select(option => option.Name));
+                request.ProductChoiceSource = new(91, offer.ChoiceIndex!.Value, offer.ProductId!.Value, [1]);
+                Assert.IsType<BadRequestObjectResult>((await controller.SendCommercialProductChoices(11, choiceGroup, request, default)).Result);
+            }
+            request.ProductChoiceSource = new(91, offer.ChoiceIndex!.Value, offer.ProductId!.Value,
+                offer.ChoiceOptions?.Select(option => option.ProductId).ToArray());
         }
-        var sent = await controller.SendCommercialProductChoices(11, groupId, request, default);
+        var sent = await controller.SendCommercialProductChoices(11, choiceGroup, request, default);
         Assert.IsType<OkObjectResult>(sent.Result);
         Assert.NotNull(optionId);
         if (priceChanged)
@@ -392,6 +546,28 @@ public sealed partial class WhatsAppOperationalBranchTests
         await processor.ProcessAsync(new WhatsAppWebhookEvent(), Payload("product-answer-1"), default);
         await processor.ProcessAsync(new WhatsAppWebhookEvent(), Payload("product-answer-2"), default);
         var loaded = DraftPayload(await controller.GetCommercialDraft(11, default));
+        if (taken)
+        {
+            Assert.Equal(saved.Version, loaded.Version);
+            Assert.Single(loaded.Order.OrderDetails);
+            var final = await db.Orders.Include(x => x.OrderDetails).SingleAsync(x => x.Id == orderId);
+            Assert.Equal(OrderStatus.Taken, final.Status);
+            Assert.Equal(initialTotal + (priceChanged ? 0 : selectedPrice * 2), final.Total);
+            Assert.Equal(3000, final.DeliveryFee);
+            Assert.Equal(2000, final.DiscountTotal);
+            Assert.Equal(10000, final.PaidInStoreCashAmount);
+            Assert.Equal(priceChanged ? 1 : 2, final.OrderDetails.Count);
+            var applied = await db.WhatsAppMessages.SingleAsync(x => x.WhatsAppMessageId == "product-answer-1");
+            Assert.Equal(priceChanged ? "order_product_unavailable" : WhatsAppCommercialDraft.ProductApplied, applied.AiProcessingError);
+            if (!priceChanged)
+            {
+                var chosen = Assert.Single(final.OrderDetails, x => x.ProductId == 2);
+                Assert.Equal(2, chosen.Quantity);
+                using var raw = JsonDocument.Parse(applied.RawPayload!);
+                Assert.Equal(final.Total, raw.RootElement.GetProperty("_posTakenOrderChoice").GetProperty("total").GetInt32());
+            }
+            return;
+        }
         Assert.Equal(saved.Version + (priceChanged ? 0 : 1), loaded.Version);
         Assert.Equal(2, loaded.Order.BranchId);
         Assert.Equal("Mantener nota del cajero", loaded.Order.Notes);
@@ -400,7 +576,7 @@ public sealed partial class WhatsAppOperationalBranchTests
         if (!priceChanged)
         {
             var chosen = loaded.Order.OrderDetails[1];
-            Assert.Equal((2, contextual ? 2 : 1, contextual ? 84000 : 10000), (chosen.ProductId, chosen.Quantity, chosen.UnitPrice));
+            Assert.Equal((2, contextual ? 2 : 1, selectedPrice), (chosen.ProductId, chosen.Quantity, chosen.UnitPrice));
             Assert.Equal(contextual ? selectedVariant : $"{name} 2", chosen.WhatsAppProductChoice?.Name);
             Assert.Equal(2, loaded.Editor!.Value.GetProperty("orderItems")[1].GetProperty("productId").GetInt32());
         }
