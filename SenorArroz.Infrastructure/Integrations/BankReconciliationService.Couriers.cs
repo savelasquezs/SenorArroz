@@ -42,17 +42,18 @@ public sealed partial class BankReconciliationService
 
     private async Task<bool> IsCourierAsync(Order order, WhatsAppMessage message, CancellationToken ct, bool requireShift = false)
     {
+        var messageTimestampUtc = AsUtc(message.Timestamp);
         var conversation = message.Conversation;
         if (order.Status != OrderStatus.Delivered || order.Type != OrderType.Delivery ||
             order.DeliveryManId is not int driverId || order.TenantId != conversation.TenantId ||
-            message.Timestamp < order.CreatedAt || Settings?.CourierLineId is not int lineId ||
+            messageTimestampUtc < order.CreatedAt || Settings?.CourierLineId is not int lineId ||
             conversation.BranchLineId != lineId || conversation.IsSupplier ||
             (conversation.OperationalBranchId ?? conversation.BranchId) != order.BranchId)
             return false;
 
         var times = order.GetStatusTimes();
         if (times.TryGetValue(Order.DeliveryManAssignedStatusTimeKey, out var assigned) &&
-            (assigned > message.Timestamp || times.TryGetValue("delivered", out var delivered) && assigned > delivered))
+            (assigned > messageTimestampUtc || times.TryGetValue("delivered", out var delivered) && assigned > delivered))
             return false;
 
         if (!await db.WhatsAppBranchSettings.AnyAsync(x => x.Id == lineId && x.IsActive &&
@@ -63,13 +64,13 @@ public sealed partial class BankReconciliationService
         if (contact?.Kind != WhatsAppOperationalContacts.Deliveryman) return false;
         if (contact.DeviceInstallationId is not string device)
             return contact.Id == driverId && (!requireShift || await db.DeliveryWorkSessions.AsNoTracking().AnyAsync(s =>
-                s.BranchId == order.BranchId && s.DeliverymanId == driverId && s.StartedAt <= message.Timestamp &&
-                (s.EndedAt ?? s.AutoCloseAt) > message.Timestamp, ct));
+                s.BranchId == order.BranchId && s.DeliverymanId == driverId && s.StartedAt <= messageTimestampUtc &&
+                (s.EndedAt ?? s.AutoCloseAt) > messageTimestampUtc, ct));
         if (contact.BranchId != order.BranchId) return false;
 
         var drivers = await db.DeliveryWorkSessions.AsNoTracking().Where(s => s.BranchId == order.BranchId &&
-            s.DeviceInstallationId == device && s.StartedAt <= message.Timestamp &&
-            (s.EndedAt ?? s.AutoCloseAt) > message.Timestamp && s.Deliveryman.Active)
+            s.DeviceInstallationId == device && s.StartedAt <= messageTimestampUtc &&
+            (s.EndedAt ?? s.AutoCloseAt) > messageTimestampUtc && s.Deliveryman.Active)
             .Select(s => s.DeliverymanId).Distinct().Take(2).ToArrayAsync(ct);
         return drivers is [var onDuty] && onDuty == driverId;
     }
@@ -80,7 +81,7 @@ public sealed partial class BankReconciliationService
         if (token is null || !MatchesOrderNumber(order.Id, token)) return false;
         if (token.Length > 3) return true;
 
-        var localDate = ColombiaTimeHelper.ConvertUtcToColombiaCalendarDate(message.Timestamp);
+        var localDate = ColombiaTimeHelper.ConvertUtcToColombiaCalendarDate(AsUtc(message.Timestamp));
         var from = ColombiaTimeHelper.ConvertColombiaToUtc(localDate.AddDays(-1));
         var until = ColombiaTimeHelper.ConvertColombiaToUtc(localDate.AddDays(1));
         if (order.CreatedAt < from || order.CreatedAt >= until) return false;
@@ -194,6 +195,11 @@ public sealed partial class BankReconciliationService
             ? new(unique.ConversationId, unique, false)
             : new(onShift[0].ConversationId, null, true);
     }
+
+    // Legacy WhatsApp timestamps store UTC without a time zone; do not shift them using the host's local zone.
+    private static DateTime AsUtc(DateTime value) => value.Kind == DateTimeKind.Local
+        ? value.ToUniversalTime()
+        : DateTime.SpecifyKind(value, DateTimeKind.Utc);
 
     private static bool Near(DateTime a, DateTime b) => (a - b).Duration() <= TimeSpan.FromMinutes(2);
 

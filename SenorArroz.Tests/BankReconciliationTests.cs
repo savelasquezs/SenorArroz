@@ -1115,6 +1115,64 @@ public sealed class BankReconciliationPostgreSqlTests
     }
 
     [BankReconciliationPostgreSqlFact]
+    public Task Personal_courier_legacy_timestamp_keeps_its_utc_instant_and_allows_batch_scan() =>
+        AssertLegacyCourierTimestampScanAsync(sharedPhone: false);
+
+    [BankReconciliationPostgreSqlFact]
+    public Task Shared_courier_legacy_timestamp_keeps_its_utc_instant_and_allows_batch_scan() =>
+        AssertLegacyCourierTimestampScanAsync(sharedPhone: true);
+
+    private static async Task AssertLegacyCourierTimestampScanAsync(bool sharedPhone)
+    {
+        await using var database = await CreateDatabaseAsync();
+        await using var db = database.Context();
+        await SeedAsync(db);
+        await SeedCourierAsync(db);
+        if (sharedPhone)
+        {
+            db.Set<DeliveryWorkPhone>().Add(new DeliveryWorkPhone { BranchId = 1,
+                Phone = "573000000002", DeviceInstallationId = "legacy-shift-test" });
+        }
+        else
+        {
+            // A personal phone requires a shift when the number is in a separate message.
+            await db.WhatsAppMessages.Where(m => m.Id == 30).ExecuteUpdateAsync(s =>
+                s.SetProperty(m => m.TextBody, "").SetProperty(m => m.WhatsAppMessageId, "legacy-courier-photo"));
+            db.WhatsAppMessages.Add(new WhatsAppMessage { Id = 31, ConversationId = 3,
+                Type = WhatsAppMessageType.Text, Direction = WhatsAppMessageDirection.Inbound,
+                TextBody = "Pedido 010", Timestamp = Now.AddSeconds(30),
+                RawPayload = "{\"context\":{\"id\":\"legacy-courier-photo\"}}" });
+        }
+        // A narrow window catches accidental conversion of stored UTC as local time.
+        db.DeliveryWorkSessions.Add(new DeliveryWorkSession { BranchId = 1, DeliverymanId = 2,
+            DeviceInstallationId = "legacy-shift-test", StartedAt = Now.AddMinutes(-1),
+            EndedAt = Now.AddMinutes(1), AutoCloseAt = Now.AddHours(3) });
+        await db.SaveChangesAsync();
+        await db.Database.ExecuteSqlRawAsync("ALTER TABLE whatsapp_message ALTER COLUMN timestamp TYPE timestamp without time zone USING timestamp AT TIME ZONE 'UTC'");
+        db.ChangeTracker.Clear();
+        var storedMessage = await db.WhatsAppMessages.AsNoTracking().SingleAsync(m => m.Id == 30);
+        Assert.Equal(DateTimeKind.Unspecified, storedMessage.Timestamp.Kind);
+        Assert.Equal(Now.Ticks, storedMessage.Timestamp.Ticks);
+        Assert.Equal(DateTimeKind.Utc, (await db.DeliveryWorkSessions.AsNoTracking().SingleAsync()).StartedAt.Kind);
+
+        using var http = new HttpClient();
+        var service = Service(db, http, automatic: false, courier: true);
+        var day = new DateOnly(2026, 12, 3);
+        Assert.False((await service.RequestRunAsync(1, day, default)).Scanned);
+        await service.ProcessAsync(default);
+        var result = await service.GetRunAsync(1, day, default);
+        Assert.True(result.Scanned);
+        Assert.True(result.CompletedStages >= 2);
+        var receipt = Assert.Single(await db.Set<BankPaymentReceipt>().AsNoTracking().ToListAsync());
+        Assert.Equal(30, receipt.MessageId);
+        Assert.Equal(2, receipt.ReceiptDeliverymanId);
+        Assert.False((await db.BankPayments.AsNoTracking().SingleAsync(p => p.Id == 10)).IsVerified);
+
+        await service.ProcessAsync(default);
+        Assert.Single(await db.Set<BankPaymentReceipt>().AsNoTracking().ToListAsync());
+    }
+
+    [BankReconciliationPostgreSqlFact]
     public async Task Administrator_can_reprocess_a_reopened_exact_match_and_cashier_cannot()
     {
         await using var database = await CreateDatabaseAsync();
