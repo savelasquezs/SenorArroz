@@ -71,7 +71,8 @@ internal static class WhatsAppProductSuggestionSources
         {
             var next = ordered[i];
             if (!crossedQuestion && current.CanSuggest && next.CanAsk && i + 1 < ordered.Length
-                && ordered[i + 1].CanSuggest && WhatsAppProductSuggestions.IsRiceClarification(next.Text))
+                && ordered[i + 1].CanSuggest && (WhatsAppProductSuggestions.IsRiceClarification(next.Text)
+                    || WhatsAppProductSuggestions.IsVariantContinuation(current.Text, next.Text, ordered[i + 1].Text, catalog)))
             {
                 crossedQuestion = true;
                 continue;

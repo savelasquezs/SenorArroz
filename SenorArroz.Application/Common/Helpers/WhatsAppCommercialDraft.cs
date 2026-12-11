@@ -23,7 +23,8 @@ public static class WhatsAppCommercialDraft
     public sealed record ChoicePrompt(Guid RequestId, int SessionId, long AttentionRevision, int? CustomerId,
         int BranchId, OrderType OrderType, int? PreviousAddressId, int[]? AddressIds = null,
         int? ProductGroupId = null, Dictionary<int, int>? ProductPrices = null,
-        WhatsAppProductChoiceSourceDto? ProductChoiceSource = null, int Quantity = 1, int? TakenOrderId = null);
+        WhatsAppProductChoiceSourceDto? ProductChoiceSource = null, int Quantity = 1, int? TakenOrderId = null,
+        string? KitchenNote = null);
 
     public static IQueryable<Order> TakenOrder(IApplicationDbContext db, WhatsAppCommerceSession? session, int conversationId)
     {

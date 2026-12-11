@@ -62,23 +62,24 @@ public partial class WhatsAppController
                     {
                         var availableProducts = offer.Products.Where(p => order.BranchId > 0 && CanAddSuggestedProduct(available, p.Id,
                             quantities[p.Id].Sum(x => (long)x.Quantity) + m.Quantity)).ToArray();
-                        var options = offer.UnitPrice.HasValue || offer.IsChicharronPair || taken is not null ? availableProducts.Select(p =>
+                        var question = WhatsAppProductSuggestions.ChoiceQuestion(offer, m.Quantity);
+                        var options = question is not null || taken is not null ? availableProducts.Select(p =>
                             new WhatsAppProductSuggestionOptionDto(p.Id, offer.IsChicharronPair
                                 ? WhatsAppProductSuggestions.ChoiceLabelWithPrice(WhatsAppProductSuggestions.ChicharronLabel(
                                     WhatsAppProductSuggestions.ChicharronPresentation(p)!.Value.WithChicharron), p.Price)
+                                : offer.Question is not null
+                                    ? WhatsAppProductSuggestions.ChoiceLabelWithPrice(WhatsAppProductSuggestions.PriceChoiceLabel(p.Name), p.Price)
                                 : WhatsAppProductSuggestions.PriceChoiceLabel(p.Name))).ToArray() : null;
-                        var question = offer.UnitPrice is int price ? WhatsAppProductSuggestions.PriceChoiceQuestion(price, m.Quantity)
-                            : offer.IsChicharronPair ? WhatsAppProductSuggestions.ChicharronChoiceQuestion(offer.Name, m.Quantity) : null;
                         return new WhatsAppProductSuggestionDto("choices", offer.Products[0].Id, offer.Name, m.Quantity, offer.UnitPrice,
-                            availableProducts.Length > 0, question, groupId, index, ChoiceOptions: options);
+                            availableProducts.Length > 0, question, groupId, index, ChoiceOptions: options, KitchenNote: m.KitchenNote);
                     }
                     return new WhatsAppProductSuggestionDto("clarify", null, offer.Name, m.Quantity, null, false,
                         $"¿Qué presentación de {offer.Name} prefieres?");
                 }
                 return new WhatsAppProductSuggestionDto(m.Clarification ? "clarify" : m.Reply is not null ? "reply" : "add",
-                    m.Product?.Id, m.Product?.Name, m.Quantity, m.Product?.Price,
+                    m.Product?.Id, m.Product?.Name ?? m.Label, m.Quantity, m.Product?.Price,
                     taken is null && m.Product is not null && order.BranchId > 0 && CanAddSuggestedProduct(available, m.Product.Id,
-                        quantities[m.Product.Id].Sum(x => (long)x.Quantity) + m.Quantity), m.Reply);
+                        quantities[m.Product.Id].Sum(x => (long)x.Quantity) + m.Quantity), m.Reply, KitchenNote: m.KitchenNote);
             }).ToArray())).ToArray();
         messages = await RecordProductSuggestionsAsync(conversationId, order.BranchId, messages, superseded, ct);
         return Ok(ApiResponse<WhatsAppProductSuggestionsDto>.SuccessResponse(new(order.BranchId, messages)));

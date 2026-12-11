@@ -12,7 +12,8 @@ public static class WhatsAppProductSuggestions
         int? ServesMin, int? ServesMax, int Price, int? GroupId = null);
     public const int PriceChoiceGroupId = 0;
 
-    public sealed record ChoiceOffer(string Name, CatalogProduct[] Products, bool ChicharronVariants = false, int? UnitPrice = null)
+    public sealed record ChoiceOffer(string Name, CatalogProduct[] Products, bool ChicharronVariants = false, int? UnitPrice = null,
+        string? Question = null)
     {
         public int? GroupId => UnitPrice.HasValue ? PriceChoiceGroupId
             : Products.All(p => p.GroupId.HasValue) ? Products[0].GroupId : null;
@@ -20,7 +21,8 @@ public static class WhatsAppProductSuggestions
             && ChicharronPresentation(Products[0]) is { } first && ChicharronPresentation(Products[1]) is { } second
             && first.Family == second.Family && first.Size == second.Size && first.WithChicharron != second.WithChicharron;
     }
-    public sealed record Match(CatalogProduct? Product, int Quantity, string? Reply, bool Clarification = false, ChoiceOffer? Offer = null);
+    public sealed record Match(CatalogProduct? Product, int Quantity, string? Reply, bool Clarification = false,
+        ChoiceOffer? Offer = null, string? KitchenNote = null, string? Label = null);
 
     public static IQueryable<CatalogProduct> Catalog(IQueryable<Product> products) =>
         products.AsNoTracking().Where(p => p.Active)
@@ -49,6 +51,14 @@ public static class WhatsAppProductSuggestions
     private static readonly Regex PresentationQuote = new($@"^¿?(?:cuanto\s+(?:vale|cuesta)|que\s+(?:precio|valor)\s+tiene)(?:\s+(?:el|la))?\s+{RicePresentation}[.?!\s]*$");
     private static readonly Regex SeparateRiceDetailLine = new($@"\r?\n(?=[ \t]*(?:{SpecificationPrice}|{RiceSpecification}|{PriceContinuation})(?:[ \t]*(?:cop|pesos))?[.!]?[ \t]*(?:\r?\n|$))");
     private static readonly Regex BeverageVolume = new(@"\b\d+ml\b");
+    private static readonly Regex OrderConfirmation = new(@"[\s,.;]*¿?\b(?:se puede|es posible|esta bien)\s*\?\s*$");
+    private static readonly Regex StreetAddress = new(@"\b(?:calle|carrera|cra\.?|cl\.?|transversal|diagonal|avenida)\s+\d[^\r\n]*");
+    private static readonly Regex KitchenInstruction = new(@"\b(?:sin\s+(?:cilantro|cebolla|ajo|salsa)|salsa\s+aparte)\b");
+    private static readonly Regex KitchenInstructionOnly = new($@"^{KitchenInstruction}(?:\s+(?:por favor|porfa))?[.!?\s]*$");
+    private static readonly Regex AbbreviatedPrice = new(@"\bde\s+\$?\s*(?<price>[1-9]\d)\b(?=\s*(?:(?:por favor|porfa|gracias)\b)?[.!?\s]*$)");
+    private static readonly Regex PriceWithoutFamily = new(@"^(?:el|la)\s+de\s+\$?\s*(?<price>[1-9]\d)\s*[.!?]*$");
+    private static readonly Regex OtherRiceSize = new($@"^otr[oa]\s+(?:arroz\s+)?(?<size>{RiceSpecification})[.!\s]*$");
+    private static readonly Regex PickupTime = new(@"[\s,.;]+¿?(?:(?:sera posible|puedo|podemos)\s+)?(?:pasar|recoger)(?:\s+a\s+recoger)?\s+(?<time>a\s+las\s+\d{1,2}(?::[0-5]\d)?(?:\s*[ap]\.?\s*m\.?)?(?:\s+en\s+punto)?)(?:\s+por\s+(?:ellos?|el pedido))?[.!?\s]*$");
     private static readonly CultureInfo Colombian = CultureInfo.GetCultureInfo("es-CO");
 
     public static IReadOnlyList<Match> Find(string text, IReadOnlyList<CatalogProduct> catalog)
@@ -58,10 +68,15 @@ public static class WhatsAppProductSuggestions
         if (Regex.IsMatch(normalized, Correction))
             return [];
 
+        var pickup = PickupTime.Match(normalized);
+        var pickupTomorrow = pickup.Success && Regex.IsMatch(normalized, @"\bmanana\b");
+        if (pickup.Success) normalized = normalized[..pickup.Index];
+        normalized = OrderConfirmation.Replace(normalized, "");
+        normalized = StreetAddress.Replace(normalized, "").Trim();
         if (FindPriceOnly(normalized, catalog) is { } byPrice) return [byPrice];
 
         var priceQuestion = Regex.IsMatch(normalized, PriceQuestion);
-        var riceQuestion = !priceQuestion && (text.Contains('?') || text.Contains('¿')
+        var riceQuestion = !priceQuestion && (normalized.Contains('?') || normalized.Contains('¿')
             || Regex.IsMatch(normalized, @"\b(?:tienen|tienes|hay|ingredientes|trae|contiene|opciones|recomiend\w*)\b"));
         if (riceQuestion && (!Regex.IsMatch(normalized, Capacity)
             || Regex.IsMatch(normalized, @"\b(?:ingredientes|trae|contiene|incluye\w*|cebolla|ajo|alerg\w*|combos?|domicilio|envio|direccion|pago)\b"))) return [];
@@ -75,26 +90,61 @@ public static class WhatsAppProductSuggestions
         var families = catalog.GroupBy(FamilyOf).Where(group => group.Key.Length > 0)
             .OrderByDescending(group => group.Key.Length).ToArray();
         var matches = new List<Match>();
-        foreach (var fragment in fragments)
+        foreach (var fragment in CompleteRiceFragments(fragments, families))
         {
             var match = FindFragment(fragment.Trim(), families, priceQuestion, riceQuestion);
             if (match is not null) matches.Add(match);
         }
         if (matches.Count == 0 && RiceWithoutFamily.IsMatch(normalized)) return [Clarify("¿Cuál arroz prefieres?")];
+        if (pickup.Success && matches.Any(m => m.Product?.Role == "rice" || m.Offer?.Products.Any(p => p.Role == "rice") == true))
+            matches.Add(new(null, 1, $"¿Confirmamos la recogida {(pickupTomorrow ? "mañana " : "")}{pickup.Groups["time"].Value}?",
+                Label: "Confirmar recogida"));
         return matches.GroupBy(m => (m.Product?.Id, m.Reply, m.Clarification,
             Offer: m.Offer is null ? null : string.Join(",", m.Offer.Products.Select(p => p.Id)))).Select(group =>
         {
             var first = group.First();
             if (first.Reply is not null) return first;
+            if (group.Select(m => m.KitchenNote).Distinct().Skip(1).Any())
+                return Clarify("¿Cuál de las unidades lleva la nota de cocina?");
             var total = group.Sum(m => (long)m.Quantity);
             return total <= 999 ? first with { Quantity = (int)total } : Clarify("¿Cuántas unidades quieres?");
         }).ToArray();
     }
 
+    private static IEnumerable<string> CompleteRiceFragments(string[] fragments,
+        IReadOnlyList<IGrouping<string, CatalogProduct>> catalog)
+    {
+        var rice = catalog.Where(group => group.Any(p => p.Role == "rice")).Select(group => group.Key).ToArray();
+        string? previous = null;
+        for (var i = 0; i < fragments.Length; i++)
+        {
+            var fragment = fragments[i].Trim();
+            if (fragment.Length == 0) continue;
+            if (previous is not null && OtherRiceSize.Match(fragment) is { Success: true } other)
+                fragment = $"{previous} {other.Groups["size"].Value}";
+            var families = rice.Where(family => Contains(fragment, family)).Take(2).ToArray();
+            previous = families.Length == 1 ? families[0] : null;
+            if (previous is not null && i + 1 < fragments.Length && MentionedSizes(fragment).Length == 0
+                && !Regex.IsMatch(fragment, Capacity) && PresentationOnly.IsMatch(fragments[i + 1].Trim()))
+                fragment += " " + fragments[++i].Trim();
+            while (previous is not null && i + 1 < fragments.Length && KitchenInstructionOnly.IsMatch(fragments[i + 1].Trim()))
+                fragment += " " + fragments[++i].Trim();
+            yield return fragment;
+        }
+    }
+
     private static Match? FindPriceOnly(string text, IReadOnlyList<CatalogProduct> catalog)
     {
         var selection = PriceOnlySelection.Match(text.TrimStart('¿', ' '));
-        if (!selection.Success) return null;
+        if (!selection.Success)
+        {
+            var abbreviated = PriceWithoutFamily.Match(text.TrimStart('¿', ' '));
+            if (!abbreviated.Success || ReadRicePrice(abbreviated.Groups["price"].Value + "mil") is not int abbreviatedPrice)
+                return null;
+            var options = catalog.Where(p => p.Price == abbreviatedPrice).OrderBy(p => p.Id).ToArray();
+            return options.Length > 0 ? new(null, 1, null, Offer: PriceOffer(abbreviatedPrice, options))
+                : Clarify("¿Qué producto buscas? No encuentro ese precio en el catálogo.");
+        }
         var rice = selection.Groups["rice"].Success;
         var quantity = selection.Groups["quantity"];
         var explicitChoice = selection.Groups["relation"].Success && (selection.Groups["article"].Success || quantity.Success);
@@ -115,9 +165,20 @@ public static class WhatsAppProductSuggestions
     private static ChoiceOffer PriceOffer(int price, CatalogProduct[] products) =>
         new($"Productos de ${price.ToString("N0", Colombian)}", products, UnitPrice: price);
 
-    public static string PriceChoiceQuestion(int price, int quantity) => quantity == 1
-        ? $"¿Cuál de estas opciones de ${price.ToString("N0", Colombian)} prefieres?"
-        : $"¿Cuál de estas opciones de ${price.ToString("N0", Colombian)} prefieres para las {quantity} unidades?";
+    public static string? ChoiceQuestion(ChoiceOffer offer, int quantity)
+    {
+        if (offer.Question is not null) return offer.Question;
+        if (offer.UnitPrice is not int price) return offer.IsChicharronPair ? ChicharronChoiceQuestion(offer.Name, quantity) : null;
+        var formatted = price.ToString("N0", Colombian);
+        if (offer.Products.Length == 1)
+        {
+            var name = PriceChoiceLabel(offer.Products[0].Name);
+            return quantity == 1 ? $"¿Confirmas {name} por ${formatted}?"
+                : $"¿Confirmas {quantity} unidades de {name} a ${formatted} cada una?";
+        }
+        return quantity == 1 ? $"¿Cuál de estas opciones de ${formatted} prefieres?"
+            : $"¿Cuál de estas opciones de ${formatted} prefieres para las {quantity} unidades?";
+    }
 
     public static string PriceChoiceLabel(string name) => name.StartsWith("Arroz ", StringComparison.OrdinalIgnoreCase)
         ? Colombian.TextInfo.ToTitleCase(name[6..]) : name;
@@ -136,6 +197,16 @@ public static class WhatsAppProductSuggestions
         return (text.Contains('?') || text.Contains('¿'))
             && Regex.IsMatch(text, $@"\b(?:tamano|presentacion|{Portions}|personas|(?:cual|que)\s+arroz|(?:cual|que)\s+sabor)\b")
             && !Regex.IsMatch(text, @"\b(?:direccion|barrio|domicilio|pago|total|enviar|entrega)\b");
+    }
+
+    public static bool IsVariantContinuation(string initial, string quote, string answer, IReadOnlyList<CatalogProduct> catalog)
+    {
+        if (!Regex.IsMatch(Normalize(answer), $@"^{Chicharron}[.!\s]*$")) return false;
+        var text = Normalize(quote);
+        if (!Regex.IsMatch(text, @"\bcon\s+chich\w*\s*:\s*\$") || !Regex.IsMatch(text, @"\bsin\s+chich\w*\s*:\s*\$"))
+            return false;
+        var context = ChicharronContext(initial, catalog);
+        return context is { Family: not null, Size: not null } && context == ChicharronContext(quote, catalog);
     }
 
     public static (string? Family, string? Size) ChicharronContext(string? message, IEnumerable<CatalogProduct> catalog)
@@ -206,6 +277,7 @@ public static class WhatsAppProductSuggestions
         var products = family.ToArray();
         var remaining = ReplaceTerm(text, family.Key);
         ChoiceOffer? offer = null;
+        string? kitchenNote = null;
         var rice = products.Any(p => p.Role == "rice");
         if (riceQuestion && !rice) return null;
         if (rice)
@@ -213,9 +285,14 @@ public static class WhatsAppProductSuggestions
             var prices = RicePrice.Matches(remaining).Where(m => IsUnitPrice(remaining, m)).ToArray();
             if (prices.Length > 1) return Clarify("¿Qué precio unitario buscas?");
             var price = prices.SingleOrDefault();
-            var expectedPrice = price is null ? null : ReadRicePrice(price.Groups["amount"].Value);
+            var abbreviated = AbbreviatedPrice.Match(remaining);
+            var confirmPrice = price is null && abbreviated.Success && IsUnitPrice(remaining, abbreviated);
+            var expectedPrice = price is not null ? ReadRicePrice(price.Groups["amount"].Value)
+                : confirmPrice ? ReadRicePrice(abbreviated.Groups["price"].Value + "mil") : null;
             if (price is not null)
                 remaining = remaining.Remove(price.Index, price.Length).Insert(price.Index, " ");
+            else if (confirmPrice)
+                remaining = remaining.Remove(abbreviated.Index, abbreviated.Length).Insert(abbreviated.Index, " ");
 
             var variants = products.Select(WithChicharron).Distinct().ToArray();
             if (variants.Length > 1)
@@ -232,11 +309,18 @@ public static class WhatsAppProductSuggestions
             }
 
             remaining = Regex.Replace(remaining, @"\b(?:(?:con\s+o\s+sin|con|sin)\s+chich\w*)\b", " ");
+            var instructions = KitchenInstruction.Matches(remaining).Select(m => m.Value).Distinct().ToArray();
+            if (instructions.Length > 0)
+            {
+                kitchenNote = string.Join(", ", instructions.Select(s => char.ToUpper(s[0], Colombian) + s[1..]));
+                remaining = KitchenInstruction.Replace(remaining, " ");
+            }
             var sizes = MentionedSizes(remaining);
             if (sizes.Length > 1) return Clarify("¿Qué tamaño prefieres?");
-            var size = sizes.SingleOrDefault();
+            var mega = sizes.Length == 0 && Regex.IsMatch(remaining, @"\bmega\b");
+            var size = mega ? "super" : sizes.SingleOrDefault();
             if (size is not null)
-                remaining = Regex.Replace(remaining, $@"\b(?:{Sizes})\b", " ");
+                remaining = Regex.Replace(remaining, $@"\b(?:{Sizes}|mega)\b", " ");
 
             var capacity = Regex.Match(remaining, Capacity);
             int? requestedCapacity = null;
@@ -262,19 +346,27 @@ public static class WhatsAppProductSuggestions
             }
             if (requestedCapacity is int people && products.Any(p => p.ServesMin == people))
                 products = products.Where(p => p.ServesMin == people).ToArray();
-            if (sizes.Length == 0 && !capacity.Success && expectedPrice is null)
-                return Clarify(variants.Length > 1 && products.Select(WithChicharron).Distinct().Count() > 1
-                    ? "¿Qué tamaño prefieres y lo quieres con o sin chicharrón?" : "¿Qué tamaño prefieres?");
             if (products.Length == 0)
                 return Clarify("¿Qué tamaño prefieres?");
-            if (products.Length > 1)
+            if (size is null && !capacity.Success && expectedPrice is null)
+            {
+                if (products.Select(WithChicharron).Distinct().Count() > 1)
+                    return Clarify("¿Qué tamaño prefieres y lo quieres con o sin chicharrón?");
+                if (products.Length < 2 || products.Any(p => p.GroupId is null))
+                    return Clarify("¿Qué tamaño prefieres?");
+                var group = products[0].Family ?? products[0].Name;
+                offer = new(group, products.OrderBy(p => p.ServesMax).ThenBy(p => p.Price).ThenBy(p => p.Id).ToArray(),
+                    Question: $"¿Qué presentación de {group} prefieres?");
+            }
+            else if (products.Length > 1 || confirmPrice || mega)
             {
                 var name = Colombian.TextInfo.ToTitleCase(family.Key);
                 var offeredSizes = products.SelectMany(ProductSizes).Distinct().ToArray();
                 if (offeredSizes.Length == 1) name += $" · {SizeLabel(offeredSizes[0])}";
                 var options = products.OrderBy(p => p.ServesMax).ThenBy(WithChicharron).ThenBy(p => p.Id).ToArray();
+                var variantQuestion = mega ? $"¿Te refieres al Súper de {Colombian.TextInfo.ToTitleCase(family.Key)}?" : null;
                 offer = expectedPrice is int priceForOptions ? PriceOffer(priceForOptions, options)
-                    : new(name, options, options.Select(WithChicharron).Distinct().Count() > 1);
+                    : new(name, options, options.Select(WithChicharron).Distinct().Count() > 1, Question: variantQuestion);
             }
         }
         else if (family.Key is "papas" or "yuca")
@@ -309,7 +401,7 @@ public static class WhatsAppProductSuggestions
         }
 
         if (offer is null && products.Length != 1) return Clarify("¿Qué presentación prefieres?");
-        if (priceQuestion && offer is not { IsChicharronPair: true, GroupId: not null })
+        if (priceQuestion && offer is not { GroupId: not null, IsChicharronPair: true } && offer?.Question is null)
         {
             if (offer is not null)
                 return new(null, 1, string.Join("\n", offer.Products.Select(p => $"{p.Name} · $ {p.Price.ToString("N0", Colombian)}")));
@@ -325,7 +417,8 @@ public static class WhatsAppProductSuggestions
         var quantities = Regex.Matches(remaining, $@"\b(?:{Counts})\b").Select(m => Number(m.Value)).ToArray();
         if (quantities.Length > 1 || (quantities.Length == 1 && quantities[0] is not > 0))
             return Clarify("¿Me confirmas la cantidad que quieres?");
-        return new(offer is null ? products[0] : null, quantities.Length == 1 ? quantities[0]!.Value : 1, null, Offer: offer);
+        return new(offer is null ? products[0] : null, quantities.Length == 1 ? quantities[0]!.Value : 1,
+            null, Offer: offer, KitchenNote: kitchenNote);
     }
 
     private static bool IsUnitPrice(string text, System.Text.RegularExpressions.Match match)
@@ -424,7 +517,7 @@ public static class WhatsAppProductSuggestions
         text = Regex.Replace(text, @"\bpaiza\b", "paisa");
         text = Regex.Replace(text, @"\b(?:cabornara|carbonera|carbonada)\b", "carbonara");
         text = Regex.Replace(text, @"\bfamilar\b", "familiar");
-        text = Regex.Replace(text, @"\b(con|sin)\s+chillaron\b", "$1 chicharron");
+        text = Regex.Replace(text, @"\b(con|sin)\s+(?:chillaron|chicarron)\b", "$1 chicharron");
         text = Regex.Replace(text, @"\bcom(?=\s+chich\w*)", "con");
         text = Regex.Replace(text, @"\bpapitas?(?:\s+fritas)?\b|\bpapas?\s+fritas\b|\bpapas?\b", "papas");
         text = Regex.Replace(text, @"\b(?:yucas?|yu(?:qu|k|gu)itas?)(?:\s+fritas)?\b", "yuca");
