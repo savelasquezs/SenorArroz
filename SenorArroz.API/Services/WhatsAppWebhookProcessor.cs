@@ -1223,14 +1223,16 @@ public sealed partial class WhatsAppWebhookProcessor
         }
         order.OrderDetails.Add(new CreateOrderDetailDto
         {
-            ProductId = productId, Quantity = prompt.Quantity, UnitPrice = price, WhatsAppProductChoice = new(answerKey, product.Name)
+            ProductId = productId, Quantity = prompt.Quantity, UnitPrice = price,
+            Notes = prompt.KitchenNote, WhatsAppProductChoice = new(answerKey, product.Name)
         });
         if (editor is not null && editor["orderItems"] is JsonArray items)
         {
             items.Add(JsonSerializer.SerializeToNode(new
             {
                 tempId = answerKey, productId, productName = product.Name, productPrice = price,
-                quantity = prompt.Quantity, unitPrice = price, discount = 0, freeDeliveryDiscount = 0, subtotal = (long)price * prompt.Quantity, notes = "",
+                quantity = prompt.Quantity, unitPrice = price, discount = 0, freeDeliveryDiscount = 0,
+                subtotal = (long)price * prompt.Quantity, notes = prompt.KitchenNote ?? "",
                 whatsAppProductChoice = new WhatsAppProductChoiceDto(answerKey, product.Name)
             }, WhatsAppCommercialDraft.JsonOptions));
         }
@@ -1289,7 +1291,7 @@ public sealed partial class WhatsAppWebhookProcessor
         var detail = new OrderDetail
         {
             TenantId = order.TenantId, ProductId = product.Id, Quantity = prompt.Quantity,
-            UnitPrice = product.Price, Subtotal = (int)subtotal
+            UnitPrice = product.Price, Subtotal = (int)subtotal, Notes = prompt.KitchenNote
         };
         order.Subtotal += (int)subtotal;
         order.Total += (int)subtotal;
