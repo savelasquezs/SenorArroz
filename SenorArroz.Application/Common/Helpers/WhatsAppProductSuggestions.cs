@@ -22,7 +22,9 @@ public static class WhatsAppProductSuggestions
             && first.Family == second.Family && first.Size == second.Size && first.WithChicharron != second.WithChicharron;
     }
     public sealed record Match(CatalogProduct? Product, int Quantity, string? Reply, bool Clarification = false,
-        ChoiceOffer? Offer = null, string? KitchenNote = null, string? Label = null, PriceReply? Prices = null);
+        ChoiceOffer? Offer = null, string? KitchenNote = null, string? Label = null, PriceReply? Prices = null,
+        ReservationSchedule? Schedule = null);
+    public sealed record ReservationSchedule(DateTime ReservedFor, DateTime PrepareAt);
     public sealed record PriceReply(CatalogProduct[] Products, string? Question = null)
     {
         public string Format(IEnumerable<CatalogProduct> available)

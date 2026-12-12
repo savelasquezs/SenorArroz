@@ -80,10 +80,11 @@ public partial class WhatsAppController
                 var reply = m.Prices is { } prices
                     ? prices.Format(prices.Products.Where(p => order.BranchId > 0 && CanAddSuggestedProduct(available, p.Id, 1)))
                     : m.Reply;
-                return new WhatsAppProductSuggestionDto(m.Clarification ? "clarify" : reply is not null ? "reply" : "add",
+                return new WhatsAppProductSuggestionDto(m.Clarification ? "clarify" : reply is not null || m.Schedule is not null ? "reply" : "add",
                     m.Product?.Id, m.Product?.Name ?? m.Label, m.Quantity, m.Product?.Price,
                     taken is null && m.Product is not null && order.BranchId > 0 && CanAddSuggestedProduct(available, m.Product.Id,
-                        quantities[m.Product.Id].Sum(x => (long)x.Quantity) + m.Quantity), reply, KitchenNote: m.KitchenNote);
+                        quantities[m.Product.Id].Sum(x => (long)x.Quantity) + m.Quantity), reply, KitchenNote: m.KitchenNote,
+                    ReservationSchedule: m.Schedule);
             }).ToArray())).ToArray();
         messages = await RecordProductSuggestionsAsync(conversationId, order.BranchId, messages, superseded, ct);
         return Ok(ApiResponse<WhatsAppProductSuggestionsDto>.SuccessResponse(new(order.BranchId, messages)));
@@ -100,11 +101,13 @@ public partial class WhatsAppController
         var products = catalog.ToDictionary(p => p.Id);
         var matches = messages.Values.ToDictionary(m => m.Id, m =>
         {
-            if (m.OrderIntent is { } intent)
-                return (IReadOnlyList<WhatsAppProductSuggestions.Match>)[intent.ConfirmationDay is { } day
-                    && reservations.TryGetValue(day, out var reservation) ? reservation : intent.Suggestion];
-            return m.CartPayload is null ? WhatsAppProductSuggestions.Find(m.Text, catalog)
+            var selections = m.CartPayload is null ? WhatsAppProductSuggestions.Find(m.Text, catalog)
                 : WhatsAppCatalogCart.Read(m.CartPayload) is { } cart ? MatchCatalogCart(cart, products) : [];
+            if (m.OrderIntent is not { } intent) return selections;
+            var suggestion = intent.ConfirmationDay is { } day && reservations.TryGetValue(day, out var reservation)
+                ? reservation : intent.Suggestion;
+            return suggestion.Schedule is { } schedule && schedule.PrepareAt < _clock.UtcNow
+                ? [] : [.. selections, suggestion];
         });
         return (matches, messages.Values.Where(m => m.Superseded).Select(m => m.Id).ToArray());
     }
