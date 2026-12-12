@@ -48,7 +48,7 @@ public partial class WhatsAppController
         var taken = await WhatsAppCommercialDraft.TakenOrder(_db, session, conversationId).AsNoTracking().SingleOrDefaultAsync(ct);
         var order = session is { Status: "active" } ? WhatsAppCommercialDraft.Read(session, conversation)
             : new CreateOrderDto { BranchId = taken?.BranchId ?? WhatsAppCommercialDraft.InitialBranch(conversation) };
-        var (matches, superseded) = await MatchProductSuggestionsAsync(conversationId, request.MessageIds, ct);
+        var (matches, superseded) = await MatchProductSuggestionsAsync(conversation, request.MessageIds, ct);
         var available = await ProductSuggestionAvailabilityAsync(
             matches.Values.SelectMany(list => list).SelectMany(m => m.Offer?.Products.Select(p => p.Id)
                 ?? m.Prices?.Products.Select(p => p.Id)
@@ -90,15 +90,49 @@ public partial class WhatsAppController
     }
 
     private async Task<(Dictionary<int, IReadOnlyList<WhatsAppProductSuggestions.Match>> Matches, int[] Superseded)> MatchProductSuggestionsAsync(
-        int conversationId, int[] ids, CancellationToken ct)
+        WhatsAppConversation conversation, int[] ids, CancellationToken ct)
     {
+        if (conversation.IsSupplier) return ([], ids);
         var catalog = await ReadProductSuggestionCatalogAsync(ct);
-        var messages = await WhatsAppProductSuggestionSources.ReadAsync(_db, conversationId, ids, catalog, ct);
+        var messages = await WhatsAppProductSuggestionSources.ReadAsync(_db, conversation.Id, ids, catalog, ct);
+        var days = messages.Values.Select(m => m.OrderIntent?.ConfirmationDay).OfType<DateOnly>().Distinct().ToArray();
+        var reservations = days.Length > 0 ? await ReadSuggestedReservationsAsync(conversation, days, ct) : [];
         var products = catalog.ToDictionary(p => p.Id);
-        var matches = messages.Values.ToDictionary(m => m.Id, m => m.CartPayload is null
-            ? WhatsAppProductSuggestions.Find(m.Text, catalog)
-            : WhatsAppCatalogCart.Read(m.CartPayload) is { } cart ? MatchCatalogCart(cart, products) : []);
+        var matches = messages.Values.ToDictionary(m => m.Id, m =>
+        {
+            if (m.OrderIntent is { } intent)
+                return (IReadOnlyList<WhatsAppProductSuggestions.Match>)[intent.ConfirmationDay is { } day
+                    && reservations.TryGetValue(day, out var reservation) ? reservation : intent.Suggestion];
+            return m.CartPayload is null ? WhatsAppProductSuggestions.Find(m.Text, catalog)
+                : WhatsAppCatalogCart.Read(m.CartPayload) is { } cart ? MatchCatalogCart(cart, products) : [];
+        });
         return (matches, messages.Values.Where(m => m.Superseded).Select(m => m.Id).ToArray());
+    }
+
+    private async Task<Dictionary<DateOnly, WhatsAppProductSuggestions.Match>> ReadSuggestedReservationsAsync(
+        WhatsAppConversation conversation, DateOnly[] days, CancellationToken ct)
+    {
+        var customerId = await ResolveCommercialCustomerIdAsync(conversation, ct);
+        var linkedIds = _db.WhatsAppCommerceSessions.Where(s => s.ConversationId == conversation.Id).Select(s => s.OrderId);
+        var from = ColombiaTimeHelper.ConvertColombiaToUtc(days.Min().ToDateTime(TimeOnly.MinValue));
+        var until = ColombiaTimeHelper.ConvertColombiaToUtc(days.Max().ToDateTime(TimeOnly.MaxValue));
+        var candidates = await CommercialOrderReservationStates()
+            .Where(x => x.IsPendingReservation && x.Order.ReservedFor >= from && x.Order.ReservedFor <= until
+                && (x.Order.WhatsAppConversationId == conversation.Id || linkedIds.Contains(x.Order.Id)
+                    || (customerId != null && x.Order.CustomerId == customerId)))
+            .Select(x => new { x.Order.Id, When = x.Order.ReservedFor!.Value }).ToListAsync(ct);
+        var culture = System.Globalization.CultureInfo.GetCultureInfo("es-CO");
+        return candidates.Select(x => new { x.Id, When = ColombiaTimeHelper.GetNowInColombiaFromUtc(DateTime.SpecifyKind(x.When, DateTimeKind.Utc)) })
+            .GroupBy(x => DateOnly.FromDateTime(x.When)).Where(group => group.Count() == 1 && days.Contains(group.Key))
+            .ToDictionary(group => group.Key, group =>
+            {
+                var reservation = group.Single();
+                var date = reservation.When.ToString("d 'de' MMMM", culture);
+                var time = reservation.When.ToString("h:mm tt", culture);
+                return new WhatsAppProductSuggestions.Match(null, 0,
+                    $"Tu reserva #{reservation.Id} está registrada para el {date} a las {time}.",
+                    Label: $"Reserva #{reservation.Id} · {date} · {time}");
+            });
     }
 
     private Task<List<WhatsAppProductSuggestions.CatalogProduct>> ReadProductSuggestionCatalogAsync(CancellationToken ct) =>
@@ -127,7 +161,7 @@ public partial class WhatsAppController
         => total is > 0 and <= int.MaxValue && (availability is null || availability.TryGetValue(productId, out var product)
             && product.Available && (!product.MaximumQuantity.HasValue || product.MaximumQuantity.Value >= total));
 
-    private async Task ValidateProductSuggestionsAsync(int conversationId, WhatsAppCommerceSession session, CreateOrderDto order, CancellationToken ct)
+    private async Task ValidateProductSuggestionsAsync(WhatsAppConversation conversation, WhatsAppCommerceSession session, CreateOrderDto order, CancellationToken ct)
     {
         var selected = order.OrderDetails.Where(i => i.WhatsAppSuggestionMessageId.HasValue).ToArray();
         if (selected.Length == 0) return;
@@ -139,7 +173,7 @@ public partial class WhatsAppController
         var additions = selected.Where(i => !previous.Contains((i.WhatsAppSuggestionMessageId, i.ProductId))).ToArray();
         if (additions.Length == 0) return;
         if (order.BranchId <= 0) throw new BusinessException("Elige la sucursal que prepara el pedido.");
-        var (matches, _) = await MatchProductSuggestionsAsync(conversationId, additions.Select(i => i.WhatsAppSuggestionMessageId!.Value).Distinct().ToArray(), ct);
+        var (matches, _) = await MatchProductSuggestionsAsync(conversation, additions.Select(i => i.WhatsAppSuggestionMessageId!.Value).Distinct().ToArray(), ct);
         foreach (var item in additions)
         {
             if (!matches.TryGetValue(item.WhatsAppSuggestionMessageId!.Value, out var options)
