@@ -5,7 +5,8 @@ namespace SenorArroz.Application.Common.Helpers;
 
 public static class WhatsAppOrderSuggestionIntent
 {
-    public sealed record Intent(WhatsAppProductSuggestions.Match Suggestion, DateOnly? ConfirmationDay = null, string ProductText = "");
+    public sealed record Intent(WhatsAppProductSuggestions.Match Suggestion, DateOnly? ConfirmationDay = null, string ProductText = "",
+        bool IsScheduleChange = false);
 
     private static readonly CultureInfo Colombian = CultureInfo.GetCultureInfo("es-CO");
     private static readonly Regex Reconfirmation = new(
@@ -66,10 +67,11 @@ public static class WhatsAppOrderSuggestionIntent
                 ? ScheduleFrom(requestedTime, context, today, changeDay, date.HasValue)?.Suggestion.Schedule
                 : null;
             var when = proposal is not null
-                ? " para el " + ColombiaTimeHelper.GetNowInColombiaFromUtc(proposal.ReservedFor).ToString("d 'de' MMMM 'a las' h:mm tt", Colombian)
+                ? " para el " + ColombiaTimeHelper.GetNowInColombiaFromUtc(proposal.ReservedFor)
+                    .ToString("d 'de' MMMM 'a las' h:mm tt", Colombian).TrimEnd('.')
                 : "";
             return new(new(null, 0, $"Voy a revisar si podemos cambiar el horario de tu reserva{when}.",
-                Label: "Revisar cambio de horario"));
+                Label: "Revisar cambio de horario"), IsScheduleChange: true);
         }
         if (hasOrder && reservationDay >= today && !Deadline.IsMatch(text)
             && ScheduleFrom(text, context, today, reservationDay.Value, date.HasValue) is { } scheduled)

@@ -76,7 +76,12 @@ internal static class WhatsAppProductSuggestionSources
         var previousInbound = ordered.Take(index).Reverse().Where(m => m.CanSuggest && !string.IsNullOrWhiteSpace(m.Text)).Take(2).ToArray();
         if (WhatsAppOrderSuggestionIntent.Find(anchor.Text, anchor.Timestamp,
             previousInbound.ElementAtOrDefault(0)?.Text, previousInbound.ElementAtOrDefault(1)?.Text) is { } intent)
+        {
+            if (intent.IsScheduleChange && index + 1 < ordered.Length && ordered[index + 1] is { CanSuggest: true } nextMessage
+                && WhatsAppOrderSuggestionIntent.Find(nextMessage.Text, nextMessage.Timestamp, anchor.Text) is { IsScheduleChange: true })
+                return anchor with { Text = "", Superseded = true };
             return anchor with { Text = intent.ProductText, OrderIntent = intent };
+        }
 
         if (index > 0 && ordered[index - 1] is { CanAsk: true } offer)
         {

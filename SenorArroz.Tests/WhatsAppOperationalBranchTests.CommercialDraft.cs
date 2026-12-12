@@ -312,6 +312,29 @@ public sealed partial class WhatsAppOperationalBranchTests
         Assert.Contains(newHour, suggestion.Reply);
     }
 
+    [Fact]
+    public async Task The_latest_voice_note_supersedes_a_previous_reservation_time_change()
+    {
+        await using var db = CreateDb();
+        await SeedCentralConversationAsync(db, 1, 7);
+        var now = new DateTime(2026, 12, 12, 17, 0, 0, DateTimeKind.Utc);
+        db.WhatsAppMessages.AddRange(
+            new WhatsAppMessage { Id = 91, ConversationId = 11, Direction = WhatsAppMessageDirection.Inbound,
+                Type = WhatsAppMessageType.Audio, Timestamp = now, AudioTranscriptionStatus = "completed",
+                AudioTranscription = "Iba a cambiar la hora del pedido de mañana. ¿Puede llegar a las dos y media o tres de la tarde?" },
+            new WhatsAppMessage { Id = 92, ConversationId = 11, Direction = WhatsAppMessageDirection.Inbound,
+                Type = WhatsAppMessageType.Audio, Timestamp = now.AddSeconds(20), AudioTranscriptionStatus = "completed",
+                AudioTranscription = "Ya no me llegue a las cinco, sino a las dos o tres de la tarde, porfa." });
+        await db.SaveChangesAsync();
+        var result = Assert.IsType<ApiResponse<WhatsAppProductSuggestionsDto>>(Assert.IsType<OkObjectResult>(
+            await CreateController(db).GetProductSuggestions(11, new([91, 92]), default)).Value).Data!;
+        Assert.Empty(result.Messages.Single(m => m.MessageId == 91).Suggestions);
+        var latest = Assert.Single(result.Messages.Single(m => m.MessageId == 92).Suggestions);
+        Assert.Null(latest.ReservationSchedule);
+        Assert.Contains("2:00", latest.Reply);
+        Assert.DoesNotContain("..", latest.Reply);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
