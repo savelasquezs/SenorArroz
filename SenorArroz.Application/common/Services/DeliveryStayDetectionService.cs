@@ -277,7 +277,16 @@ public class DeliveryStayDetectionService : IDeliveryStayDetectionService
         var lon = Median(valid.Select(x => (double)x.Longitude));
         double Distance(DeliveryStayPoint p) => GeoHelper.HaversineDistanceMeters(
             lat, lon, (double)p.Latitude, (double)p.Longitude);
-        var inliers = valid.Where(p => Distance(p) <= radius).ToList();
+        // Reuse the distance used for admission when deriving the evidence radius.
+        var inliers = new List<DeliveryStayPoint>();
+        var maxInlierDistance = 0d;
+        foreach (var p in valid)
+        {
+            var distance = Distance(p);
+            if (!(distance <= radius)) continue;
+            inliers.Add(p);
+            maxInlierDistance = Math.Max(maxInlierDistance, distance);
+        }
         if (inliers.Count < MinimumPointCount
             || inliers.Count + 1e-9 < valid.Count * DeliveryTrackingEvidencePolicy.MinimumAgreement)
             return null;
@@ -289,7 +298,7 @@ public class DeliveryStayDetectionService : IDeliveryStayDetectionService
         return new DetectedDeliveryStay(first.Id, last.Id, first.DeliveryRouteId,
             first.RecordedAt, last.RecordedAt,
             checked((int)(last.RecordedAt - first.RecordedAt).TotalSeconds),
-            (decimal)lat, (decimal)lon, inliers.Max(Distance),
+            (decimal)lat, (decimal)lon, maxInlierDistance,
             inliers.Average(x => x.AccuracyMeters!.Value), valid.Count);
     }
 
