@@ -61,6 +61,8 @@ public static class WhatsAppProcessingRegistration
             services.AddHostedService<WhatsAppWebhookWorker>();
             services.AddHostedService<WhatsAppProcessingMaintenance>();
         }
+        if (worker || !options.External)
+            services.AddHostedService<WhatsAppAudioTranscriptionWorker>();
         return services;
     }
 }

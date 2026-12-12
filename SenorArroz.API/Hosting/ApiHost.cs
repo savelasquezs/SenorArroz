@@ -618,7 +618,11 @@ public static class ApiHost
         var localReview = builder.Services.ConfigureWhatsAppLocalReview(builder.Configuration, builder.Environment);
         WhatsAppCoexistencePilot.Configure(builder.Services, builder.Configuration, builder.Environment);
         var app = builder.Build();
-        if (localReview) app.Logger.LogWarning("WhatsApp local review: background consumers and outgoing HTTP disabled.");
+        if (localReview)
+        {
+            app.MapWhatsAppLocalAudioFixture();
+            app.Logger.LogWarning("WhatsApp local review: external HTTP disabled.");
+        }
         // Compatibilidad de despliegue: Railway no ejecuta automáticamente las migraciones EF.
         // Esta alteración es idempotente y debe existir antes de que EF consulte BranchPrintSettings.
         if (app.Environment.IsProduction())

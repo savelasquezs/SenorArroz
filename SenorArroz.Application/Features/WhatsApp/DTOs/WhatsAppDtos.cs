@@ -238,8 +238,11 @@ public class WhatsAppAttentionDto
     public int? AttentionModeUpdatedByUserId { get; set; }
 }
 
+public sealed record WhatsAppAudioTranscriptionDto(string Status, string? Text);
+
 public class WhatsAppMessageDto
 {
+    public WhatsAppAudioTranscriptionDto? AudioTranscription { get; set; }
     public bool IsUpdate { get; set; }
     public bool IsForwarded { get; set; }
     public DateTime? EditedAt { get; set; }
