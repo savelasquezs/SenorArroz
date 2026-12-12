@@ -300,6 +300,19 @@ public sealed partial class WhatsAppOperationalBranchTests
     }
 
     [Theory]
+    [InlineData("Quería recordarte el pedido de mañana. Iba a cambiar la hora. Que llegue a las dos y media o tres de la tarde.", null, "2:30")]
+    [InlineData("Ya no me llegue a las cinco, sino a las dos o tres de la tarde, porfa.", "Quería cambiar la hora del pedido de mañana.", "2:00")]
+    public void Changing_a_reservation_suggests_reviewing_the_existing_schedule(string text, string? previous, string newHour)
+    {
+        var now = new DateTime(2026, 12, 12, 17, 0, 0, DateTimeKind.Utc);
+        var suggestion = WhatsAppOrderSuggestionIntent.Find(text, now, previous)?.Suggestion;
+        Assert.NotNull(suggestion);
+        Assert.Null(suggestion.Schedule);
+        Assert.Equal("Revisar cambio de horario", suggestion.Label);
+        Assert.Contains(newHour, suggestion.Reply);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Reconfirmation_reuses_an_existing_reservation_only_when_it_is_unique(bool ambiguous)

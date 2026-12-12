@@ -16,6 +16,9 @@ public static class WhatsAppOrderSuggestionIntent
     private static readonly Regex Cancellation = new(
         @"\b(?:cancel\w*|anul\w*|no\s+(?:quiero|voy\s+a|necesito)\s+(?:confirm\w*|reserv\w*|encarg\w*|pedir))\b");
     private static readonly Regex Addition = new(@"\b(?:agreg\w*|adicion\w*|anad\w*)\b");
+    private static readonly Regex ScheduleChange = new(
+        @"\b(?:reprogram\w*|cambi(?:ar\w*|o|amos|ame|emos)\s+(?:de\s+)?(?:la\s+)?hora|mover\s+(?:el|la|mi)\s+(?:pedido|reserva)|ya\s+no\b[^.!?]{0,120}\bsino\s+(?=(?:a|para)\s+las\b))");
+    private static readonly Regex ReplacementTime = new(@"\bsino\s+(?=(?:a|para)\s+las\b)");
     private static readonly Regex Capacity = new(
         @"\b(?<people>\d{1,2}|un[oa]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez)\s+(?:personas?|porciones?)\b");
     private static readonly Regex DateReference = new(
@@ -54,6 +57,20 @@ public static class WhatsAppOrderSuggestionIntent
         var reservationDay = date ?? previousDay;
         var hasOrder = OrderCue.IsMatch(text) || OrderCue.IsMatch(context) || DeliveryCue.IsMatch(text) || DeliveryCue.IsMatch(context)
             || previousDay.HasValue && earlier is { Length: <= 4096 } && OrderCue.IsMatch(WhatsAppProductSuggestions.Normalize(earlier));
+        if (hasOrder && (ScheduleChange.IsMatch(text)
+            || ScheduleChange.IsMatch(context) && (ScheduledTime.IsMatch(text) || TimeOnlyReply.IsMatch(text))))
+        {
+            var replacement = ReplacementTime.Match(text);
+            var requestedTime = replacement.Success ? text[(replacement.Index + replacement.Length)..] : text;
+            var proposal = reservationDay is { } changeDay && changeDay >= today
+                ? ScheduleFrom(requestedTime, context, today, changeDay, date.HasValue)?.Suggestion.Schedule
+                : null;
+            var when = proposal is not null
+                ? " para el " + ColombiaTimeHelper.GetNowInColombiaFromUtc(proposal.ReservedFor).ToString("d 'de' MMMM 'a las' h:mm tt", Colombian)
+                : "";
+            return new(new(null, 0, $"Voy a revisar si podemos cambiar el horario de tu reserva{when}.",
+                Label: "Revisar cambio de horario"));
+        }
         if (hasOrder && reservationDay >= today && !Deadline.IsMatch(text)
             && ScheduleFrom(text, context, today, reservationDay.Value, date.HasValue) is { } scheduled)
             return scheduled;
