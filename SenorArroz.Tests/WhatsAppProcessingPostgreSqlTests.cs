@@ -465,6 +465,16 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests(Xunit.Abstractions
 
     [PostgreSqlIntegrationFact]
     [Trait("Category", "PostgreSqlIntegration")]
+    public async Task Reservation_confirmation_reuses_phone_less_chat_on_postgresql()
+    {
+        using var scope = _tenant.BeginTenantScope(1);
+        await using var db = Db();
+        await WhatsAppOperationalBranchTests.VerifyReservationConfirmationAsync(db, hasExtras: false,
+            hasLinkedUserId: true, hasConflictingPhone: false);
+    }
+
+    [PostgreSqlIntegrationFact]
+    [Trait("Category", "PostgreSqlIntegration")]
     public async Task Shared_delivery_phones_resolve_gps_sessions_on_postgresql()
     {
         using var scope = _tenant.BeginTenantScope(1);
