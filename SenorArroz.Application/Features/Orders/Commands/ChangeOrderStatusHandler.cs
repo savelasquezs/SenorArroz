@@ -437,10 +437,9 @@ public class ChangeOrderStatusHandler : IRequestHandler<ChangeOrderStatusCommand
             : Task.CompletedTask;
     }
 
-    private bool ShouldClearDeliveryAssignment(OrderStatus previous, OrderStatus next) =>
-        (previous == OrderStatus.Delivered && next == OrderStatus.Ready)
-        || (Roles.IsCashier(_currentUser.Role) && previous == OrderStatus.OnTheWay
-            && next is OrderStatus.Taken or OrderStatus.InPreparation or OrderStatus.Ready);
+    private static bool ShouldClearDeliveryAssignment(OrderStatus previous, OrderStatus next) =>
+        previous is OrderStatus.OnTheWay or OrderStatus.Delivered or OrderStatus.Cancelled
+        && next is OrderStatus.Taken or OrderStatus.InPreparation or OrderStatus.Ready;
 
     private async Task ClearDeliveryAssignmentAsync(int orderId, CancellationToken cancellationToken)
     {
