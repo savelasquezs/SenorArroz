@@ -15,11 +15,20 @@ namespace SenorArroz.Tests;
 public sealed partial class WhatsAppOperationalBranchTests
 {
     [Theory]
-    [InlineData(false, "• 2 × Arroz especial\n• —\n• —")]
-    [InlineData(true, "• 2 × Arroz especial\n• 1 × Gaseosa 1,5 L\n• 2 × Chicharrón · 1 × Agua")]
-    public async Task Reservation_confirmation_uses_the_fixed_line_today_and_deduplicates_each_order(bool hasExtras, string expectedProducts)
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(false, true, true)]
+    public async Task Reservation_confirmation_uses_the_fixed_line_today_and_deduplicates_each_order(
+        bool hasExtras, bool hasLinkedUserId, bool hasConflictingPhone)
     {
         await using var db = CreateDb();
+        await VerifyReservationConfirmationAsync(db, hasExtras, hasLinkedUserId, hasConflictingPhone);
+    }
+
+    internal static async Task VerifyReservationConfirmationAsync(ApplicationDbContext db,
+        bool hasExtras, bool hasLinkedUserId, bool hasConflictingPhone)
+    {
         await SeedCentralConversationAsync(db, 1, 7);
         const string numberId = "4008724282488249";
         const string templateName = "confirmacion_reserva_del_dia";
@@ -31,7 +40,19 @@ public sealed partial class WhatsAppOperationalBranchTests
             PhoneNumberId = numberId, BusinessAccountId = "account", AccessToken = "test-token",
             IsActive = true, IsVerified = true, CoexistenceEnabled = true });
         db.Customers.Add(new Customer { Id = 12, TenantId = 1, BranchId = 1, Name = "Cliente", Active = true, Phone1 = "3001234567" });
+        db.Addresses.Add(new Address { Id = 20, TenantId = 1, CustomerId = 12, AddressText = "Dirección de prueba" });
+        db.ProductCategories.Add(new ProductCategory { Id = 10, TenantId = 1, BranchId = 1, Name = "Productos" });
         var reservation = Reservation(25, 1, delivery);
+        if (hasLinkedUserId)
+        {
+            reservation.WhatsAppConversationId = 21;
+            db.CustomerPhones.Add(new CustomerPhone { TenantId = 1, CustomerId = 12, PhoneNormalized = customerPhone, IsPrimary = true });
+            db.WhatsAppConversations.Add(new WhatsAppConversation { Id = 21, TenantId = 1, BranchId = 1,
+                BranchLineId = 2, CustomerId = 12, WhatsAppUserId = "CO.reservation-customer" });
+        }
+        if (hasConflictingPhone)
+            db.WhatsAppConversations.Add(new WhatsAppConversation { Id = 22, TenantId = 1, BranchId = 1,
+                BranchLineId = 2, PhoneNumber = customerPhone });
         AddProduct(10, "Arroz especial", 2);
         if (hasExtras)
         {
@@ -60,13 +81,28 @@ public sealed partial class WhatsAppOperationalBranchTests
         Assert.Equal(date, batch.Date);
         Assert.Equal(new[] { 25 }, batch.OrderIds);
         Assert.Equal("skipped", Read(await controller.SendReservationConfirmation(29, new(date), default)).Status);
-        Assert.Equal("sent", Read(await controller.SendReservationConfirmation(25, new(date), default)).Status);
+        var result = Read(await controller.SendReservationConfirmation(25, new(date), default));
+        if (hasConflictingPhone)
+        {
+            Assert.Equal("failed", result.Status);
+            Assert.Empty(db.WhatsAppMessages);
+            cloud.Verify(x => x.SendTemplateMessageAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<CancellationToken>()), Times.Never);
+            return;
+        }
+        Assert.Equal("sent", result.Status);
         Assert.Equal("alreadySent", Read(await controller.SendReservationConfirmation(25, new(date), default)).Status);
 
         var message = await db.WhatsAppMessages.Include(x => x.Conversation).SingleAsync();
         Assert.Equal(2, message.Conversation.BranchLineId);
+        if (hasLinkedUserId)
+        {
+            Assert.Equal(21, message.ConversationId);
+            Assert.Single(db.WhatsAppConversations.Where(x => x.BranchLineId == 2));
+        }
         Assert.Equal("wamid.confirmation", message.WhatsAppMessageId);
-        Assert.Contains(expectedProducts, message.TextBody);
+        Assert.Contains(hasExtras ? "• 2 × Arroz especial\n• 1 × Gaseosa 1,5 L\n• 2 × Chicharrón · 1 × Agua"
+            : "• 2 × Arroz especial\n• —\n• —", message.TextBody);
         Assert.Contains("$61.000", message.TextBody);
         Assert.Contains("12:30", message.TextBody);
         cloud.Verify(x => x.SendTemplateMessageAsync(numberId, "test-token", customerPhone, templateName,
@@ -77,7 +113,7 @@ public sealed partial class WhatsAppOperationalBranchTests
 
         void AddProduct(int id, string name, int quantity)
         {
-            var product = new Product { Id = id, TenantId = 1, Name = name };
+            var product = new Product { Id = id, TenantId = 1, CategoryId = 10, Name = name };
             db.Products.Add(product);
             reservation.OrderDetails.Add(new OrderDetail { Id = id, TenantId = 1, Product = product, ProductId = id, Quantity = quantity });
         }

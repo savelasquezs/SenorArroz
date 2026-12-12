@@ -87,7 +87,7 @@ public sealed partial class WhatsAppManualOperations
         }
         var sameLine = linked is not null && linked.ChannelSettingId == sender.ChannelId
             && linked.BranchLineId == sender.BranchLineId && (sender.ChannelId.HasValue || linked.BranchId == sender.BranchId);
-        var userId = sameLine ? linked!.WhatsAppUserId : null;
+        var userId = sameLine && !string.IsNullOrWhiteSpace(linked!.WhatsAppUserId) ? linked.WhatsAppUserId : null;
         var recipient = phone ?? userId;
         if (string.IsNullOrWhiteSpace(recipient) || recipient == "573012274655")
             return Result("failed", "La reserva no tiene un destinatario válido para esta línea.");
@@ -102,8 +102,9 @@ public sealed partial class WhatsAppManualOperations
             await LockTemplateRecipientAsync(sender.PhoneNumberId, recipient, ct);
             var chats = _db.WhatsAppConversations.Where(x => x.TenantId == TenantId && x.ChannelSettingId == sender.ChannelId
                 && x.BranchLineId == sender.BranchLineId && (sender.ChannelId != null || x.BranchId == sender.BranchId));
-            var matches = await (phone is not null ? WhatsAppOperationalContacts.WithPhones(chats, [phone])
-                    : chats.Where(x => x.WhatsAppUserId == userId)).Take(2).ToListAsync(ct);
+            var phoneMatchIds = WhatsAppOperationalContacts.WithPhones(chats, phone is null ? [] : [phone]).Select(x => x.Id);
+            var matches = await chats.Where(x => (userId != null && x.WhatsAppUserId == userId) || phoneMatchIds.Contains(x.Id))
+                .Take(2).ToListAsync(ct);
             if (matches.Count > 1)
                 return Result("failed", "Hay varias conversaciones para el destinatario en la línea de confirmaciones.");
             var conversation = matches.SingleOrDefault();
