@@ -98,7 +98,7 @@ Versión inicial: 2026-10-12. [Inventario y normas](README.md) · [Plantilla de 
 | M19-F05 | Eventos dispositivo y permisos | Pendiente | — | — | — | — |
 | M20-F01 | Consultar última ubicación | Pendiente | — | — | — | — |
 | M20-F02 | Playback y puntos históricos | Pendiente | — | — | — | — |
-| M20-F03 | Detección de permanencia | Pendiente | — | — | — | — |
+| M20-F03 | Detección de permanencia | Bloqueado | 2026-12-12 | [Informe](reviews/2026-12-12-M20-F03.md) | [API #219](https://github.com/savelasquezs/SenorArroz/pull/219) | Reutiliza distancia Haversine; 1000/1000 equivalencias de reducción sintética, dos casos xUnit pendientes de CI y QA. Sin migración. |
 | M20-F04 | Alertas y resolución | Pendiente | — | — | — | — |
 | M20-F05 | Incidentes/evidencias/revisión | Pendiente | — | — | — | — |
 | M21-F01 | Resumen diario de domiciliarios | Pendiente | — | — | — | — |
