@@ -21,12 +21,13 @@ internal static class WhatsAppProductSuggestionSources
         public bool CanAsk { get; init; }
         public bool IsAudio { get; init; }
         public string? ChoicePayload { get; init; }
+        public WhatsAppOrderSuggestionIntent.Intent? OrderIntent { get; init; }
     }
 
     public static async Task<Dictionary<int, Source>> ReadAsync(IApplicationDbContext db, int conversationId,
         int[] ids, IReadOnlyList<WhatsAppProductSuggestions.CatalogProduct> catalog, CancellationToken ct)
     {
-        var timeline = db.WhatsAppMessages.AsNoTracking().Where(m => m.ConversationId == conversationId)
+        var timeline = db.WhatsAppMessages.AsNoTracking().Where(m => m.ConversationId == conversationId && !m.Conversation.IsSupplier)
             .Select(m => new
             {
                 m.Id,
@@ -72,6 +73,10 @@ internal static class WhatsAppProductSuggestionSources
         if (anchor.CartPayload is not null) return anchor;
         var ordered = neighbors.Append(anchor).OrderBy(m => m.Timestamp).ThenBy(m => m.Id).ToArray();
         var index = Array.FindIndex(ordered, m => m.Id == anchor.Id);
+        var previousInbound = ordered.Take(index).LastOrDefault(m => m.CanSuggest && !string.IsNullOrWhiteSpace(m.Text));
+        if (WhatsAppOrderSuggestionIntent.Find(anchor.Text, anchor.Timestamp, previousInbound?.Text) is { } intent)
+            return anchor with { Text = "", OrderIntent = intent };
+
         if (index > 0 && ordered[index - 1] is { CanAsk: true } offer)
         {
             var previous = index > 1 && ordered[index - 2] is { CanSuggest: true } inbound ? inbound.Text : null;

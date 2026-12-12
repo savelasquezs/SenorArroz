@@ -84,6 +84,7 @@ public sealed partial class WhatsAppOperationalBranchTests
     [InlineData("ropa vieja de 58,000", 25, 1)]
     [InlineData("ropa vieja de 58 mil", 25, 1)]
     [InlineData("ropa vieja trío de 50mil", 22, 1)]
+    [InlineData("Para pedir arroz ropa vieja con chicharrón el de 50", 22, 1)]
     [InlineData("Arroz ropa vieja con chicharrón\nDe 50.000\nCalle 20 #12-30", 22, 1)]
     [InlineData("Arroz ropa vieja con chicharrón\nTrío 50.000\nCalle 20 #12-30", 22, 1)]
     [InlineData("ropa vieja súper\ncon chicharrón", 1, 1)]
@@ -135,6 +136,131 @@ public sealed partial class WhatsAppOperationalBranchTests
             .Select(p => p.Id == 20 ? p with { ServesMin = 3, ServesMax = 4 } : p).ToArray();
         var match = Assert.Single(WhatsAppProductSuggestions.Find("Ropa Vieja para dos personas", catalog));
         Assert.Equal(19, match.Product?.Id);
+    }
+
+    [Theory]
+    [InlineData("Hola, buenas tardes. Como está? Por favor me envía arroz ropa vieja tamaño familiar", 25, 27)]
+    [InlineData("Me puedes enviar porfa arroz ropa vieja para dos porfa", 20, 28)]
+    public void Suggestions_keep_the_size_after_a_greeting_or_before_courtesy(string text, int plain, int withChicharron)
+    {
+        WhatsAppProductSuggestions.CatalogProduct[] catalog = [.. SuggestionCatalog,
+            new(27, "Arroz ropa vieja con chicharrón Familiar", "Ropa Vieja Chich", "rice", null, 5, 6, 66000),
+            new(28, "Arroz ropa vieja con chicharrón Dúo", "Ropa Vieja Chich", "rice", null, 2, 3, 37000)];
+        var match = Assert.Single(WhatsAppProductSuggestions.Find(text, catalog));
+        Assert.True(match.Offer!.IsChicharronPair);
+        Assert.Equal(new[] { plain, withChicharron }, match.Offer.Products.Select(p => p.Id));
+    }
+
+    [Fact]
+    public void Suggestions_keep_the_variant_when_the_customer_sends_portions_separately()
+    {
+        var catalog = SuggestionCatalog.Append(new(27, "Arroz ropa vieja con chicharrón Familiar",
+            "Ropa Vieja Chich", "rice", null, 5, 6, 66000)).ToArray();
+        var merged = WhatsAppProductSuggestions.CompleteRice("Arroz ropa vieja el que trae chicharrón", "5 porciones", catalog);
+        Assert.NotNull(merged);
+        Assert.Equal(27, Assert.Single(WhatsAppProductSuggestions.Find(merged, catalog)).Product?.Id);
+        Assert.Empty(WhatsAppProductSuggestions.Find("¿El arroz ropa vieja para 5 personas trae chicharrón?", catalog));
+    }
+
+    [Fact]
+    public void Suggestions_split_rice_and_side_dishes_and_resolve_menu_alias()
+    {
+        WhatsAppProductSuggestions.CatalogProduct[] catalog = [.. SuggestionCatalog,
+            new(27, "Arroz carbonara Personal", "Carbonara", "rice", null, 1, 2, 19000),
+            new(28, "Arroz ropa vieja con chicharrón Familiar", "Ropa Vieja Chich", "rice", null, 5, 6, 66000),
+            new(29, "Costicombo", null, "combo", null, null, null, 25000)];
+        var carbonara = WhatsAppProductSuggestions.Find("Me envías por favor un arroz personal carbonara con papas a la francesa", catalog);
+        Assert.Equal(2, carbonara.Count);
+        Assert.Equal(27, carbonara[0].Product?.Id);
+        Assert.Equal(new[] { 6, 5 }, carbonara[1].Offer!.Products.Select(p => p.Id));
+        var rice = WhatsAppProductSuggestions.Find("1 arroz ropa vieja faliliar y unas yuquitas fritras .. Cr40#104 22 plan granizal Transferencia ..", catalog);
+        Assert.Equal(2, rice.Count);
+        Assert.True(rice[0].Offer!.IsChicharronPair);
+        Assert.Equal(1, rice[1].Quantity);
+        Assert.Equal(new[] { 7, 8 }, rice[1].Offer!.Products.Select(p => p.Id));
+        Assert.Equal(29, Assert.Single(WhatsAppProductSuggestions.Find("Un combo con costilla", catalog)).Product?.Id);
+    }
+
+    [Fact]
+    public async Task Supplier_chats_do_not_offer_products_from_the_customer_menu()
+    {
+        await using var db = CreateDb();
+        await SeedCentralConversationAsync(db, 1, 7);
+        (await db.WhatsAppConversations.SingleAsync(c => c.Id == 11)).IsSupplier = true;
+        db.ProductCategories.Add(new ProductCategory { Id = 4, BranchId = 1, Name = "Acompañamientos", StorefrontRole = "addition" });
+        db.Products.Add(new Product { Id = 31, CategoryId = 4, Name = "Yuca x5 unidades", Price = 5000 });
+        db.WhatsAppMessages.Add(new WhatsAppMessage { Id = 91, ConversationId = 11, Type = WhatsAppMessageType.Text,
+            Direction = WhatsAppMessageDirection.Inbound, TextBody = "Pida también 2 de humo, 2 de soya y 5 yucas" });
+        await db.SaveChangesAsync();
+        var result = Assert.IsType<ApiResponse<WhatsAppProductSuggestionsDto>>(Assert.IsType<OkObjectResult>(
+            await CreateController(db).GetProductSuggestions(11, new([91]), default)).Value).Data!;
+        Assert.Empty(result.Messages);
+    }
+
+    [Fact]
+    public async Task Reservation_and_deadline_reply_suggestions_stay_on_the_voice_message()
+    {
+        await using var db = CreateDb();
+        await SeedCentralConversationAsync(db, 1, 7);
+        var timestamp = new DateTime(2026, 12, 12, 17, 0, 0, DateTimeKind.Utc);
+        db.WhatsAppMessages.AddRange(
+            new WhatsAppMessage { Id = 91, ConversationId = 11, Direction = WhatsAppMessageDirection.Inbound,
+                Type = WhatsAppMessageType.Text, Timestamp = timestamp,
+                TextBody = "Holaaa, ¿van a trabajar el 24? Quiero llevar dos cajas de arroz ropa vieja para esa fecha." },
+            new WhatsAppMessage { Id = 92, ConversationId = 11, Direction = WhatsAppMessageDirection.Inbound,
+                Type = WhatsAppMessageType.Audio, Timestamp = timestamp.AddMinutes(1), AudioTranscriptionStatus = "completed",
+                AudioTranscription = "Somos diez personas. Queríamos saber si podemos encargarlas para ese día y recogerlas temprano." },
+            new WhatsAppMessage { Id = 93, ConversationId = 11, Direction = WhatsAppMessageDirection.Inbound,
+                Type = WhatsAppMessageType.Audio, Timestamp = timestamp.AddHours(1), AudioTranscriptionStatus = "completed",
+                AudioTranscription = "¿El arroz me lo pueden traer antes de las doce y media? Si no pueden, no lo puedo pedir." });
+        await db.SaveChangesAsync();
+        var result = Assert.IsType<ApiResponse<WhatsAppProductSuggestionsDto>>(Assert.IsType<OkObjectResult>(
+            await CreateController(db).GetProductSuggestions(11, new([92, 93]), default)).Value).Data!;
+        var reserve = Assert.Single(result.Messages.Single(m => m.MessageId == 92).Suggestions);
+        Assert.Contains("24 de diciembre para 10 personas", reserve.Name);
+        Assert.Equal("clarify", reserve.Kind);
+        var delivery = Assert.Single(result.Messages.Single(m => m.MessageId == 93).Suggestions);
+        Assert.Equal("Revisar entrega antes de las 12:30", delivery.Name);
+        Assert.Contains("Voy a revisar si podemos entregarte", delivery.Reply);
+    }
+
+    [Theory]
+    [InlineData("Quiero cancelar mi reserva del 24.")]
+    [InlineData("No quiero reservar el arroz para el 24.")]
+    [InlineData("No quiero que el domicilio llegue antes de las doce y media.")]
+    public void Cancellation_and_negative_time_requirements_do_not_prepare_the_opposite_reply(string text)
+    {
+        var now = new DateTime(2026, 12, 12, 17, 0, 0, DateTimeKind.Utc);
+        Assert.Null(WhatsAppOrderSuggestionIntent.Find(text, now, null));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Reconfirmation_reuses_an_existing_reservation_only_when_it_is_unique(bool ambiguous)
+    {
+        await using var db = CreateDb();
+        await SeedCentralConversationAsync(db, 1, 7);
+        var now = new DateTime(2026, 12, 12, 14, 23, 0, DateTimeKind.Utc);
+        var order = new Order { Id = 201, BranchId = 1, TakenById = 7, Type = OrderType.Reservation,
+            Status = OrderStatus.Taken, WhatsAppConversationId = 11, ReservedFor = now.Date.AddDays(1).AddHours(16.5) };
+        db.Orders.Add(order);
+        if (ambiguous)
+            db.Orders.Add(new Order { Id = 202, BranchId = 1, TakenById = 7, Type = OrderType.Reservation,
+                Status = OrderStatus.Taken, WhatsAppConversationId = 11, ReservedFor = order.ReservedFor!.Value.AddHours(2) });
+        db.WhatsAppMessages.AddRange(
+            new WhatsAppMessage { Id = 91, ConversationId = 11, Direction = WhatsAppMessageDirection.Inbound,
+                Type = WhatsAppMessageType.Text, Timestamp = now, TextBody = "Para confirmarte nuevamente el pedido del día de mañana" },
+            new WhatsAppMessage { Id = 92, ConversationId = 11, Direction = WhatsAppMessageDirection.Inbound,
+                Type = WhatsAppMessageType.Text, Timestamp = now.AddSeconds(15),
+                TextBody = "Domingo 13 de diciembre a las 11:30 en la carrera 20 # 12-99 tercer piso Arroz ropa vieja" });
+        await db.SaveChangesAsync();
+        var result = Assert.IsType<ApiResponse<WhatsAppProductSuggestionsDto>>(Assert.IsType<OkObjectResult>(
+            await CreateController(db, role: "Superadmin").GetProductSuggestions(11, new([92]), default)).Value).Data!;
+        var suggestion = Assert.Single(Assert.Single(result.Messages).Suggestions);
+        if (ambiguous) Assert.Equal("Revisar reserva", suggestion.Name);
+        else Assert.Contains("Reserva #201 · 13 de diciembre · 11:30", suggestion.Name);
+        Assert.Null(suggestion.ProductId);
     }
 
     [Fact]

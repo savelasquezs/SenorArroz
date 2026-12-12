@@ -42,7 +42,7 @@ public static class WhatsAppProductSuggestions
     private const string Counts = @"[0-9]+|un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez";
     private const string Portions = @"porcion(?:es)?";
     private const string CapacityRange = $@"(?<min>{Counts})\b(?:\s+(?:a|hasta|o)\s+(?<max>{Counts})\b)?";
-    private const string Capacity = $@"\b(?:(?:de\s+)?{CapacityRange}\s+(?:personas?|{Portions})|para\s+{CapacityRange}(?:\s+(?:personas?|{Portions})|(?=\s*[.!?]*$))|(?<singlePortion>porcion))\b";
+    private const string Capacity = $@"\b(?:(?:de\s+)?{CapacityRange}\s+(?:personas?|{Portions})|para\s+{CapacityRange}(?:\s+(?:personas?|{Portions})|(?=[,.!\s]*(?:(?:por favor|porfa|gracias)\b)?[.!?\s]*$))|(?<singlePortion>porcion))\b";
     private const string Correction = @"\b(?:no\s+(?:me\s+)?(?:quiero|manda|mandes|necesito|agregues|pongas|es|era)|mejor|en vez|cambi\w*|quit\w*|cancel\w*|corrij\w*|perdon|reemplaz\w*|ya no|ni|solo era|en lugar|era|sin adiciones|sin papas|sin yuca)\b";
     private const string Chicharron = @"(?:con|sin)\s+chich\w*";
     private const string ToastedChicharron = @"chicharr(?:on|oncitos?)\s+(?:bien\s+)?tostad(?:o|os|ito|itos)";
@@ -58,7 +58,7 @@ public static class WhatsAppProductSuggestions
         $@"^(?:(?<intent>quiero|dame|deme|mandame|enviame|me\s+(?:das|da|mandas|envias)|me\s+llevo)\s+)?(?:(?<quantity>{Counts})\s+)?(?:(?<rice>arroz|arroces)\s+)?(?:(?<article>el|la|los|las)\s+)?(?:(?<relation>de|del)\s+)?\$?\s*(?<amount>{MoneyAmount})(?:\s*(?:cop|pesos)\b)?(?:[,.!\s]+(?:por favor|porfa|gracias))?[.!?\s]*$");
     private static readonly Regex RiceContinuation = new($@"^(?:y\s+)?(?:{SpecificationPrice}|{RiceSpecification}|{PriceContinuation})(?:[,.!\s]+(?:por favor|porfa|gracias))?[.!\s]*$");
     private static readonly Regex PresentationOnly = new($@"^¿?(?:(?:el|la|un|una)\s+)?(?:arroz\s+)?{RicePresentation}(?:\s+de)?[.?!\s]*$");
-    private static readonly Regex RiceWithoutFamily = new($@"^¿?(?:(?:quiero|dame)\s+)?(?:(?:(?:el|un)\s+)?arroz\s+{RicePresentation}|{Capacity}\s+de\s+arroz)[.?!\s]*$");
+    private static readonly Regex RiceWithoutFamily = new($@"^¿?(?:(?:quiero|dame|me\s+puedes?\s+(?:traer|enviar|mandar|dar))\s+)?(?:(?:(?:el|un)\s+)?arroz\s+{RiceSpecification}|{Capacity}\s+de\s+arroz)[.?!\s]*$");
     private static readonly Regex PresentationQuote = new($@"^¿?(?:cuanto\s+(?:vale|cuesta)|que\s+(?:precio|valor)\s+tiene)(?:\s+(?:el|la))?\s+{RicePresentation}[.?!\s]*$");
     private static readonly Regex SeparateRiceDetailLine = new($@"\r?\n(?=[ \t]*(?:{SpecificationPrice}|{RiceSpecification}|{PriceContinuation})(?:[ \t]*(?:cop|pesos))?[.!]?[ \t]*(?:\r?\n|$))");
     private static readonly Regex BeverageVolume = new(@"\b\d+ml\b");
@@ -69,7 +69,7 @@ public static class WhatsAppProductSuggestions
         $@"(?<![\w.,])(?:(?<variant>{Chicharron})\s*[:·–-]\s*{QuotedAmount}|{QuotedAmount}\s+(?:(?:va|es)\s+)?(?<variant>{Chicharron}))");
     private static readonly Regex BeverageRequest = new($@"^¿?(?:y\s+)?(?:(?:quiero|dame|me\s+das|tienes|tienen|hay)\s+)?(?:(?:{Counts}|la|el)\s+)?(?:gaseosa|bebida)(?:\s+(?:de\s+)?(?<size>\d+ml|mega))?(?:[,.!\s]+(?:por favor|porfa|gracias))?[.!?\s]*$");
     private static readonly Regex OrderConfirmation = new(@"[\s,.;]*¿?\b(?:se puede|es posible|esta bien)\s*\?\s*$");
-    private static readonly Regex StreetAddress = new(@"\b(?:calle|carrera|cra\.?|cl\.?|transversal|diagonal|avenida)\s+\d[^\r\n]*");
+    private static readonly Regex StreetAddress = new(@"\b(?:(?:calle|carrera|transversal|diagonal|avenida)\s+|(?:cra?|cl)\.?\s*)\d[^\r\n]*");
     private static readonly Regex KitchenInstruction = new($@"\b(?:sin\s+(?:cilantro|cebolla|ajo|salsa)|salsa\s+aparte|{ToastedChicharron})\b");
     private static readonly Regex KitchenInstructionOnly = new($@"^{KitchenInstruction}(?:\s+(?:por favor|porfa))?[.!?\s]*$");
     private static readonly Regex AbbreviatedPrice = new(@"\bde\s+\$?\s*(?<price>[1-9]\d)\b(?=\s*(?:(?:por favor|porfa|gracias)\b)?[.!?\s]*$)");
@@ -78,12 +78,17 @@ public static class WhatsAppProductSuggestions
     private static readonly Regex PickupTime = new(@"[\s,.;]+¿?(?:(?:sera posible|puedo|podemos)\s+)?(?:pasar|recoger)(?:\s+a\s+recoger)?\s+(?<time>a\s+las\s+\d{1,2}(?::[0-5]\d)?(?:\s*[ap]\.?\s*m\.?)?(?:\s+en\s+punto)?)(?:\s+por\s+(?:ellos?|el pedido))?[.!?\s]*$");
     private static readonly Regex DeliveryOrderLead = new(
         @"^(?:(?:hola|(?:muy\s+)?buen[oa]s?\s+(?:dias|tardes|noches)|¿?como\s+est(?:a|as|an)\?|(?:hazme|hagame)\s+un\s+favor)[,.!?\s]+)*¿?para\s+(?:pedir\s+un\s+domicilio|(?:hacer\s+un\s+)?pedido\s+(?:en|a)\s+domicilio)\b[,.\s]*(?:(?:por favor|porfa)[,.\s]+)?(?:de\s+)?");
+    private static readonly Regex Greeting = new(
+        @"^(?:(?:hola+|(?:muy\s+)?buen[oa]s?\s+(?:dias|tardes|noches)|¿?como\s+(?:est(?:a|as|an)|va(?:s)?)\s*\?)[,.!;\s?]+)+");
+    private static readonly Regex DirectRiceOrder = new(
+        @"^¿?(?:(?:por favor|porfa)\s+)?(?:para\s+pedir|quiero|quisiera|dame|deme|mandame|enviame|me\s+(?:das|da|envias|envia|mandas|manda|puedes?\s+(?:traer|enviar|mandar|dar)))\b");
+    private static readonly Regex RiceSideSeparator = new($@"\s+con\s+(?=(?:(?:{Counts}|unos|unas)\s+)?(?:papas|yuca)\b)");
     private static readonly CultureInfo Colombian = CultureInfo.GetCultureInfo("es-CO");
 
     public static IReadOnlyList<Match> Find(string text, IReadOnlyList<CatalogProduct> catalog)
     {
         if (string.IsNullOrWhiteSpace(text) || text.Length > 4096) return [];
-        var normalized = SeparateRiceDetailLine.Replace(Normalize(text), " ");
+        var normalized = Greeting.Replace(SeparateRiceDetailLine.Replace(Normalize(text), " "), "");
         if (Regex.IsMatch(normalized, Correction))
             return [];
 
@@ -109,7 +114,8 @@ public static class WhatsAppProductSuggestions
         }
 
         var priceQuestion = Regex.IsMatch(normalized, PriceQuestion);
-        var riceQuestion = !priceQuestion && (!deliveryOrder.Success && (normalized.Contains('?') || normalized.Contains('¿'))
+        var riceQuestion = !priceQuestion && (!deliveryOrder.Success && !DirectRiceOrder.IsMatch(normalized)
+            && (normalized.Contains('?') || normalized.Contains('¿'))
             || Regex.IsMatch(normalized, @"\b(?:tienen|tienes|hay|ingredientes|trae|contiene|opciones|recomiend\w*)\b"));
         if (riceQuestion && (!Regex.IsMatch(normalized, Capacity)
             || Regex.IsMatch(normalized, @"\b(?:ingredientes|trae|contiene|incluye\w*|cebolla|ajo|alerg\w*|combos?|domicilio|envio|direccion|pago)\b"))) return [];
@@ -122,12 +128,9 @@ public static class WhatsAppProductSuggestions
 
         var families = catalog.GroupBy(FamilyOf).Where(group => group.Key.Length > 0)
             .OrderByDescending(group => group.Key.Length).ToArray();
-        var matches = new List<Match>();
-        foreach (var fragment in CompleteRiceFragments(fragments, families))
-        {
-            var match = FindFragment(fragment.Trim(), families, priceQuestion, riceQuestion);
-            if (match is not null) matches.Add(match);
-        }
+        var matches = CompleteRiceFragments(fragments, families)
+            .SelectMany(fragment => SplitRiceSides(fragment, families))
+            .Select(fragment => FindFragment(fragment.Trim(), families, priceQuestion, riceQuestion)).OfType<Match>().ToList();
         if (matches.Count == 0 && RiceWithoutFamily.IsMatch(normalized)) return [Clarify("¿Cuál arroz prefieres?")];
         if (pickup.Success && matches.Any(m => m.Product?.Role == "rice" || m.Offer?.Products.Any(p => p.Role == "rice") == true))
             matches.Add(new(null, 1, $"¿Confirmamos la recogida {(pickupTomorrow ? "mañana " : "")}{pickup.Groups["time"].Value}?",
@@ -142,6 +145,13 @@ public static class WhatsAppProductSuggestions
             var total = group.Sum(m => (long)m.Quantity);
             return total <= 999 ? first with { Quantity = (int)total } : Clarify("¿Cuántas unidades quieres?");
         }).ToArray();
+    }
+
+    private static string[] SplitRiceSides(string fragment, IReadOnlyList<IGrouping<string, CatalogProduct>> catalog)
+    {
+        var side = RiceSideSeparator.Match(fragment);
+        return side.Success && catalog.Any(group => group.Any(p => p.Role == "rice") && Contains(fragment[..side.Index], group.Key))
+            ? RiceSideSeparator.Split(fragment) : [fragment];
     }
 
     private static IEnumerable<string> CompleteRiceFragments(string[] fragments,
@@ -483,7 +493,8 @@ public static class WhatsAppProductSuggestions
                 offer = new(group, products.OrderBy(p => p.ServesMax).ThenBy(p => p.Price).ThenBy(p => p.Id).ToArray(),
                     Question: $"¿Qué presentación de {group} prefieres?");
             }
-            else if (products.Length > 1 || confirmPrice || mega)
+            else if (products.Length > 1 || mega || confirmPrice
+                && !(DirectRiceOrder.IsMatch(text) && Regex.IsMatch(text, $@"\b{Chicharron}\b")))
             {
                 var name = Colombian.TextInfo.ToTitleCase(family.Key);
                 var offeredSizes = products.SelectMany(ProductSizes).Distinct().ToArray();
@@ -631,14 +642,14 @@ public static class WhatsAppProductSuggestions
         _ => Colombian.TextInfo.ToTitleCase(size)
     };
 
-    private static int? Number(string value) => value switch
+    internal static int? Number(string value) => value switch
     {
         "un" or "una" or "uno" => 1, "dos" => 2, "tres" => 3, "cuatro" => 4, "cinco" => 5,
         "seis" => 6, "siete" => 7, "ocho" => 8, "nueve" => 9, "diez" => 10,
         _ => int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var result) ? result : null
     };
 
-    private static string Normalize(string value)
+    internal static string Normalize(string value)
     {
         // Las equivalencias léxicas proceden de WhatsAppProductSearch y WhatsAppLabReplies.
         var text = new string(value.ToLowerInvariant().Normalize(NormalizationForm.FormD)
@@ -646,9 +657,11 @@ public static class WhatsAppProductSuggestions
         text = Regex.Replace(text, @"\b(?:ropa|roa)[\s.]+(?:v(?:ie|i)ja|viejero|viejo|biela)\b|\b(?:trapo|mecha)\s+[vb]iej[oa]\b|\bropavieja\b|\bvieja\s+ropa\b", "ropa vieja");
         text = Regex.Replace(text, @"\bpaiza\b", "paisa");
         text = Regex.Replace(text, @"\b(?:cabornara|carbonera|carbonada)\b", "carbonara");
-        text = Regex.Replace(text, @"\bfamilar\b", "familiar");
+        text = Regex.Replace(text, @"\b(?:familar|faliliar)\b", "familiar");
         text = Regex.Replace(text, @"\b(con|sin)\s+(?:chillaron|chicarron)\b", "$1 chicharron");
         text = Regex.Replace(text, @"\bcom(?=\s+chich\w*)", "con");
+        text = Regex.Replace(text, @"\b(?:el|la)\s+que\s+(?:trae|lleva|viene\s+con)(?=\s+chich\w*)", "con");
+        text = Regex.Replace(text, @"\bcombo\s+(?:con|de)\s+costillas?\b", "costicombo");
         text = Regex.Replace(text, @"\bpapitas?(?:\s+fritas)?\b|\bpapas?\s+fritas\b|\bpapas?\b", "papas");
         text = Regex.Replace(text, @"\b(?:yucas?|yu(?:qu|k|gu)itas?)(?:\s+fritas)?\b", "yuca");
         text = Regex.Replace(text, @"\b(\d+)\s*(?:g|gr|grs|gramos?)\b", "$1 g");
