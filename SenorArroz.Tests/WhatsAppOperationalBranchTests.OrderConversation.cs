@@ -32,6 +32,7 @@ public sealed partial class WhatsAppOperationalBranchTests
         await SeedCentralConversationAsync(db, 1, 7);
         const string numberId = "4008724282488249";
         const string templateName = "confirmacion_reserva_del_dia";
+        const string localCustomerPhone = "3001234567";
         const string customerPhone = "573001234567";
         var now = new DateTime(2026, 12, 9, 1, 0, 0, DateTimeKind.Utc);
         var delivery = new DateTime(2026, 12, 8, 17, 30, 0, DateTimeKind.Utc);
@@ -39,14 +40,14 @@ public sealed partial class WhatsAppOperationalBranchTests
         db.WhatsAppBranchSettings.Add(new WhatsAppBranchSetting { Id = 2, TenantId = 1, BranchId = 1,
             PhoneNumberId = numberId, BusinessAccountId = "account", AccessToken = "test-token",
             IsActive = true, IsVerified = true, CoexistenceEnabled = true });
-        db.Customers.Add(new Customer { Id = 12, TenantId = 1, BranchId = 1, Name = "Cliente", Active = true, Phone1 = "3001234567" });
+        db.Customers.Add(new Customer { Id = 12, TenantId = 1, BranchId = 1, Name = "Cliente", Active = true, Phone1 = localCustomerPhone });
         db.Addresses.Add(new Address { Id = 20, TenantId = 1, CustomerId = 12, AddressText = "Dirección de prueba" });
         db.ProductCategories.Add(new ProductCategory { Id = 10, TenantId = 1, BranchId = 1, Name = "Productos" });
         var reservation = Reservation(25, 1, delivery);
         if (hasLinkedUserId)
         {
             reservation.WhatsAppConversationId = 21;
-            db.CustomerPhones.Add(new CustomerPhone { TenantId = 1, CustomerId = 12, PhoneNormalized = customerPhone, IsPrimary = true });
+            db.CustomerPhones.Add(new CustomerPhone { TenantId = 1, CustomerId = 12, PhoneNormalized = localCustomerPhone, IsPrimary = true });
             db.WhatsAppConversations.Add(new WhatsAppConversation { Id = 21, TenantId = 1, BranchId = 1,
                 BranchLineId = 2, CustomerId = 12, WhatsAppUserId = "CO.reservation-customer" });
         }
