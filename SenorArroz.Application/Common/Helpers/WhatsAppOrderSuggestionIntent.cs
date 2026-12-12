@@ -145,7 +145,8 @@ public static class WhatsAppOrderSuggestionIntent
             var prefix = Regex.Replace(productText[..dateInProduct.Index], @"\b(?:para|el|del)\s*$", "");
             productText = prefix + " " + productText[end..];
         }
-        return BuildSchedule(day, time, productText.Trim(' ', ',', '.', '?', '¿'));
+        return BuildSchedule(day, time,
+            WhatsAppProductSuggestions.HasPickupRequest(text) ? text : productText.Trim(' ', ',', '.', '?', '¿'));
     }
 
     private static Intent BuildSchedule(DateOnly day, Match time, string productText)

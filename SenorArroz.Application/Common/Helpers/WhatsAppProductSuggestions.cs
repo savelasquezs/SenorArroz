@@ -87,6 +87,8 @@ public static class WhatsAppProductSuggestions
     private static readonly Regex RiceSideSeparator = new($@"\s+con\s+(?=(?:(?:{Counts}|unos|unas)\s+)?(?:papas|yuca)\b)");
     private static readonly CultureInfo Colombian = CultureInfo.GetCultureInfo("es-CO");
 
+    internal static bool HasPickupRequest(string normalized) => PickupTime.IsMatch(normalized);
+
     public static IReadOnlyList<Match> Find(string text, IReadOnlyList<CatalogProduct> catalog)
     {
         if (string.IsNullOrWhiteSpace(text) || text.Length > 4096) return [];

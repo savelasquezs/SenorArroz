@@ -299,6 +299,21 @@ public sealed partial class WhatsAppOperationalBranchTests
         Assert.Contains("a. m. o p. m.", ambiguous?.Suggestion.Reply);
     }
 
+    [Fact]
+    public void Scheduling_a_pickup_keeps_all_requested_products_and_the_pickup_reply()
+    {
+        var now = new DateTime(2026, 12, 12, 17, 0, 0, DateTimeKind.Utc);
+        var catalog = SuggestionCatalog.Append(new(27, "Arroz ropa vieja con chicharrón Familiar",
+            "Ropa Vieja Chich", "rice", null, 5, 6, 66000)).ToArray();
+        var suggestion = WhatsAppOrderSuggestionIntent.Find(
+            "Para el día de mañana necesito un arroz ropa vieja, súper y otro familiar, ¿será posible pasar a las 11 en punto por ellos?",
+            now, null);
+        Assert.Equal(now.Date.AddDays(1).AddHours(16), suggestion?.Suggestion.Schedule?.ReservedFor);
+        var matches = WhatsAppProductSuggestions.Find(suggestion!.ProductText, catalog);
+        Assert.Equal(2, matches.Count(m => m.Offer?.IsChicharronPair == true));
+        Assert.Contains(matches, m => m.Label == "Confirmar recogida");
+    }
+
     [Theory]
     [InlineData("Quería recordarte el pedido de mañana. Iba a cambiar la hora. Que llegue a las dos y media o tres de la tarde.", null, "2:30")]
     [InlineData("Ya no me llegue a las cinco, sino a las dos o tres de la tarde, porfa.", "Quería cambiar la hora del pedido de mañana.", "2:00")]
