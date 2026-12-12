@@ -55,10 +55,14 @@ public partial class WhatsAppController
         if (!_db.Database.IsNpgsql()) return messages;
         var withIds = messages.Select(m => m with
         {
-            Suggestions = m.Suggestions.Select(s => s with
+            Suggestions = m.Suggestions.Select(s =>
             {
-                AuditId = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
-                    new { conversationId, branchId, m.MessageId, s.Kind, s.ProductId, s.Quantity, s.UnitPrice, s.Reply, s.ChoiceGroupId, s.ChoiceIndex, s.ChoiceOptions })))
+                var source = new { conversationId, branchId, m.MessageId, s.Kind, s.ProductId, s.Quantity, s.UnitPrice,
+                    s.Reply, s.ChoiceGroupId, s.ChoiceIndex, s.ChoiceOptions };
+                var bytes = s.ReservationSchedule is { } schedule
+                    ? JsonSerializer.SerializeToUtf8Bytes(new { source, schedule })
+                    : JsonSerializer.SerializeToUtf8Bytes(source);
+                return s with { AuditId = Convert.ToHexString(SHA256.HashData(bytes)) };
             }).ToArray()
         }).ToArray();
         var rows = withIds.SelectMany(m => m.Suggestions.Select(s => new

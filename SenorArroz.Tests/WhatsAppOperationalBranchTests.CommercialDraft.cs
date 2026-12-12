@@ -235,6 +235,122 @@ public sealed partial class WhatsAppOperationalBranchTests
     }
 
     [Theory]
+    [InlineData("Quiero un arroz para mañana a las 12 o 12:30", 13, 17, 0)]
+    [InlineData("Quiero un arroz para mañana a las 12:30 o 12", 13, 17, 0)]
+    [InlineData("Para el domingo quiero un arroz entre las 11:30 y las 12", 13, 16, 30)]
+    [InlineData("Quiero un arroz para el 14/12 a las 5:30 p. m. o 5 p. m.", 14, 22, 0)]
+    [InlineData("Quiero reservar un arroz para pasado mañana a las doce y media", 14, 17, 30)]
+    public void Reservation_suggestions_use_the_earliest_delivery_time_in_Colombia(
+        string text, int day, int utcHour, int utcMinute)
+    {
+        var now = new DateTime(2026, 12, 12, 17, 0, 0, DateTimeKind.Utc);
+        var schedule = WhatsAppOrderSuggestionIntent.Find(text, now, null)?.Suggestion.Schedule;
+        Assert.NotNull(schedule);
+        Assert.Equal(new DateTime(2026, 12, day, utcHour, utcMinute, 0, DateTimeKind.Utc), schedule.ReservedFor);
+        Assert.Equal(schedule.ReservedFor.AddHours(-1), schedule.PrepareAt);
+    }
+
+    [Fact]
+    public async Task Reservation_suggestions_keep_the_matching_product_and_the_draft_can_save_both_times()
+    {
+        await using var db = CreateDb();
+        await SeedCentralConversationAsync(db, 1, 7);
+        var now = new DateTime(2026, 12, 12, 17, 0, 0, DateTimeKind.Utc);
+        var clock = Mock.Of<IClock>(c => c.UtcNow == now);
+        db.ProductCategories.Add(new ProductCategory { Id = 4, BranchId = 1, Name = "Arroces", StorefrontRole = "rice" });
+        db.Products.Add(new Product { Id = 31, CategoryId = 4, Name = "Arroz ropa vieja con chicharrón Familiar", Price = 66000 });
+        db.WhatsAppMessages.Add(new WhatsAppMessage { Id = 91, ConversationId = 11, Direction = WhatsAppMessageDirection.Inbound,
+            Type = WhatsAppMessageType.Text, Timestamp = now,
+            TextBody = "Quiero un arroz ropa vieja familiar con chicharrón para mañana a las 12:30 o 12." });
+        await db.SaveChangesAsync();
+        var controller = CreateController(db, clock: clock);
+        var result = Assert.IsType<ApiResponse<WhatsAppProductSuggestionsDto>>(Assert.IsType<OkObjectResult>(
+            await controller.GetProductSuggestions(11, new([91]), default)).Value).Data!;
+        var suggestions = Assert.Single(result.Messages).Suggestions;
+        Assert.Equal(31, Assert.Single(suggestions, x => x.Kind == "add").ProductId);
+        var schedule = Assert.Single(suggestions, x => x.Kind == "reply").ReservationSchedule!;
+        Assert.Equal(now.AddDays(1), schedule.ReservedFor);
+        Assert.Equal(now.AddDays(1).AddHours(-1), schedule.PrepareAt);
+
+        var session = DraftPayload(await controller.StartCommercialDraft(11, new(), default));
+        var saved = DraftPayload(await controller.SaveCommercialDraft(11, new()
+        {
+            SessionId = session.SessionId, ExpectedVersion = session.Version, Order = new()
+            {
+                BranchId = 1, Type = OrderType.Reservation, ReservedFor = schedule.ReservedFor, PrepareAt = schedule.PrepareAt,
+                OrderDetails = [new() { ProductId = 31, Quantity = 1, UnitPrice = 66000, WhatsAppSuggestionMessageId = 91 }]
+            }
+        }, default));
+        Assert.Equal(OrderType.Reservation, saved.Order.Type);
+        Assert.Equal(schedule.ReservedFor, saved.Order.ReservedFor);
+        Assert.Equal(schedule.PrepareAt, saved.Order.PrepareAt);
+    }
+
+    [Fact]
+    public void Reservations_can_use_a_date_and_a_time_given_in_separate_messages()
+    {
+        var now = new DateTime(2026, 12, 12, 17, 0, 0, DateTimeKind.Utc);
+        var schedule = WhatsAppOrderSuggestionIntent.Find("12 o 12:30, porfa", now, "Para mañana", "Quiero un arroz ropa vieja")
+            ?.Suggestion.Schedule;
+        Assert.NotNull(schedule);
+        Assert.Equal(now.AddDays(1), schedule.ReservedFor);
+        var ambiguous = WhatsAppOrderSuggestionIntent.Find("Quiero reservar un arroz para mañana a las 5", now, null);
+        Assert.Null(ambiguous?.Suggestion.Schedule);
+        Assert.Contains("a. m. o p. m.", ambiguous?.Suggestion.Reply);
+    }
+
+    [Fact]
+    public void Scheduling_a_pickup_keeps_all_requested_products_and_the_pickup_reply()
+    {
+        var now = new DateTime(2026, 12, 12, 17, 0, 0, DateTimeKind.Utc);
+        var catalog = SuggestionCatalog.Append(new(27, "Arroz ropa vieja con chicharrón Familiar",
+            "Ropa Vieja Chich", "rice", null, 5, 6, 66000)).ToArray();
+        var suggestion = WhatsAppOrderSuggestionIntent.Find(
+            "Para el día de mañana necesito un arroz ropa vieja, súper y otro familiar, ¿será posible pasar a las 11 en punto por ellos?",
+            now, null);
+        Assert.Equal(now.Date.AddDays(1).AddHours(16), suggestion?.Suggestion.Schedule?.ReservedFor);
+        var matches = WhatsAppProductSuggestions.Find(suggestion!.ProductText, catalog);
+        Assert.Equal(2, matches.Count(m => m.Offer?.IsChicharronPair == true));
+        Assert.Contains(matches, m => m.Label == "Confirmar recogida");
+    }
+
+    [Theory]
+    [InlineData("Quería recordarte el pedido de mañana. Iba a cambiar la hora. Que llegue a las dos y media o tres de la tarde.", null, "2:30")]
+    [InlineData("Ya no me llegue a las cinco, sino a las dos o tres de la tarde, porfa.", "Quería cambiar la hora del pedido de mañana.", "2:00")]
+    public void Changing_a_reservation_suggests_reviewing_the_existing_schedule(string text, string? previous, string newHour)
+    {
+        var now = new DateTime(2026, 12, 12, 17, 0, 0, DateTimeKind.Utc);
+        var suggestion = WhatsAppOrderSuggestionIntent.Find(text, now, previous)?.Suggestion;
+        Assert.NotNull(suggestion);
+        Assert.Null(suggestion.Schedule);
+        Assert.Equal("Revisar cambio de horario", suggestion.Label);
+        Assert.Contains(newHour, suggestion.Reply);
+    }
+
+    [Fact]
+    public async Task The_latest_voice_note_supersedes_a_previous_reservation_time_change()
+    {
+        await using var db = CreateDb();
+        await SeedCentralConversationAsync(db, 1, 7);
+        var now = new DateTime(2026, 12, 12, 17, 0, 0, DateTimeKind.Utc);
+        db.WhatsAppMessages.AddRange(
+            new WhatsAppMessage { Id = 91, ConversationId = 11, Direction = WhatsAppMessageDirection.Inbound,
+                Type = WhatsAppMessageType.Audio, Timestamp = now, AudioTranscriptionStatus = "completed",
+                AudioTranscription = "Iba a cambiar la hora del pedido de mañana. ¿Puede llegar a las dos y media o tres de la tarde?" },
+            new WhatsAppMessage { Id = 92, ConversationId = 11, Direction = WhatsAppMessageDirection.Inbound,
+                Type = WhatsAppMessageType.Audio, Timestamp = now.AddSeconds(20), AudioTranscriptionStatus = "completed",
+                AudioTranscription = "Ya no me llegue a las cinco, sino a las dos o tres de la tarde, porfa." });
+        await db.SaveChangesAsync();
+        var result = Assert.IsType<ApiResponse<WhatsAppProductSuggestionsDto>>(Assert.IsType<OkObjectResult>(
+            await CreateController(db).GetProductSuggestions(11, new([91, 92]), default)).Value).Data!;
+        Assert.Empty(result.Messages.Single(m => m.MessageId == 91).Suggestions);
+        var latest = Assert.Single(result.Messages.Single(m => m.MessageId == 92).Suggestions);
+        Assert.Null(latest.ReservationSchedule);
+        Assert.Contains("2:00", latest.Reply);
+        Assert.DoesNotContain("..", latest.Reply);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Reconfirmation_reuses_an_existing_reservation_only_when_it_is_unique(bool ambiguous)

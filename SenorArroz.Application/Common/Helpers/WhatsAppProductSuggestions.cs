@@ -22,7 +22,9 @@ public static class WhatsAppProductSuggestions
             && first.Family == second.Family && first.Size == second.Size && first.WithChicharron != second.WithChicharron;
     }
     public sealed record Match(CatalogProduct? Product, int Quantity, string? Reply, bool Clarification = false,
-        ChoiceOffer? Offer = null, string? KitchenNote = null, string? Label = null, PriceReply? Prices = null);
+        ChoiceOffer? Offer = null, string? KitchenNote = null, string? Label = null, PriceReply? Prices = null,
+        ReservationSchedule? Schedule = null);
+    public sealed record ReservationSchedule(DateTime ReservedFor, DateTime PrepareAt);
     public sealed record PriceReply(CatalogProduct[] Products, string? Question = null)
     {
         public string Format(IEnumerable<CatalogProduct> available)
@@ -84,6 +86,8 @@ public static class WhatsAppProductSuggestions
         @"^¿?(?:(?:por favor|porfa)\s+)?(?:para\s+pedir|quiero|quisiera|dame|deme|mandame|enviame|me\s+(?:das|da|envias|envia|mandas|manda|puedes?\s+(?:traer|enviar|mandar|dar)))\b");
     private static readonly Regex RiceSideSeparator = new($@"\s+con\s+(?=(?:(?:{Counts}|unos|unas)\s+)?(?:papas|yuca)\b)");
     private static readonly CultureInfo Colombian = CultureInfo.GetCultureInfo("es-CO");
+
+    internal static bool HasPickupRequest(string normalized) => PickupTime.IsMatch(normalized);
 
     public static IReadOnlyList<Match> Find(string text, IReadOnlyList<CatalogProduct> catalog)
     {
