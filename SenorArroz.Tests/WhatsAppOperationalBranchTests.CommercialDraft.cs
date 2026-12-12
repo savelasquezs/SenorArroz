@@ -61,6 +61,7 @@ public sealed partial class WhatsAppOperationalBranchTests
     [InlineData("dos ropavieja super familiar com chicharron", 1, 2)]
     [InlineData("ropa vieja sin chicharrón para 7 personas", 2, 1)]
     [InlineData("ropa vieja sin chicharrón de 7 porciones", 2, 1)]
+    [InlineData("Quiero un arroz ropa vieja súper, sin chicharrón, por favor.", 2, 1)]
     [InlineData("Me das un arroz ropa vieja sin chicharrón para 2 o 3 personas", 20, 1)]
     [InlineData("2 yucas x5", 7, 2)]
     [InlineData("Yuca x12", 8, 1)]
@@ -390,6 +391,113 @@ public sealed partial class WhatsAppOperationalBranchTests
         Assert.Equal(1, suggestion.ProductId);
         Assert.Equal(84000, suggestion.UnitPrice);
         Assert.Equal(suggestion, Assert.Single(full.Messages.Single(m => m.MessageId == 92).Suggestions));
+    }
+
+    [Fact]
+    public async Task Suggested_product_stays_under_transcribed_audio_when_text_completes_it()
+    {
+        await using var db = CreateDb();
+        await SeedCentralConversationAsync(db, 1, 7);
+        db.ProductCategories.Add(new ProductCategory { Id = 4, BranchId = 1, Name = "Arroces", StorefrontRole = "rice" });
+        db.Products.AddRange(
+            new Product { Id = 1, CategoryId = 4, Name = "Arroz ropa vieja con chicharrón Súper", Price = 84000 },
+            new Product { Id = 2, CategoryId = 4, Name = "Arroz ropa vieja Súper", Price = 73000 });
+        var date = new DateTime(2026, 12, 6, 15, 0, 0, DateTimeKind.Utc);
+        var voice = new WhatsAppMessage { Id = 91, ConversationId = 11, Type = WhatsAppMessageType.Audio,
+            Direction = WhatsAppMessageDirection.Inbound, Timestamp = date, AudioTranscriptionStatus = "pending" };
+        db.WhatsAppMessages.AddRange(voice, new WhatsAppMessage { Id = 92, ConversationId = 11,
+            Direction = WhatsAppMessageDirection.Inbound, Timestamp = date.AddSeconds(4), TextBody = "sin chicharrón" });
+        await db.SaveChangesAsync();
+        var controller = CreateController(db);
+        var before = Assert.IsType<ApiResponse<WhatsAppProductSuggestionsDto>>(Assert.IsType<OkObjectResult>(
+            await controller.GetProductSuggestions(11, new([91, 92]), default)).Value).Data!;
+        Assert.All(before.Messages, message => Assert.Empty(message.Suggestions));
+
+        voice.AudioTranscriptionStatus = "completed";
+        voice.AudioTranscription = "Ropa vieja súper";
+        await db.SaveChangesAsync();
+        var after = Assert.IsType<ApiResponse<WhatsAppProductSuggestionsDto>>(Assert.IsType<OkObjectResult>(
+            await controller.GetProductSuggestions(11, new([91, 92]), default)).Value).Data!;
+        Assert.Equal(2, Assert.Single(after.Messages.Single(message => message.MessageId == 91).Suggestions).ProductId);
+        Assert.Empty(after.Messages.Single(message => message.MessageId == 92).Suggestions);
+    }
+
+    [Fact]
+    public void Transcribed_delivery_request_offers_both_rice_variants()
+    {
+        var suggestion = Assert.Single(WhatsAppProductSuggestions.Find(
+            "Hola, muy buenas tardes, ¿cómo está? Para pedir un domicilio, por favor, de ropa vieja trío, porfa, y le transfiero de acá.",
+            SuggestionCatalog));
+
+        Assert.Equal(1, suggestion.Quantity);
+        Assert.True(suggestion.Offer?.IsChicharronPair);
+        Assert.Equal(new[] { 21, 22 }, suggestion.Offer!.Products.Select(p => p.Id));
+    }
+
+    [Theory]
+    [InlineData("Buenas tardes, hazme un favor para pedido en domicilio un arroz paisa del grande de 66 mil pesos.")]
+    [InlineData("Para pedir un domicilio, un arroz paisa de 66 mil pesos y el domicilio de $4000.")]
+    public void Transcribed_delivery_request_matches_rice_price(string transcript)
+    {
+        var catalog = SuggestionCatalog.Append(new(30, "Arroz paisa Súper", "Paisa", "rice", null, 7, 9, 66000)).ToArray();
+        var suggestion = Assert.Single(WhatsAppProductSuggestions.Find(transcript, catalog));
+
+        Assert.Equal(30, suggestion.Product?.Id);
+        Assert.Equal(1, suggestion.Quantity);
+    }
+
+    [Theory]
+    [InlineData("¿Tienen arroz paisa del grande para domicilio?")]
+    [InlineData("Voy a pagar el domicilio por transferencia, son 66 mil pesos.")]
+    [InlineData("¿Cuánto cuesta el domicilio para un arroz paisa?")]
+    public void Delivery_or_payment_question_does_not_add_a_product(string transcript)
+    {
+        Assert.DoesNotContain(WhatsAppProductSuggestions.Find(transcript, SuggestionCatalog), match =>
+            match.Product is not null && match.Reply is null || match.Offer is not null);
+    }
+
+    [Fact]
+    public async Task Transcribed_price_reply_selects_the_quoted_variant_and_keeps_the_kitchen_note()
+    {
+        await using var db = CreateDb();
+        await SeedCentralConversationAsync(db, 1, 7);
+        db.ProductCategories.Add(new ProductCategory { Id = 4, BranchId = 1, Name = "Arroces", StorefrontRole = "rice" });
+        db.Products.AddRange(
+            new Product { Id = 30, CategoryId = 4, Name = "Arroz ropa vieja Personal", Price = 19000 },
+            new Product { Id = 31, CategoryId = 4, Name = "Arroz ropa vieja con chicharrón Personal", Price = 21000 });
+        var timestamp = new DateTime(2026, 12, 11, 17, 0, 0, DateTimeKind.Utc);
+        db.WhatsAppMessages.AddRange(
+            new WhatsAppMessage { Id = 91, ConversationId = 11, Direction = WhatsAppMessageDirection.Inbound,
+                Type = WhatsAppMessageType.Text, Timestamp = timestamp, TextBody = "Ropa vieja" },
+            new WhatsAppMessage { Id = 92, ConversationId = 11, Direction = WhatsAppMessageDirection.Outbound,
+                Type = WhatsAppMessageType.Text, Timestamp = timestamp.AddSeconds(20),
+                TextBody = "El de 19 va sin chicharron, y 21 con chicharron" },
+            new WhatsAppMessage { Id = 93, ConversationId = 11, Direction = WhatsAppMessageDirection.Inbound,
+                Type = WhatsAppMessageType.Audio, Timestamp = timestamp.AddMinutes(1), AudioTranscriptionStatus = "completed",
+                AudioTranscription = "Ah, bueno, este es el de 21, que traiga chicharroncitos bien tostaditos." });
+        await db.SaveChangesAsync();
+        var result = Assert.IsType<ApiResponse<WhatsAppProductSuggestionsDto>>(Assert.IsType<OkObjectResult>(
+            await CreateController(db).GetProductSuggestions(11, new([93]), default)).Value).Data!;
+        var message = Assert.Single(result.Messages);
+        var suggestion = Assert.Single(message.Suggestions);
+
+        Assert.Equal(93, message.MessageId);
+        Assert.Equal(31, suggestion.ProductId);
+        Assert.Equal("Chicharrón bien tostado", suggestion.KitchenNote);
+    }
+
+    [Theory]
+    [InlineData("El de 19, que traiga chicharroncitos bien tostaditos.", "El de 19 va sin chicharrón, y 21 con chicharrón", "Ropa vieja")]
+    [InlineData("El de 21.", "El de 21 va sin chicharrón, y 21 con chicharrón", "Ropa vieja")]
+    [InlineData("El de 21.", "El de 19 va sin chicharrón, y 21 con chicharrón", null)]
+    [InlineData("El de 21.", "El de 18 va sin chicharrón, y 21 con chicharrón", "Ropa vieja")]
+    public void Quoted_price_with_uncertain_or_conflicting_context_does_not_select_a_variant(
+        string answer, string quote, string? previous)
+    {
+        var catalog = SuggestionCatalog.Append(new(31, "Arroz ropa vieja con chicharrón Personal",
+            "Ropa Vieja Chich", "rice", null, 1, 2, 21000)).ToArray();
+
+        Assert.Null(WhatsAppProductSuggestions.CompleteFromOffer(answer, quote, previous, catalog, null));
     }
 
     [Fact]

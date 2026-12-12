@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using SenorArroz.API.Services;
 using SenorArroz.Application.Common.Helpers;
 using SenorArroz.Application.Features.WhatsApp.DTOs;
 using SenorArroz.Domain.Entities;
@@ -63,9 +64,12 @@ public partial class WhatsAppController
                 && x.Id < session.Id && x.OrderId != null).MaxAsync(x => x.CompletedAt, ct);
             if (previousCompletion > since) since = previousCompletion.Value;
             var messages = await _db.WhatsAppMessages.AsNoTracking().Where(x => x.ConversationId == conversationId
-                && x.Direction == WhatsAppMessageDirection.Inbound && x.Type == WhatsAppMessageType.Text
+                && x.Direction == WhatsAppMessageDirection.Inbound && (x.Type == WhatsAppMessageType.Text
+                    || x.Type == WhatsAppMessageType.Audio && x.AudioTranscriptionStatus == WhatsAppAudioTranscriptionWorker.Completed
+                    && x.AudioTranscription != null)
                 && !x.IsHistorical && x.HiddenAt == null && x.Timestamp >= since)
-                .OrderByDescending(x => x.Timestamp).ThenByDescending(x => x.Id).Select(x => new { x.Id, x.TextBody })
+                .OrderByDescending(x => x.Timestamp).ThenByDescending(x => x.Id)
+                .Select(x => new { x.Id, TextBody = x.Type == WhatsAppMessageType.Audio ? x.AudioTranscription ?? "" : x.TextBody })
                 .Take(25).ToArrayAsync(ct);
 
             var addressMessage = messages.FirstOrDefault(x => AddressStreet.IsMatch(CustomerAddressResolutionService.NormalizeAddress(x.TextBody)));

@@ -48,6 +48,7 @@ public sealed partial class WhatsAppWebhookProcessor
     private readonly Lazy<IAgentToolExecutor>? _toolExecutor;
     private readonly bool _externalProcessing;
     private readonly WhatsAppCloudOptions _cloudOptions;
+    private readonly IAiApiKeyProvider? _aiKeys;
 
     public WhatsAppWebhookProcessor(
         IApplicationDbContext db,
@@ -71,9 +72,11 @@ public sealed partial class WhatsAppWebhookProcessor
         IOptions<WhatsAppCloudOptions>? cloudOptions = null,
         IOrderNotificationService? orderNotifications = null,
         IMapper? orderMapper = null,
-        IOrderRepository? orderRepository = null)
+        IOrderRepository? orderRepository = null,
+        IAiApiKeyProvider? aiKeys = null)
     {
         _db = db;
+        _aiKeys = aiKeys;
         _clock = clock;
         _whatsAppCloudClient = whatsAppCloudClient;
         _whatsAppNotificationService = whatsAppNotificationService;
@@ -682,6 +685,11 @@ public sealed partial class WhatsAppWebhookProcessor
                 AiProcessingError = aiProcessingError,
                 Source = "cloud"
             };
+            if (WhatsAppAudioTranscriptionWorker.CanTranscribe(message) && _aiKeys?.GetApiKey("openai") is not null)
+            {
+                message.AudioTranscriptionStatus = WhatsAppAudioTranscriptionWorker.Pending;
+                message.AudioTranscriptionNextAt = _clock.UtcNow;
+            }
             _db.WhatsAppMessages.Add(message);
             createdMessages.Add(message);
             if (awayClosedPeriodStartedAtUtc.HasValue && awayText is not null)
@@ -1642,6 +1650,8 @@ public sealed partial class WhatsAppWebhookProcessor
         }
         dto.CustomerReaction = message.CustomerReaction;
         dto.BusinessReaction = message.BusinessReaction;
+        if (message.AudioTranscriptionStatus is { } transcriptionStatus)
+            dto.AudioTranscription = new(transcriptionStatus, message.AudioTranscription);
         ReadMessageContent(dto, message.RawPayload);
         if (dto.DraftProductApplied && message.RawPayload is not null)
         {

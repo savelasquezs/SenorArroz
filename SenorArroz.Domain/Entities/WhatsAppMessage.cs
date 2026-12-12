@@ -16,6 +16,10 @@ public class WhatsAppMessage : TenantOwnedEntity
     public string? MediaFileName { get; set; }
     public long? MediaFileSize { get; set; }
     public string? MediaSha256 { get; set; }
+    public string? AudioTranscription { get; set; }
+    public string? AudioTranscriptionStatus { get; set; }
+    public int AudioTranscriptionAttempts { get; set; }
+    public DateTime? AudioTranscriptionNextAt { get; set; }
     public WhatsAppMessageStatus Status { get; set; }
     public int? SentByUserId { get; set; }
     public DateTime Timestamp { get; set; }

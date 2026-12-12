@@ -10,6 +10,7 @@ using Npgsql;
 using SenorArroz.API.Services;
 using SenorArroz.Application.Common.Helpers;
 using SenorArroz.Application.Common.Interfaces;
+using SenorArroz.Infrastructure.Storage;
 using static SenorArroz.Application.Common.Services.WhatsAppWebhookIdentityReader;
 
 namespace SenorArroz.API.Hosting;
@@ -28,18 +29,80 @@ public static class WhatsAppLocalReviewRegistration
             throw new InvalidOperationException("La revisión local exige Development y la copia senor_arroz_coexistence_local.");
         foreach (var service in services.Where(service => service.ServiceType == typeof(IHostedService)).ToArray())
             services.Remove(service);
+        LocalReviewAudioFixture? audio = null;
+        if (configuration["WhatsAppLocalReview:AudioFile"] is { Length: > 0 } audioFile
+            && configuration["WhatsAppLocalReview:AudioTranscript"] is { Length: > 0 } transcript
+            && Uri.TryCreate(configuration["ApiPublic:BaseUrl"], UriKind.Absolute, out var origin) && origin.IsLoopback)
+        {
+            var fixture = new LocalReviewAudioFixture(File.ReadAllBytes(audioFile), transcript, new Uri(origin, LocalReviewAudioFixture.Path));
+            audio = fixture;
+            services.AddSingleton(fixture);
+            services.AddScoped<FirebaseGcsStorageService>();
+            services.AddScoped<IFirebaseGcsStorage>(sp => new LocalReviewAudioStorage(fixture, sp.GetRequiredService<FirebaseGcsStorageService>()));
+            services.AddHostedService<WhatsAppAudioTranscriptionWorker>();
+        }
         services.PostConfigureAll<HttpClientFactoryOptions>(options => options.HttpMessageHandlerBuilderActions.Add(builder =>
         {
             builder.PrimaryHandler.Dispose();
-            builder.PrimaryHandler = new LocalReviewTransportHandler();
+            builder.PrimaryHandler = new LocalReviewTransportHandler(audio);
         }));
         return true;
     }
 
-    private sealed class LocalReviewTransportHandler : HttpMessageHandler
+    public static void MapWhatsAppLocalAudioFixture(this WebApplication app)
+    {
+        if (app.Services.GetService<LocalReviewAudioFixture>() is { } fixture)
+            app.MapGet(LocalReviewAudioFixture.Path, () => Results.File(fixture.Bytes, "audio/wav", enableRangeProcessing: true));
+    }
+
+    private sealed record LocalReviewAudioFixture(byte[] Bytes, string Transcript, Uri Url)
+    {
+        public const string Path = "/local-review/whatsapp-audio.wav";
+        public const string MediaId = "local-audio-fixture";
+    }
+
+    private sealed class LocalReviewAudioStorage(LocalReviewAudioFixture fixture, FirebaseGcsStorageService fallback) : IFirebaseGcsStorage
+    {
+        public Task<byte[]> DownloadObjectAsync(string objectName, long maxBytes, CancellationToken ct) =>
+            fallback.DownloadObjectAsync(objectName, maxBytes, ct);
+        public Task<byte[]?> DownloadObjectFromUrlAsync(string url, long maxBytes, CancellationToken ct) =>
+            url == fixture.Url.AbsoluteUri && fixture.Bytes.Length <= maxBytes
+                ? Task.FromResult<byte[]?>(fixture.Bytes) : fallback.DownloadObjectFromUrlAsync(url, maxBytes, ct);
+        public Task<string> UploadPublicObjectAsync(byte[] content, string objectName, string contentType, CancellationToken ct) =>
+            contentType == "audio/wav" && content.AsSpan().SequenceEqual(fixture.Bytes)
+                ? Task.FromResult(fixture.Url.AbsoluteUri) : fallback.UploadPublicObjectAsync(content, objectName, contentType, ct);
+        public Task<string> EnsureDownloadUrlAsync(string url, CancellationToken ct) =>
+            url == fixture.Url.AbsoluteUri ? Task.FromResult(url) : fallback.EnsureDownloadUrlAsync(url, ct);
+        public Task DeleteObjectAsync(string objectName, CancellationToken ct) => fallback.DeleteObjectAsync(objectName, ct);
+        public Task DeleteObjectsWithPrefixAsync(string prefix, CancellationToken ct) => fallback.DeleteObjectsWithPrefixAsync(prefix, ct);
+    }
+
+    private sealed class LocalReviewTransportHandler(LocalReviewAudioFixture? audio) : HttpMessageHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            if (audio is not null && request.RequestUri is { Scheme: "https" } audioUri)
+            {
+                if (request.Method == HttpMethod.Post && audioUri.Host == "api.openai.com"
+                    && audioUri.AbsolutePath == "/v1/audio/transcriptions" && request.Headers.Authorization?.Parameter == LocalReviewAudioFixture.MediaId)
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new { text = audio.Transcript }) };
+                if (request.Method == HttpMethod.Get && audioUri.Host == "graph.facebook.com"
+                    && request.Headers.Authorization?.Parameter == "local-disabled")
+                {
+                    if (audioUri.AbsolutePath.EndsWith("/" + LocalReviewAudioFixture.MediaId, StringComparison.Ordinal))
+                        return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new
+                        {
+                            id = LocalReviewAudioFixture.MediaId, url = "https://graph.facebook.com" + LocalReviewAudioFixture.Path,
+                            mime_type = "audio/wav", file_size = audio.Bytes.Length
+                        }) };
+                    if (audioUri.AbsolutePath == LocalReviewAudioFixture.Path)
+                    {
+                        var content = new ByteArrayContent(audio.Bytes);
+                        content.Headers.ContentType = new MediaTypeHeaderValue("audio/wav");
+                        return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+                    }
+                }
+            }
             if (request.Method == HttpMethod.Post && request.RequestUri is { Scheme: "https", Host: "graph.facebook.com" } uri
                 && uri.AbsolutePath.EndsWith("/local-coexistence-review/messages", StringComparison.Ordinal)
                 && string.IsNullOrEmpty(uri.Query)

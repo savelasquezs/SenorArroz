@@ -11,6 +11,22 @@ namespace SenorArroz.Tests;
 public class OpenAiProviderTests
 {
     [Fact]
+    public async Task Audio_transcription_uses_existing_key_and_uploads_ogg_with_spanish_context()
+    {
+        var handler = new CaptureHandler(HttpStatusCode.OK, """{"text":" Sin chicharrón, por favor. ","languages":[{"code":"es"}]}""");
+        var provider = new OpenAiProvider(new HttpClient(handler), NullLogger<OpenAiProvider>.Instance);
+
+        var text = await provider.TranscribeAudioAsync([1, 2, 3], null, "audio/ogg; codecs=opus", "configured-key", default);
+
+        Assert.Equal("Sin chicharrón, por favor.", text);
+        Assert.Equal("https://api.openai.com/v1/audio/transcriptions", handler.Url);
+        Assert.Equal("configured-key", handler.Bearer);
+        Assert.Contains("whatsapp.ogg", handler.Body);
+        Assert.Contains("gpt-transcribe", handler.Body);
+        Assert.Contains("languages[]", handler.Body);
+    }
+
+    [Fact]
     public async Task NormalMessages_OmitToolFields_AndToolMessageIncludesCallId()
     {
         var handler = new CaptureHandler(HttpStatusCode.OK, """{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}""");
@@ -102,10 +118,14 @@ public class OpenAiProviderTests
     private sealed class CaptureHandler(HttpStatusCode status, string responseBody) : HttpMessageHandler
     {
         public string? Body { get; private set; }
+        public string? Url { get; private set; }
+        public string? Bearer { get; private set; }
         public int CallCount { get; private set; }
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             CallCount++;
+            Url = request.RequestUri?.AbsoluteUri;
+            Bearer = request.Headers.Authorization?.Parameter;
             Body = request.Content == null ? null : await request.Content.ReadAsStringAsync(cancellationToken);
             return new HttpResponseMessage(status) { Content = new StringContent(responseBody, Encoding.UTF8, "application/json") };
         }

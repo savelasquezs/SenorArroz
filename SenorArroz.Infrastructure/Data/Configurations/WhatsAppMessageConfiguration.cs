@@ -27,6 +27,12 @@ public class WhatsAppMessageConfiguration : IEntityTypeConfiguration<WhatsAppMes
         builder.Property(x => x.MediaFileName).HasColumnName("media_file_name").HasMaxLength(255);
         builder.Property(x => x.MediaFileSize).HasColumnName("media_file_size");
         builder.Property(x => x.MediaSha256).HasColumnName("media_sha256").HasMaxLength(128);
+        builder.Property(x => x.AudioTranscription).HasColumnName("audio_transcription");
+        builder.Property(x => x.AudioTranscriptionStatus).HasColumnName("audio_transcription_status").HasMaxLength(20);
+        builder.Property(x => x.AudioTranscriptionAttempts).HasColumnName("audio_transcription_attempts").HasDefaultValue(0);
+        builder.Property(x => x.AudioTranscriptionNextAt).HasColumnName("audio_transcription_next_at");
+        builder.HasIndex(x => new { x.AudioTranscriptionNextAt, x.Id }, "ix_whatsapp_audio_transcription_due")
+            .HasFilter("audio_transcription_status IN ('pending', 'processing') AND hidden_at IS NULL AND audio_transcription_next_at IS NOT NULL");
         builder.Property(x => x.Status).HasColumnName("status").HasMaxLength(20).IsRequired()
             .HasConversion(v => StatusToDb(v), v => StatusFromDb(v));
         builder.Property(x => x.SentByUserId).HasColumnName("sent_by_user_id");

@@ -19,6 +19,7 @@ internal static class WhatsAppProductSuggestionSources
     {
         public bool Superseded { get; init; }
         public bool CanAsk { get; init; }
+        public bool IsAudio { get; init; }
         public string? ChoicePayload { get; init; }
     }
 
@@ -30,8 +31,11 @@ internal static class WhatsAppProductSuggestionSources
             {
                 m.Id,
                 m.Timestamp,
-                Text = m.TextBody,
-                CanSuggest = m.Direction == WhatsAppMessageDirection.Inbound && m.Type == WhatsAppMessageType.Text
+                Text = m.Type == WhatsAppMessageType.Audio ? m.AudioTranscription ?? "" : m.TextBody,
+                IsAudio = m.Type == WhatsAppMessageType.Audio,
+                CanSuggest = m.Direction == WhatsAppMessageDirection.Inbound
+                    && (m.Type == WhatsAppMessageType.Text || m.Type == WhatsAppMessageType.Audio
+                        && m.AudioTranscriptionStatus == WhatsAppAudioTranscriptionWorker.Completed && m.AudioTranscription != null)
                     && !m.IsHistorical && m.HiddenAt == null && m.AiProcessingError != WhatsAppCommercialDraft.ProductApplied
                     && m.AiProcessingError != "order_product_unavailable",
                 CanAsk = m.Direction == WhatsAppMessageDirection.Outbound && m.Type == WhatsAppMessageType.Text
@@ -57,9 +61,9 @@ internal static class WhatsAppProductSuggestionSources
 
         var nearby = before.Concat(after).ToLookup(r => r.Id,
             r => new Source(r.Message.Id, r.Message.Timestamp, r.Message.Text, r.Message.CanSuggest, r.Message.CartPayload)
-                { CanAsk = r.Message.CanAsk, ChoicePayload = r.Message.ChoicePayload });
+                { CanAsk = r.Message.CanAsk, IsAudio = r.Message.IsAudio, ChoicePayload = r.Message.ChoicePayload });
         return sources.ToDictionary(m => m.Id,
-            m => Resolve(new Source(m.Id, m.Timestamp, m.Text, m.CanSuggest, m.CartPayload), nearby[m.Id], catalog));
+            m => Resolve(new Source(m.Id, m.Timestamp, m.Text, m.CanSuggest, m.CartPayload) { IsAudio = m.IsAudio }, nearby[m.Id], catalog));
     }
 
     internal static Source Resolve(Source anchor, IEnumerable<Source> neighbors,
@@ -96,8 +100,10 @@ internal static class WhatsAppProductSuggestionSources
                 : null;
             if (merged is not null)
             {
-                if (current.Id == anchor.Id) return anchor with { Text = "", Superseded = true };
-                current = next with { Text = merged };
+                var target = current.IsAudio && !next.IsAudio ? current : next;
+                if ((current.Id == anchor.Id || next.Id == anchor.Id) && target.Id != anchor.Id)
+                    return anchor with { Text = "", Superseded = true };
+                current = target with { Text = merged };
             }
             else
             {
