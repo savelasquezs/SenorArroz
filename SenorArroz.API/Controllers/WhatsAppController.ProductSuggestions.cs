@@ -51,6 +51,7 @@ public partial class WhatsAppController
         var (matches, superseded) = await MatchProductSuggestionsAsync(conversationId, request.MessageIds, ct);
         var available = await ProductSuggestionAvailabilityAsync(
             matches.Values.SelectMany(list => list).SelectMany(m => m.Offer?.Products.Select(p => p.Id)
+                ?? m.Prices?.Products.Select(p => p.Id)
                 ?? (m.Product is not null ? [m.Product.Id] : Array.Empty<int>())), order.BranchId, ct);
         var quantities = order.OrderDetails.ToLookup(x => x.ProductId);
         var messages = matches.Select(pair => new WhatsAppMessageProductSuggestionsDto(pair.Key, pair.Value
@@ -76,10 +77,13 @@ public partial class WhatsAppController
                     return new WhatsAppProductSuggestionDto("clarify", null, offer.Name, m.Quantity, null, false,
                         $"¿Qué presentación de {offer.Name} prefieres?");
                 }
-                return new WhatsAppProductSuggestionDto(m.Clarification ? "clarify" : m.Reply is not null ? "reply" : "add",
+                var reply = m.Prices is { } prices
+                    ? prices.Format(prices.Products.Where(p => order.BranchId > 0 && CanAddSuggestedProduct(available, p.Id, 1)))
+                    : m.Reply;
+                return new WhatsAppProductSuggestionDto(m.Clarification ? "clarify" : reply is not null ? "reply" : "add",
                     m.Product?.Id, m.Product?.Name ?? m.Label, m.Quantity, m.Product?.Price,
                     taken is null && m.Product is not null && order.BranchId > 0 && CanAddSuggestedProduct(available, m.Product.Id,
-                        quantities[m.Product.Id].Sum(x => (long)x.Quantity) + m.Quantity), m.Reply, KitchenNote: m.KitchenNote);
+                        quantities[m.Product.Id].Sum(x => (long)x.Quantity) + m.Quantity), reply, KitchenNote: m.KitchenNote);
             }).ToArray())).ToArray();
         messages = await RecordProductSuggestionsAsync(conversationId, order.BranchId, messages, superseded, ct);
         return Ok(ApiResponse<WhatsAppProductSuggestionsDto>.SuccessResponse(new(order.BranchId, messages)));

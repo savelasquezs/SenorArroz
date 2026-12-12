@@ -19,6 +19,10 @@ public sealed class WhatsAppDraftWriteDto
 }
 
 public sealed record WhatsAppProductChoiceSourceDto(int MessageId, int ChoiceIndex, int ProductId, int[]? OptionProductIds = null);
+public sealed record WhatsAppDraftAddressRequest(int SessionId, int ExpectedVersion, long AttentionVersion,
+    int? ComplementMessageId = null, string? Complement = null);
+public sealed record WhatsAppDraftAddressSuggestion(WhatsAppCommercialDraftDto? Draft, bool CanAskComplement,
+    string? Complement, int? ComplementMessageId, int? MessageId = null);
 public sealed record WhatsAppInternalNote(int UserId, string Text, DateTime CreatedAt);
 public sealed record WhatsAppProductChoiceGroupDto(int Id, string Name, bool IsRice, string? Shortcut);
 public sealed record WhatsAppProductSuggestionsRequest(int[] MessageIds);
