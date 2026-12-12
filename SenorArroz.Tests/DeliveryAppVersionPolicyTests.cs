@@ -58,6 +58,27 @@ public class DeliveryAppVersionPolicyTests
         Assert.Equal(updateRequired, policy.Evaluate(client).UpdateRequired);
     }
 
+    [Theory]
+    [InlineData("1.2.5", 11, 44, false)]
+    [InlineData("1.2.6", 43, 44, false)]
+    [InlineData("2.1.0", 44, 44, false)]
+    [InlineData("2.1.0", 43, 44, true)]
+    [InlineData("2.1.0", 44, 0, true)]
+    [InlineData("2.1.1", 45, 44, true)]
+    public void Evaluate_AdmitsConfiguredCandidateWithoutChangingTheInstalledVersions(
+        string version, int build, int candidateMinimum, bool updateRequired)
+    {
+        var policy = new DeliveryAppVersionPolicy(Options.Create(new DeliveryAppVersionOptions
+        {
+            AdditionalSupportedVersionName = "1.2.6",
+            CandidateVersionName = "2.1.0",
+            MinimumCandidateBuildNumber = candidateMinimum
+        }));
+        var client = ValidClient with { VersionName = version, BuildNumber = build };
+        Assert.Equal(updateRequired, policy.Evaluate(client).UpdateRequired);
+        Assert.True(policy.Evaluate(client with { PackageName = "com.senorarroz.domicilios_piloto" }).UpdateRequired);
+    }
+
     [Fact]
     public void Evaluate_MissingHeaders_RequiresUpdate()
     {
