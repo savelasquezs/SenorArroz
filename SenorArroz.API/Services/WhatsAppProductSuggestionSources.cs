@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using SenorArroz.Application.Common.Helpers;
 using SenorArroz.Application.Common.Interfaces;
@@ -18,6 +19,7 @@ internal static class WhatsAppProductSuggestionSources
     {
         public bool Superseded { get; init; }
         public bool CanAsk { get; init; }
+        public string? ChoicePayload { get; init; }
     }
 
     public static async Task<Dictionary<int, Source>> ReadAsync(IApplicationDbContext db, int conversationId,
@@ -34,6 +36,7 @@ internal static class WhatsAppProductSuggestionSources
                     && m.AiProcessingError != "order_product_unavailable",
                 CanAsk = m.Direction == WhatsAppMessageDirection.Outbound && m.Type == WhatsAppMessageType.Text
                     && !m.IsHistorical && m.HiddenAt == null && m.Status != WhatsAppMessageStatus.Failed,
+                ChoicePayload = m.Direction == WhatsAppMessageDirection.Outbound && m.AgentDispatchKey != null ? m.RawPayload : null,
                 CartPayload = m.AiProcessingError == WhatsAppCatalogCart.ManualReview ? m.RawPayload : null
             });
         var wanted = timeline.Where(m => ids.Contains(m.Id) && m.CanSuggest);
@@ -54,7 +57,7 @@ internal static class WhatsAppProductSuggestionSources
 
         var nearby = before.Concat(after).ToLookup(r => r.Id,
             r => new Source(r.Message.Id, r.Message.Timestamp, r.Message.Text, r.Message.CanSuggest, r.Message.CartPayload)
-                { CanAsk = r.Message.CanAsk });
+                { CanAsk = r.Message.CanAsk, ChoicePayload = r.Message.ChoicePayload });
         return sources.ToDictionary(m => m.Id,
             m => Resolve(new Source(m.Id, m.Timestamp, m.Text, m.CanSuggest, m.CartPayload), nearby[m.Id], catalog));
     }
@@ -64,6 +67,14 @@ internal static class WhatsAppProductSuggestionSources
     {
         if (anchor.CartPayload is not null) return anchor;
         var ordered = neighbors.Append(anchor).OrderBy(m => m.Timestamp).ThenBy(m => m.Id).ToArray();
+        var index = Array.FindIndex(ordered, m => m.Id == anchor.Id);
+        if (index > 0 && ordered[index - 1] is { CanAsk: true } offer)
+        {
+            var previous = index > 1 && ordered[index - 2] is { CanSuggest: true } inbound ? inbound.Text : null;
+            var completed = WhatsAppProductSuggestions.CompleteFromOffer(anchor.Text, offer.Text, previous, catalog,
+                ChoiceQuantity(offer.ChoicePayload));
+            if (completed is not null) anchor = ordered[index] = anchor with { Text = completed };
+        }
         var current = ordered[0];
         var start = current.Timestamp;
         var crossedQuestion = false;
@@ -97,5 +108,18 @@ internal static class WhatsAppProductSuggestionSources
             crossedQuestion = false;
         }
         return current.Id == anchor.Id ? current : anchor;
+    }
+
+    private static int? ChoiceQuantity(string? payload)
+    {
+        if (payload is null) return null;
+        try
+        {
+            using var json = JsonDocument.Parse(payload);
+            return json.RootElement.ValueKind == JsonValueKind.Object && json.RootElement.TryGetProperty("productGroupId", out _)
+                && json.RootElement.TryGetProperty("quantity", out var quantity) && quantity.ValueKind == JsonValueKind.Number
+                && quantity.TryGetInt32(out var count) ? count : null;
+        }
+        catch (JsonException) { return null; }
     }
 }

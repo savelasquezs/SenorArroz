@@ -61,6 +61,7 @@ public sealed partial class WhatsAppOperationalBranchTests
     [InlineData("dos ropavieja super familiar com chicharron", 1, 2)]
     [InlineData("ropa vieja sin chicharrón para 7 personas", 2, 1)]
     [InlineData("ropa vieja sin chicharrón de 7 porciones", 2, 1)]
+    [InlineData("Me das un arroz ropa vieja sin chicharrón para 2 o 3 personas", 20, 1)]
     [InlineData("2 yucas x5", 7, 2)]
     [InlineData("Yuca x12", 8, 1)]
     [InlineData("Yuca x5 para dos personas", 7, 1)]
@@ -245,6 +246,19 @@ public sealed partial class WhatsAppOperationalBranchTests
         var response = Assert.IsType<OkObjectResult>(await CreateController(db).GetProductSuggestions(11, new([93]), default));
         var messages = Assert.IsType<ApiResponse<WhatsAppProductSuggestionsDto>>(response.Value).Data!.Messages;
         Assert.Equal(expected, Assert.Single(messages).Suggestions.SingleOrDefault()?.ProductId);
+    }
+
+    [Theory]
+    [InlineData("Sin chicharrón por favor", "Para Ropa Vieja · Familiar, ¿lo prefieres con o sin chicharrón?\nSin chicharrón · $58.000\nCon chicharrón · $66.000", 25)]
+    [InlineData("Y una gaseosa manzana", "Gaseosa litro y medio: quatro $7000, manzana $6000", 15)]
+    [InlineData("Coca cola porfa", "Mega tengo cocacola, colombiana y manzana", 27)]
+    public void Suggestions_use_the_product_and_presentation_in_the_latest_offer(string answer, string offer, int productId)
+    {
+        WhatsAppProductSuggestions.CatalogProduct[] catalog =
+            [.. SuggestionCatalog, new(27, "CocaCola 3L", "Coca-Cola", "beverage", "3 L", null, null, 12000)];
+        var resolved = WhatsAppProductSuggestions.CompleteFromOffer(answer, offer, null, catalog, null);
+        Assert.NotNull(resolved);
+        Assert.Equal(productId, Assert.Single(WhatsAppProductSuggestions.Find(resolved!, catalog)).Product?.Id);
     }
 
     [Theory]
