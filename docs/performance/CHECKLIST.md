@@ -88,7 +88,7 @@ Versión inicial: 2026-10-12. [Inventario y normas](README.md) · [Plantilla de 
 | M17-F02 | Cargar sugerencias y próximos | Pendiente | — | — | — | — |
 | M17-F03 | Autoasignación y bloqueo concurrente | Pendiente | — | — | — | — |
 | M18-F01 | Cargar y refrescar ruta activa | Pendiente | — | — | — | — |
-| M18-F02 | Cambiar estado entregas | Pendiente | — | — | — | — |
+| M18-F02 | Cambiar estado entregas | Bloqueado | 2026-12-05 | [Informe](reviews/2026-12-05-M18-F02.md) | [Flutter #26](https://github.com/savelasquezs/delivery_app/pull/26) | PR borrador; CI y QA pendientes; sin migración |
 | M18-F03 | Abrir navegación y contacto cliente | Pendiente | — | — | — | — |
 | M18-F04 | Reimprimir y consultar detalle | Pendiente | — | — | — | — |
 | M19-F01 | Inicio/cierre jornada | Pendiente | — | — | — | — |
