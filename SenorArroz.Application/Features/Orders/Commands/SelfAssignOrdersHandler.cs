@@ -279,11 +279,13 @@ public class SelfAssignOrdersHandler : IRequestHandler<SelfAssignOrdersCommand, 
                     string.Join(',', request.OrderIds));
             }
 
+            // The claim supersedes the previous plan. A concurrent refresh may already have
+            // published a valid replacement; reuse it rather than forcing another generation.
             if (_routingPlans is not null)
             {
                 try
                 {
-                    await OrderPostCommitNotifications.Publish(_mutation, async () => { await _routingPlans.RecalculateAsync(_currentUser.BranchId, CancellationToken.None); });
+                    await OrderPostCommitNotifications.Publish(_mutation, async () => { await _routingPlans.GetOrCreateActivePlanAsync(_currentUser.BranchId, CancellationToken.None); });
                 }
                 catch (Exception ex)
                 {
