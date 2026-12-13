@@ -1338,18 +1338,18 @@ public class DeliveryTrackingAlertService : IDeliveryTrackingAlertService
                 && x.SyncedAt >= receivedFrom
                 && x.SyncedAt <= receivedTo
                 && x.RecordedAt <= source.RecordedAt)
-            .OrderBy(x => x.RecordedAt)
-            .ThenBy(x => x.Id)
-            .Select(x => x.RecordedAt)
-            .ToListAsync(cancellationToken);
-        source.OfflineLocationCount = verified.Count;
-        source.OfflineStartedAt = verified.FirstOrDefault();
-        source.OfflineEndedAt = verified.LastOrDefault();
-        if (verified.Count == 0)
-        {
-            source.OfflineStartedAt = null;
-            source.OfflineEndedAt = null;
-        }
+            // Only the count and timestamp bounds are needed; aggregate in the database.
+            .GroupBy(x => 1)
+            .Select(group => new
+            {
+                Count = group.Count(),
+                StartedAt = group.Min(x => x.RecordedAt),
+                EndedAt = group.Max(x => x.RecordedAt),
+            })
+            .SingleOrDefaultAsync(cancellationToken);
+        source.OfflineLocationCount = verified?.Count ?? 0;
+        source.OfflineStartedAt = verified?.StartedAt;
+        source.OfflineEndedAt = verified?.EndedAt;
     }
 
     internal static int ParseQueuedLocationCount(string? details)
