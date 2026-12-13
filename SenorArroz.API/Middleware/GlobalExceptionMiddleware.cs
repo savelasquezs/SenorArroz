@@ -93,7 +93,7 @@ public class GlobalExceptionMiddleware
             case Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException:
                 response.StatusCode = StatusCodes.Status409Conflict;
                 errorResponse.Code = OrderConcurrencyException.ErrorCode;
-                errorResponse.Message = new OrderConcurrencyException().Message;
+                errorResponse.Message = (exception as OrderConcurrencyException ?? new OrderConcurrencyException()).Message;
                 break;
 
             case DeliveryAppUpdateRequiredException updateRequired:

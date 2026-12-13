@@ -437,11 +437,13 @@ public sealed class DeliveryAutoCompletionPostgreSqlConcurrencyTests : IAsyncLif
         address.IsPrimary = true; address.DeliveryFee = 2400;
         await db.SaveChangesAsync();
         var request = new DeliveryOperationRequest(Guid.NewGuid(), "address", _now, 30, 20, 77, 1,
-            address.UpdatedAt.Ticks.ToString(), System.Text.Json.JsonSerializer.SerializeToElement(new { additionalInfo = "Chofer" }));
+            address.UpdatedAt.Ticks.ToString(), System.Text.Json.JsonSerializer.SerializeToElement(
+                new { expectedAddressId = address.Id, additionalInfo = "Chofer" }));
         await db.Database.ExecuteSqlRawAsync("UPDATE address SET additional_info='Caja',updated_at=updated_at+interval '1 second'");
         await Assert.ThrowsAsync<SenorArroz.Domain.Exceptions.OrderConcurrencyException>(() => Apply(request));
         await db.Entry(address).ReloadAsync();
         Assert.Equal("Caja", address.AdditionalInfo);
+        await db.Database.ExecuteSqlRawAsync("UPDATE \"order\" SET management_version=management_version+1 WHERE id=30");
         var corrected = request with { OperationId = Guid.NewGuid(), AddressVersion = address.UpdatedAt.Ticks.ToString() };
         await Apply(corrected);
         await db.Entry(address).ReloadAsync();
@@ -460,7 +462,7 @@ public sealed class DeliveryAutoCompletionPostgreSqlConcurrencyTests : IAsyncLif
     }
 
     [PostgreSqlIntegrationFact]
-    public async Task ConfirmedPreviousDeliveryRollsBackIfNewRouteCannotBeAssigned()
+    public async Task LegacyTakeCannotCompletePreviousDeliveries()
     {
         await using var db = CreateDb();
         db.DeliveryWorkSessions.Add(new DeliveryWorkSession
@@ -493,10 +495,9 @@ public sealed class DeliveryAutoCompletionPostgreSqlConcurrencyTests : IAsyncLif
             WorkSessionId: 77, Selection: new SelfAssignOrdersDto { OrderIds = [31] },
             ConfirmedPreviousDeliveries: [new ConfirmedPreviousDelivery(30, version)]);
 
-        await Assert.ThrowsAsync<SenorArroz.Domain.Exceptions.BusinessException>(() =>
+        await Assert.ThrowsAsync<SenorArroz.Domain.Exceptions.OrderConcurrencyException>(() =>
             Operations(db, sender.Object).ExecuteAsync(request, default));
 
-        // The old delivery and the take receipt must both be absent after rollback.
         await using var verify = CreateDb();
         Assert.Equal(OrderStatus.OnTheWay,
             (await verify.Orders.AsNoTracking().SingleAsync(o => o.Id == 30)).Status);

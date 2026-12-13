@@ -88,6 +88,17 @@ public class GlobalExceptionMiddlewareTests
     }
 
     [Fact]
+    public async Task OrderConcurrencyException_Returns409_WithThePendingOrdersMessage()
+    {
+        const string message = "Tienes pedidos pendientes de terminar (#30). Actualiza En ruta.";
+        var (status, doc) = await InvokeAsync(new OrderConcurrencyException(message));
+
+        Assert.Equal(StatusCodes.Status409Conflict, status);
+        Assert.Equal(OrderConcurrencyException.ErrorCode, doc.RootElement.GetProperty("code").GetString());
+        Assert.Equal(message, doc.RootElement.GetProperty("message").GetString());
+    }
+
+    [Fact]
     public async Task DeliveryAppUpdateRequired_Returns426_WithPolicyPayload()
     {
         var (status, doc) = await InvokeAsync(
