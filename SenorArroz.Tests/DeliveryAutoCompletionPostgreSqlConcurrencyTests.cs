@@ -1,4 +1,8 @@
+using System.Data.Common;
+using System.Text.RegularExpressions;
 using MediatR;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using SenorArroz.Application.Features.Deliverymen.Commands;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
@@ -503,6 +507,67 @@ public sealed class DeliveryAutoCompletionPostgreSqlConcurrencyTests : IAsyncLif
         Assert.Equal(DeliveryRouteStatus.InProgress,
             (await verify.DeliveryRoutes.AsNoTracking().SingleAsync(r => r.Id == 20)).Status);
         Assert.Empty(await verify.EntityAuditLogs.Where(a => a.EntityType == "delivery_operation").ToListAsync());
+    }
+
+    [PostgreSqlIntegrationFact]
+    [Trait("Category", "PostgreSqlIntegration")]
+    public async Task RecordLocation_ExplicitOwnedRoute_UsesOneRouteLookup()
+    {
+        await using (var seed = CreateDb())
+        {
+            seed.DeliveryWorkSessions.Add(new DeliveryWorkSession
+            {
+                Id = 77, BranchId = 7, DeliverymanId = 1,
+                DeviceInstallationId = "fixture", DevicePlatform = "android",
+                StartedAt = _now.AddHours(-1), AutoCloseAt = _now.AddHours(2),
+                LastCommunicationAt = _now, Status = DeliveryWorkSessionStatus.Active,
+            });
+            await seed.SaveChangesAsync();
+        }
+        var counter = new ExplicitRouteLookupCounter();
+        var options = new DbContextOptionsBuilder<ApplicationDbContext>(_options)
+            .AddInterceptors(counter).Options;
+        await using var db = new ApplicationDbContext(options,
+            currentTenant: TestTenantContext.Default, tenantExecutionContext: TestTenantContext.Default);
+        var actor = new Mock<ICurrentUser>();
+        actor.SetupGet(x => x.IsAuthenticated).Returns(true);
+        actor.SetupGet(x => x.Id).Returns(1);
+        actor.SetupGet(x => x.BranchId).Returns(7);
+        actor.SetupGet(x => x.Role).Returns("deliveryman");
+        var handler = new RecordLocationHandler(db, actor.Object,
+            Mock.Of<IOrderNotificationService>(), new FakeClock(_now));
+
+        // Historical point avoids departure/auto-completion reads. The ordered
+        // current-route lookup used for the response is counted separately.
+        await handler.Handle(new RecordLocationCommand
+        {
+            WorkSessionId = 77, ClientPointId = Guid.NewGuid(), DeliveryRouteId = 20,
+            Latitude = 4m, Longitude = -74m, RecordedAt = _now.AddMinutes(-5),
+        }, default);
+
+        Assert.Equal(1, counter.ExplicitLookups);
+        Assert.Equal(1, counter.OrderedLookups);
+        Assert.Equal(20, (await db.DeliverymanLocations.SingleAsync()).DeliveryRouteId);
+    }
+
+    private sealed class ExplicitRouteLookupCounter : DbCommandInterceptor
+    {
+        public int ExplicitLookups { get; private set; }
+        public int OrderedLookups { get; private set; }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData,
+            InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            if (Regex.IsMatch(command.CommandText, @"\bFROM\s+""?delivery_route""?\s+AS\b", RegexOptions.IgnoreCase))
+            {
+                if (command.CommandText.Contains("ORDER BY", StringComparison.OrdinalIgnoreCase))
+                    OrderedLookups++;
+                else
+                    ExplicitLookups++;
+            }
+            return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+        }
     }
 
     private ApplicationDbContext CreateDb() => new(_options, currentTenant: TestTenantContext.Default, tenantExecutionContext: TestTenantContext.Default);
