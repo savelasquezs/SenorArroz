@@ -99,7 +99,6 @@ public class OrdersController : ControllerBase
         
         if (result == null)
             return NotFound();
-        OrderAccessRules.EnsureReturnedScope(result.BranchId, result.OriginBranchId, _currentUser, _branchContext);
         return Ok(WithStatusTransitions(result));
     }
 
@@ -114,7 +113,6 @@ public class OrdersController : ControllerBase
         
         if (result == null)
             return NotFound();
-        OrderAccessRules.EnsureReturnedScope(result.BranchId, result.OriginBranchId, _currentUser, _branchContext);
         return Ok(WithStatusTransitions(result));
     }
 

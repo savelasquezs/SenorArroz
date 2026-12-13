@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using SenorArroz.Application.Common.Interfaces;
 using SenorArroz.Domain.Entities;
 using SenorArroz.Domain.Exceptions;
@@ -28,6 +29,21 @@ public static class OrderAccessRules
         if (branch is not null) branch.EnsureAccess(order.BranchId);
         else if (!Roles.IsSuperadmin(user.Role) && order.BranchId != user.BranchId)
             throw new BranchAccessDeniedException();
+    }
+
+    public static async Task EnsureReadAccessAsync(Order order, ICurrentUser user, IBranchContext branch,
+        IApplicationDbContext db, CancellationToken ct)
+    {
+        if (IsManagementRole(user.Role) && user.TenantId > 0 && order.TenantId == user.TenantId
+            && branch.EffectiveBranchId is int workspace && order.BranchId != workspace
+            && !IsOriginAccess(order, user, branch)
+            && await WhatsAppAssistance.AccessibleOrders(db, user.TenantId, workspace).AnyAsync(o => o.Id == order.Id, ct))
+        {
+            branch.EnsureAccess(workspace);
+            return;
+        }
+
+        EnsureAccess(order, user, branch);
     }
 
     // Controller postconditions operate on a DTO already authorized and tenant-filtered by the handler.
