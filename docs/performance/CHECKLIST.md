@@ -86,7 +86,7 @@ Versión inicial: 2026-10-12. [Inventario y normas](README.md) · [Plantilla de 
 | M16-F04 | Google Routes y OR-Tools | Pendiente | — | — | — | — |
 | M17-F01 | Cargar disponibles Flutter | Pendiente | — | — | — | — |
 | M17-F02 | Cargar sugerencias y próximos | Pendiente | — | — | — | — |
-| M17-F03 | Autoasignación y bloqueo concurrente | Pendiente | — | — | — | — |
+| M17-F03 | Autoasignación y bloqueo concurrente | Bloqueado | 2026-12-03 | [Informe](reviews/2026-12-03-M17-F03.md) | [Flutter #24](https://github.com/savelasquezs/delivery_app/pull/24) | PR borrador; guard de preflight, 2 widget tests pendientes de CI y QA. Sin SQL ni métricas productivas. |
 | M18-F01 | Cargar y refrescar ruta activa | Pendiente | — | — | — | — |
 | M18-F02 | Cambiar estado entregas | Pendiente | — | — | — | — |
 | M18-F03 | Abrir navegación y contacto cliente | Pendiente | — | — | — | — |
