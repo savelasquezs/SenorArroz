@@ -18,7 +18,7 @@ public sealed record DeliveryNeighborhoodDto(int Id, int BranchId, string Name, 
 public sealed record DeliveryClosureDto(int RouteId, string Source, DateTime? At, int Deliveries);
 public sealed record DeliveryContextDto(long Revision, Guid? LastTakeId, int? RouteId,
     int? WorkSessionId, string Phase, List<OrderDto> Orders, List<DeliveryNeighborhoodDto> Neighborhoods,
-    DeliveryClosureDto? LastClosure = null);
+    DeliveryClosureDto? LastClosure = null, List<OrderDto>? PendingOutsideRoute = null);
 public sealed record ConfirmedPreviousDelivery(int OrderId, long ExpectedVersion);
 public sealed record DeliveryOperationRequest(Guid OperationId, string Kind, DateTime RecordedAt,
     int? OrderId = null, int? RouteId = null, int? WorkSessionId = null, long ExpectedVersion = 0,
@@ -44,12 +44,14 @@ public sealed class DeliveryOperationsService(IApplicationDbContext db, ICurrent
         var route = await db.DeliveryRoutes.AsNoTracking().Where(r => r.DeliverymanId == actor.Id && r.BranchId == actor.BranchId
             && (r.Status == DeliveryRouteStatus.Open || r.Status == DeliveryRouteStatus.InProgress))
             .OrderByDescending(r => r.Id).FirstOrDefaultAsync(ct);
-        List<Order> orders = route is null ? [] : await Orders().Where(o => o.DeliveryRouteId == route.Id
-            && o.DeliveryManId == actor.Id && o.BranchId == route.BranchId)
+        var routeId = route?.Id;
+        var assigned = await Orders().Where(o => o.DeliveryManId == actor.Id && o.BranchId == actor.BranchId
+            && ((routeId.HasValue && o.DeliveryRouteId == routeId)
+                || (o.Status == OrderStatus.OnTheWay
+                    && (o.Type == OrderType.Delivery || o.Type == OrderType.Reservation && o.AddressId.HasValue))))
             .OrderBy(o => o.Id).ToListAsync(ct);
-        // An unclosed route may belong to a previous work session. Keep its
-        // orders in the context for explicit confirmation, but do not describe
-        // it as an active delivery of the new workday.
+        var orders = assigned.Where(o => routeId.HasValue && o.DeliveryRouteId == routeId).ToList();
+        var pendingOutsideRoute = assigned.Where(o => !routeId.HasValue || o.DeliveryRouteId != routeId).ToList();
         var activeSession = route is null ? null : await DeliveryRouteScope.ActiveSessions(
                 db, actor.BranchId, clock.UtcNow).AsNoTracking()
             .FirstOrDefaultAsync(s => s.DeliverymanId == actor.Id, ct);
@@ -74,7 +76,8 @@ public sealed class DeliveryOperationsService(IApplicationDbContext db, ICurrent
                 .Select(n => new DeliveryNeighborhoodDto(n.Id, n.BranchId, n.Name, n.DeliveryFee)).ToListAsync(ct),
             closure is null ? null : new(closure.Id, closure.ClosureSource!, closure.CompletedAtUtc,
                 await db.Orders.CountAsync(o => o.DeliveryRouteId == closure.Id && o.DeliveryManId == actor.Id
-                    && o.DeliveryCompletionSource == closure.ClosureSource, ct)));
+                    && o.DeliveryCompletionSource == closure.ClosureSource, ct)),
+            mapper.Map<List<OrderDto>>(pendingOutsideRoute));
     }
 
     private IQueryable<Order> Orders() => db.Orders.AsNoTracking().Include(o => o.Address).ThenInclude(a => a!.Neighborhood)
@@ -114,6 +117,7 @@ public sealed class DeliveryOperationsService(IApplicationDbContext db, ICurrent
                 throw new BusinessException("Finaliza el almuerzo antes de sincronizar esta acción.");
             if (request.Kind == "take")
             {
+                await EnsureNoPendingDeliveriesAsync(token);
                 var context = await ContextAsync(token);
                 if (context.LastTakeId != request.ExpectedLastTakeId
                     || context.RouteId != request.RouteId && context.RouteId is not null)
@@ -126,7 +130,6 @@ public sealed class DeliveryOperationsService(IApplicationDbContext db, ICurrent
                     .SingleOrDefaultAsync(s => s.DeliverymanId == actor.Id, token);
                 if (session is null || session.Id != request.WorkSessionId) throw new OrderConcurrencyException();
                 var selection = request.Selection ?? throw new BusinessException("Selecciona los pedidos.");
-                await ConfirmPreviousRouteDeliveriesAsync(request, context, token);
                 await sender.Send(new SelfAssignOrdersCommand
                 {
                     OrderIds = selection.OrderIds, ProposalId = selection.ProposalId,
@@ -160,7 +163,7 @@ public sealed class DeliveryOperationsService(IApplicationDbContext db, ICurrent
                     }
                 }
                 else {
-                    if (order.Status == OrderStatus.Cancelled || order.ManagementVersion != request.ExpectedVersion)
+                    if (order.Status == OrderStatus.Cancelled)
                         throw new OrderConcurrencyException();
                     await CorrectAddressAsync(order, request, token);
                 }
@@ -173,7 +176,7 @@ public sealed class DeliveryOperationsService(IApplicationDbContext db, ICurrent
                 BusinessDate = clock.UtcNow.AddHours(-5).Date, ChangedByUserId = actor.Id,
                 SummaryText = request.Kind, MetadataJson = JsonSerializer.Serialize(hash),
                 AfterJson = JsonSerializer.Serialize(new { request.Kind, request.OrderId, request.RouteId,
-                    request.RecordedAt, confirmedPreviousOrderIds = request.ConfirmedPreviousDeliveries?.Select(x => x.OrderId),
+                    request.RecordedAt,
                     acceptedAt = clock.UtcNow })
             });
             await db.SaveChangesAsync(token);
@@ -183,62 +186,42 @@ public sealed class DeliveryOperationsService(IApplicationDbContext db, ICurrent
         return new(request.OperationId, replayed, await ContextAsync(ct), updated is null ? null : mapper.Map<OrderDto>(updated));
     }
 
-    /// <summary>
-    /// Confirmation and route replacement share the driver's transaction. A stale or partial
-    /// confirmation cannot silently mark an order delivered, nor can a failed new assignment
-    /// leave earlier orders completed. All candidates are checked against current DB state.
-    /// </summary>
-    private async Task ConfirmPreviousRouteDeliveriesAsync(
-        DeliveryOperationRequest request, DeliveryContextDto context, CancellationToken ct)
+    private async Task EnsureNoPendingDeliveriesAsync(CancellationToken ct)
     {
-        var confirmed = request.ConfirmedPreviousDeliveries ?? [];
-        if (confirmed.Count > 20 || confirmed.Any(x => x.OrderId <= 0 || x.ExpectedVersion <= 0)
-            || confirmed.Select(x => x.OrderId).Distinct().Count() != confirmed.Count)
-            throw new OrderConcurrencyException();
+        const int visibleLimit = 5;
+        var pendingIds = await PendingDeliveryOrders(actor.Id, actor.BranchId)
+            .OrderBy(o => o.Id).Select(o => o.Id).Take(visibleLimit + 1).ToListAsync(ct);
+        if (pendingIds.Count == 0) return;
 
-        var pending = await db.Orders.AsNoTracking().Where(o =>
-            o.DeliveryManId == actor.Id && o.BranchId == actor.BranchId
-            && (o.Type == OrderType.Delivery || o.Type == OrderType.Reservation && o.AddressId.HasValue)
-            && o.Status != OrderStatus.Delivered && o.Status != OrderStatus.Cancelled)
-            .OrderBy(o => o.Id).ToListAsync(ct);
-
-        // No extra, missing, other-driver, old-route or changed-version confirmations.
-        // The courier must see and explicitly confirm every pending order in the current route.
-        if (pending.Count == 0)
-        {
-            if (confirmed.Count != 0) throw new OrderConcurrencyException();
-            return;
-        }
-        if (!request.RouteId.HasValue || context.RouteId != request.RouteId
-            || pending.Count != confirmed.Count
-            || pending.Any(o => o.Status != OrderStatus.OnTheWay
-                || o.DeliveryRouteId != context.RouteId
-                || !confirmed.Any(c => c.OrderId == o.Id && c.ExpectedVersion == o.ManagementVersion)))
-            throw new OrderConcurrencyException();
-
-        foreach (var order in pending)
-        {
-            await sender.Send(new ChangeOrderStatusCommand
-            {
-                Id = order.Id,
-                RouteCompletionSource = "next_route",
-                StatusChange = new()
-                {
-                    Status = OrderStatus.Delivered,
-                    Reason = "Entrega confirmada expresamente al tomar una nueva ruta"
-                }
-            }, ct);
-        }
+        var references = string.Join(", ", pendingIds.Take(visibleLimit).Select(id => $"#{id}"));
+        if (pendingIds.Count > visibleLimit) references += " y otros";
+        throw new OrderConcurrencyException(
+            $"Entrega tus pedidos pendientes ({references}) antes de tomar más pedidos.");
     }
+
+    private IQueryable<Order> PendingDeliveryOrders(int driverId, int? branchId) =>
+        db.Orders.AsNoTracking().Where(o => o.DeliveryManId == driverId
+            && (!branchId.HasValue || o.BranchId == branchId)
+            && (o.Type == OrderType.Delivery || o.Type == OrderType.Reservation && o.AddressId.HasValue)
+            && o.Status != OrderStatus.Delivered && o.Status != OrderStatus.Cancelled);
 
     private async Task CorrectAddressAsync(Order order, DeliveryOperationRequest request, CancellationToken ct)
     {
         if (!order.AddressId.HasValue || request.Changes is not JsonElement changes || changes.ValueKind != JsonValueKind.Object)
             throw new BusinessException("La dirección no es válida.");
+        if (changes.TryGetProperty("expectedAddressId", out var expectedAddress))
+        {
+            if (expectedAddress.ValueKind != JsonValueKind.Number || !expectedAddress.TryGetInt32(out var addressId)
+                || addressId != order.AddressId.Value)
+                throw new OrderConcurrencyException("La dirección cambió. La app cargará la versión vigente.");
+        }
+        else if (order.ManagementVersion != request.ExpectedVersion)
+            throw new OrderConcurrencyException("La dirección cambió. La app cargará la versión vigente.");
         if (db.Database.ProviderName?.Contains("Npgsql", StringComparison.Ordinal) == true)
             await db.Database.ExecuteSqlInterpolatedAsync($"SELECT id FROM address WHERE id = {order.AddressId} AND tenant_id = {actor.TenantId} FOR UPDATE", ct);
         var address = await db.Addresses.SingleAsync(a => a.Id == order.AddressId, ct);
-        if (address.UpdatedAt.Ticks.ToString() != request.AddressVersion) throw new OrderConcurrencyException();
+        if (address.UpdatedAt.Ticks.ToString() != request.AddressVersion)
+            throw new OrderConcurrencyException("La dirección cambió. La app cargará la versión vigente.");
         foreach (var field in changes.EnumerateObject())
         {
             if (field.Name == "address" && field.Value.ValueKind != JsonValueKind.String
@@ -248,6 +231,8 @@ public sealed class DeliveryOperationsService(IApplicationDbContext db, ICurrent
                 throw new BusinessException("La corrección contiene un valor no válido.");
             switch (field.Name)
             {
+                case "expectedAddressId":
+                    break;
                 case "address":
                     var text = field.Value.GetString()?.Trim();
                     if (string.IsNullOrEmpty(text) || text.Length > 200) throw new BusinessException("Revisa la dirección.");
@@ -276,13 +261,11 @@ public sealed class DeliveryOperationsService(IApplicationDbContext db, ICurrent
         int? driverId = null, int? expectedRouteId = null)
     {
         var ownerId = driverId ?? actor.Id;
-        if (source is "next_route" or "logout" && await db.Orders.AsNoTracking().AnyAsync(o =>
-                o.DeliveryManId == ownerId && (driverId.HasValue || o.BranchId == actor.BranchId)
-                && (o.Type == OrderType.Delivery || o.Type == OrderType.Reservation && o.AddressId.HasValue)
-                && o.Status != OrderStatus.Delivered && o.Status != OrderStatus.Cancelled, ct))
+        if (source is "next_route" or "logout"
+            && await PendingDeliveryOrders(ownerId, driverId.HasValue ? null : actor.BranchId).AnyAsync(ct))
             throw new BusinessException(source == "logout"
                 ? "Entrega o reasigna todos tus pedidos pendientes antes de cerrar sesión."
-                : "Entrega o reasigna todos tus pedidos pendientes antes de iniciar una nueva ruta.");
+                : "Entrega tus pedidos pendientes antes de tomar más pedidos.");
         var routes = await db.DeliveryRoutes.Where(r => r.DeliverymanId == ownerId
             && (driverId.HasValue || r.BranchId == actor.BranchId)
             && (r.Status == DeliveryRouteStatus.Open || r.Status == DeliveryRouteStatus.InProgress)

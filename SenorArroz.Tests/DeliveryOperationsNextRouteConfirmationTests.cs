@@ -23,8 +23,9 @@ public sealed class DeliveryOperationsNextRouteConfirmationTests
     public async Task NewRouteCannotImplicitlyDeliverPreviousOrders()
     {
         await using var f = await Fixture.CreateAsync();
-        await Assert.ThrowsAsync<OrderConcurrencyException>(() =>
+        var conflict = await Assert.ThrowsAsync<OrderConcurrencyException>(() =>
             f.Service.ExecuteAsync(f.Take(), default));
+        Assert.Equal("Entrega tus pedidos pendientes (#30) antes de tomar más pedidos.", conflict.Message);
         Assert.Equal(OrderStatus.OnTheWay, (await f.Db.Orders.SingleAsync(x => x.Id == 30)).Status);
         Assert.Empty(f.DeliveredIds);
         Assert.Equal(0, f.NewRouteAttempts);
@@ -32,18 +33,56 @@ public sealed class DeliveryOperationsNextRouteConfirmationTests
     }
 
     [Fact]
-    public async Task ExplicitMatchingConfirmationDeliversAndAcceptsNewRouteExactlyOnce()
+    public async Task ReopenedOrderOnClosedRouteIsVisibleAndCanBeDeliveredIndividually()
     {
         await using var f = await Fixture.CreateAsync();
-        var request = f.Take([new ConfirmedPreviousDelivery(30, 3)]);
+        f.Db.DeliveryRoutes.Add(new DeliveryRoute
+        {
+            Id = 21, BranchId = 7, DeliverymanId = 2, WorkSessionId = 10,
+            Status = DeliveryRouteStatus.Completed, CompletedAtUtc = Now.AddMinutes(-15)
+        });
+        f.Db.Orders.Add(new Order
+        {
+            Id = 36, TakenById = 2, BranchId = 7, DeliveryManId = 2, DeliveryRouteId = 21,
+            Type = OrderType.Delivery, Status = OrderStatus.OnTheWay, ManagementVersion = 4, StatusTimes = "{}"
+        });
+        f.Db.DeliveryRouteStops.Add(new DeliveryRouteStop
+        {
+            Id = 44, DeliveryRouteId = 21, OrderId = 36, StopSequence = 1
+        });
+        await f.Db.SaveChangesAsync();
+
+        var context = await f.Service.ContextAsync(default);
+        Assert.Equal(30, Assert.Single(context.Orders).Id);
+        Assert.Equal(36, Assert.Single(context.PendingOutsideRoute!).Id);
+        var conflict = await Assert.ThrowsAsync<OrderConcurrencyException>(() =>
+            f.Service.ExecuteAsync(f.Take([new ConfirmedPreviousDelivery(30, 3)]), default));
+
+        Assert.Contains("(#30, #36)", conflict.Message);
+        Assert.Equal(OrderStatus.OnTheWay, (await f.Db.Orders.SingleAsync(order => order.Id == 36)).Status);
+        Assert.Empty(f.DeliveredIds);
+        Assert.Equal(0, f.NewRouteAttempts);
+        Assert.Empty(f.Db.EntityAuditLogs);
+
+        var delivery = await f.Service.ExecuteAsync(f.Deliver(36, 21, 4), default);
+        Assert.Empty(delivery.Context.PendingOutsideRoute!);
+        Assert.Equal([36], f.DeliveredIds);
+    }
+
+    [Fact]
+    public async Task NewRouteIsAcceptedExactlyOnceAfterIndividualDelivery()
+    {
+        await using var f = await Fixture.CreateAsync();
+        await f.Service.ExecuteAsync(f.Deliver(), default);
+        var request = f.Take();
         var first = await f.Service.ExecuteAsync(request, default);
         Assert.False(first.Replayed);
         Assert.Equal([30], f.DeliveredIds);
         Assert.Equal(1, f.NewRouteAttempts);
         var completed = await f.Db.Orders.SingleAsync(x => x.Id == 30);
         Assert.Equal(OrderStatus.Delivered, completed.Status);
-        Assert.Equal("next_route", completed.DeliveryCompletionSource);
-        Assert.Single(f.Db.EntityAuditLogs.Where(x => x.EntityType == "delivery_operation"));
+        Assert.Equal("offline_confirmation", completed.DeliveryCompletionSource);
+        Assert.Single(f.Db.EntityAuditLogs, x => x.EntityType == "delivery_operation" && x.SummaryText == "take");
 
         var replay = await f.Service.ExecuteAsync(request, default);
         Assert.True(replay.Replayed);
@@ -55,13 +94,14 @@ public sealed class DeliveryOperationsNextRouteConfirmationTests
     public async Task LostResponseReplayCannotChangeTheOriginalSelection()
     {
         await using var f = await Fixture.CreateAsync();
-        var request = f.Take([new ConfirmedPreviousDelivery(30, 3)]);
+        await f.Service.ExecuteAsync(f.Deliver(), default);
+        var request = f.Take();
         await f.Service.ExecuteAsync(request, default);
         var changed = request with { Selection = new SelfAssignOrdersDto { OrderIds = [32] } };
         await Assert.ThrowsAsync<OrderConcurrencyException>(() => f.Service.ExecuteAsync(changed, default));
         Assert.Equal(1, f.NewRouteAttempts);
         Assert.Equal([30], f.DeliveredIds);
-        Assert.Single(f.Db.EntityAuditLogs.Where(x => x.EntityType == "delivery_operation"));
+        Assert.Single(f.Db.EntityAuditLogs, x => x.EntityType == "delivery_operation" && x.SummaryText == "take");
     }
 
     [Fact]
@@ -129,11 +169,11 @@ public sealed class DeliveryOperationsNextRouteConfirmationTests
     }
 
     [Fact]
-    public async Task ChangedVersionCannotConfirmOrTake()
+    public async Task LegacyBatchConfirmationCannotDeliverOrTake()
     {
         await using var f = await Fixture.CreateAsync();
         await Assert.ThrowsAsync<OrderConcurrencyException>(() =>
-            f.Service.ExecuteAsync(f.Take([new ConfirmedPreviousDelivery(30, 2)]), default));
+            f.Service.ExecuteAsync(f.Take([new ConfirmedPreviousDelivery(30, 3)]), default));
         Assert.Empty(f.DeliveredIds);
         Assert.Equal(0, f.NewRouteAttempts);
     }
@@ -183,6 +223,9 @@ public sealed class DeliveryOperationsNextRouteConfirmationTests
             new(Guid.NewGuid(), "take", Now, RouteId: 20, WorkSessionId: 10,
                 Selection: new SenorArroz.Application.Features.Orders.DTOs.SelfAssignOrdersDto
                 { OrderIds = [31] }, ConfirmedPreviousDeliveries: confirmed);
+
+        public DeliveryOperationRequest Deliver(int id = 30, int routeId = 20, long version = 3) =>
+            new(Guid.NewGuid(), "deliver", Now, id, routeId, 10, version);
 
         public static async Task<Fixture> CreateAsync(IMapper? orderMapper = null)
         {
