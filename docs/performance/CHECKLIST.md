@@ -92,7 +92,7 @@ Versión inicial: 2026-10-12. [Inventario y normas](README.md) · [Plantilla de 
 | M18-F03 | Abrir navegación y contacto cliente | Pendiente | — | — | — | — |
 | M18-F04 | Reimprimir y consultar detalle | Pendiente | — | — | — | — |
 | M19-F01 | Inicio/cierre jornada | Pendiente | — | — | — | — |
-| M19-F02 | Scheduler GPS activo e inactivo | Pendiente | — | — | — | — |
+| M19-F02 | Scheduler GPS activo e inactivo | Bloqueado | 2026-12-07 | [Informe](reviews/2026-12-07-M19-F02.md) | [Flutter #29](https://github.com/savelasquezs/delivery_app/pull/29) | Tick de captura sin sync redundante; timer 15 s y sync post-fix conservados. CI/QA físico pendientes; sin métricas productivas ni SQL. |
 | M19-F03 | Validación y envío de ubicación | Pendiente | — | — | — | — |
 | M19-F04 | Cola offline, reintentos y sincronización | Pendiente | — | — | — | — |
 | M19-F05 | Eventos dispositivo y permisos | Pendiente | — | — | — | — |
