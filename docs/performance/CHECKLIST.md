@@ -94,7 +94,7 @@ Versión inicial: 2026-10-12. [Inventario y normas](README.md) · [Plantilla de 
 | M19-F01 | Inicio/cierre jornada | Pendiente | — | — | — | — |
 | M19-F02 | Scheduler GPS activo e inactivo | Pendiente | — | — | — | — |
 | M19-F03 | Validación y envío de ubicación | Pendiente | — | — | — | — |
-| M19-F04 | Cola offline, reintentos y sincronización | Pendiente | — | — | — | — |
+| M19-F04 | Cola offline, reintentos y sincronización | Bloqueado | 2026-12-09 | [Informe](reviews/2026-12-09-M19-F04.md) | [Flutter #30](https://github.com/savelasquezs/delivery_app/pull/30) | Eliminar agregado SQLite por ACK de ubicación actual; CI y QA pendientes. Sin migración. |
 | M19-F05 | Eventos dispositivo y permisos | Pendiente | — | — | — | — |
 | M20-F01 | Consultar última ubicación | Pendiente | — | — | — | — |
 | M20-F02 | Playback y puntos históricos | Pendiente | — | — | — | — |
