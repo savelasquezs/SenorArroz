@@ -1,11 +1,13 @@
 using AutoMapper;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using SenorArroz.Application.Common.Interfaces;
 using SenorArroz.Application.Common.Services;
 using SenorArroz.Application.Features.Orders.Commands;
 using SenorArroz.Application.Features.Orders.DTOs;
+using SenorArroz.Application.Mappings;
 using SenorArroz.Domain.Entities;
 using SenorArroz.Domain.Enums;
 using SenorArroz.Domain.Exceptions;
@@ -89,6 +91,44 @@ public sealed class DeliveryOperationsNextRouteConfirmationTests
     }
 
     [Fact]
+    public async Task CurrentRouteCountsOnlyDrinksToPickUp()
+    {
+        var mapper = new MapperConfiguration(
+            config => config.AddProfile<OrderMappingProfile>(),
+            NullLoggerFactory.Instance).CreateMapper();
+        await using var f = await Fixture.CreateAsync(mapper);
+        f.Db.ProductCategories.Add(new ProductCategory
+        {
+            Id = 50, BranchId = 7, Name = "Gaseosas", StorefrontRole = "beverage"
+        });
+        f.Db.Products.Add(new Product
+        {
+            Id = 60, CategoryId = 50, Name = "Colombiana 1.5L", Price = 6500
+        });
+        f.Db.OrderDetails.Add(new OrderDetail
+        {
+            Id = 70, OrderId = 30, ProductId = 60, Quantity = 2, UnitPrice = 6500
+        });
+        f.Db.ProductCategories.Add(new ProductCategory
+        {
+            Id = 51, BranchId = 7, Name = "Paisa", StorefrontRole = "rice"
+        });
+        f.Db.Products.Add(new Product
+        {
+            Id = 61, CategoryId = 51, Name = "Arroz paisa", Price = 20000
+        });
+        f.Db.OrderDetails.Add(new OrderDetail
+        {
+            Id = 71, OrderId = 30, ProductId = 61, Quantity = 1, UnitPrice = 20000
+        });
+        await f.Db.SaveChangesAsync();
+        f.Db.ChangeTracker.Clear();
+
+        var context = await f.Service.ContextAsync(default);
+        Assert.Equal(2, Assert.Single(context.Orders).PickupDrinkCount);
+    }
+
+    [Fact]
     public async Task ChangedVersionCannotConfirmOrTake()
     {
         await using var f = await Fixture.CreateAsync();
@@ -144,7 +184,7 @@ public sealed class DeliveryOperationsNextRouteConfirmationTests
                 Selection: new SenorArroz.Application.Features.Orders.DTOs.SelfAssignOrdersDto
                 { OrderIds = [31] }, ConfirmedPreviousDeliveries: confirmed);
 
-        public static async Task<Fixture> CreateAsync()
+        public static async Task<Fixture> CreateAsync(IMapper? orderMapper = null)
         {
             var db = new ApplicationDbContext(
                 new DbContextOptionsBuilder<ApplicationDbContext>()
@@ -217,7 +257,7 @@ public sealed class DeliveryOperationsNextRouteConfirmationTests
                 .Returns<object>(source => ((IEnumerable<Order>)source)
                     .Select(o => new OrderDto { Id = o.Id, Status = o.Status }).ToList());
             f.Service = new DeliveryOperationsService(db, actor.Object,
-                new FixedClock(), sender.Object, mapper.Object, new InlineRouteLock());
+                new FixedClock(), sender.Object, orderMapper ?? mapper.Object, new InlineRouteLock());
             return f;
         }
 
