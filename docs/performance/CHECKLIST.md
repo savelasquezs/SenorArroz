@@ -82,7 +82,7 @@ Versión inicial: 2026-10-12. [Inventario y normas](README.md) · [Plantilla de 
 | M15-F04 | Seguimiento de entrega | Pendiente | — | — | — | — |
 | M16-F01 | Solicitar plan de rutas | Pendiente | — | — | — | — |
 | M16-F02 | Previsualizar propuestas | Pendiente | — | — | — | — |
-| M16-F03 | Recalcular y reclamar rutas | Pendiente | — | — | — | — |
+| M16-F03 | Recalcular y reclamar rutas | Bloqueado | 2026-12-01 | [Informe](reviews/2026-12-01-M16-F03.md) | [API #190](https://github.com/savelasquezs/SenorArroz/pull/190) | Reutiliza reemplazo válido tras claim; CI y concurrencia staging pendientes. Sin SQL ni despliegue. |
 | M16-F04 | Google Routes y OR-Tools | Pendiente | — | — | — | — |
 | M17-F01 | Cargar disponibles Flutter | Pendiente | — | — | — | — |
 | M17-F02 | Cargar sugerencias y próximos | Pendiente | — | — | — | — |
