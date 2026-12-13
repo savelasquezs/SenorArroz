@@ -1,4 +1,7 @@
+using SenorArroz.Application.Common.Helpers;
+using SenorArroz.Application.Common.Interfaces;
 using SenorArroz.Application.Features.WhatsApp.DTOs;
+using SenorArroz.Domain.Entities;
 
 namespace SenorArroz.API.Hubs;
 
@@ -11,6 +14,15 @@ public static class WhatsAppRealtimeGroupResolver
         : [TenantRealtimeGroups.BranchRole(tenantId, branchId, "WhatsApp"), TenantRealtimeGroups.TenantChannel(tenantId, "WhatsApp_Superadmin")];
 
     public static string User(int tenantId, int userId) => TenantRealtimeGroups.User(tenantId, userId, "WhatsApp");
+
+    public static async Task<IReadOnlyList<string>> ResolveCurrentAsync(IApplicationDbContext db,
+        WhatsAppConversation conversation, WhatsAppConversationDto dto, CancellationToken ct)
+    {
+        if (conversation.ChannelSettingId.HasValue)
+            return Resolve(conversation.TenantId, conversation.BranchId, dto);
+        var branches = await WhatsAppAssistance.BranchesForChatAsync(db, conversation, ct);
+        return branches.Select(branch => TenantRealtimeGroups.BranchRole(conversation.TenantId, branch, "WhatsApp")).ToArray();
+    }
 
     public static IReadOnlyList<string> Resolve(int tenantId, int legacyBranchId, WhatsAppConversationDto conversation)
     {

@@ -157,6 +157,13 @@ public class WhatsAppNotificationService : IWhatsAppNotificationService
     private async Task PublishAsync(string name, int conversationId, object payload,
         IReadOnlyList<string> groups, CancellationToken ct)
     {
+        if (conversationId > 0)
+        {
+            var current = await _db.WhatsAppConversations.AsNoTracking().SingleOrDefaultAsync(x => x.Id == conversationId, ct);
+            if (current is { ChannelSettingId: null })
+                groups = await WhatsAppRealtimeGroupResolver.ResolveCurrentAsync(_db, current,
+                    WhatsAppConversationMapper.ToDto(current), ct);
+        }
         if (!_processing.External)
         {
             if (name == "WhatsAppConversationRoutingChanged")
@@ -164,7 +171,7 @@ public class WhatsAppNotificationService : IWhatsAppNotificationService
                 var conversation = await _db.WhatsAppConversations.AsNoTracking().SingleOrDefaultAsync(x => x.Id == conversationId, ct);
                 if (conversation is null) return;
                 var current = SenorArroz.Application.Common.Helpers.WhatsAppConversationMapper.ToDto(conversation);
-                var allowed = WhatsAppRealtimeGroupResolver.Resolve(_tenant.TenantId, conversation.BranchId, current);
+                var allowed = await WhatsAppRealtimeGroupResolver.ResolveCurrentAsync(_db, conversation, current, ct);
                 var removed = groups.Except(allowed).ToArray();
                 if (removed.Length > 0) await _hubContext.Clients.Groups(removed).SendAsync(name,
                     new { branchId = conversation.OperationalBranchId ?? conversation.BranchId,

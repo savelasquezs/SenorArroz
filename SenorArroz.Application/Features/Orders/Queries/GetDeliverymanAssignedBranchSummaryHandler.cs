@@ -47,6 +47,7 @@ public class GetDeliverymanAssignedBranchSummaryHandler
         public int BranchId { get; set; }
         public int OrderCount { get; set; }
         public decimal TotalDeliveryFee { get; set; }
+        public decimal Surcharge { get; set; }
     }
 
     private static string BuildStatusPredicateSql(GetDeliverymanAssignedBranchSummaryQuery request)
@@ -88,7 +89,7 @@ public class GetDeliverymanAssignedBranchSummaryHandler
 
         var useRouteInstantForDates = fromUtc.HasValue && toUtc.HasValue;
 
-        List<(int BranchId, int OrderCount, decimal TotalDeliveryFee)> grouped;
+        List<(int BranchId, int OrderCount, decimal TotalDeliveryFee, decimal Surcharge)> grouped;
 
         if (useRouteInstantForDates)
         {
@@ -97,7 +98,8 @@ public class GetDeliverymanAssignedBranchSummaryHandler
                 """
                 SELECT o.branch_id AS "BranchId",
                        COUNT(*)::int AS "OrderCount",
-                       COALESCE(SUM(COALESCE(o.delivery_fee, 0)), 0)::decimal AS "TotalDeliveryFee"
+                       COALESCE(SUM(COALESCE(o.delivery_fee, 0)), 0)::decimal AS "TotalDeliveryFee",
+                       COALESCE(SUM(o.whatsapp_assistance_surcharge), 0)::decimal AS "Surcharge"
                 FROM "order" o
                 WHERE o.delivery_man_id = {0}
                   AND o.tenant_id = {3}
@@ -123,7 +125,7 @@ public class GetDeliverymanAssignedBranchSummaryHandler
                 .SqlQueryRaw<BranchAggRow>(sql, request.DeliveryManId, fromUtc!.Value, toUtc!.Value, _currentTenant?.TenantId ?? 0)
                 .ToListAsync(cancellationToken);
 
-            grouped = rows.Select(r => (r.BranchId, r.OrderCount, r.TotalDeliveryFee)).ToList();
+            grouped = rows.Select(r => (r.BranchId, r.OrderCount, r.TotalDeliveryFee, r.Surcharge)).ToList();
         }
         else
         {
@@ -151,11 +153,12 @@ public class GetDeliverymanAssignedBranchSummaryHandler
                     BranchId = g.Key,
                     OrderCount = g.Count(),
                     TotalDeliveryFee = g.Sum(o => (decimal)(o.DeliveryFee ?? 0)),
+                    Surcharge = g.Sum(o => (decimal)o.WhatsAppAssistanceSurcharge),
                 })
                 .ToListAsync(cancellationToken);
 
             grouped = linqGrouped
-                .Select(x => (x.BranchId, x.OrderCount, x.TotalDeliveryFee))
+                .Select(x => (x.BranchId, x.OrderCount, x.TotalDeliveryFee, x.Surcharge))
                 .ToList();
         }
 
@@ -170,7 +173,7 @@ public class GetDeliverymanAssignedBranchSummaryHandler
         return grouped
             .Select(x =>
             {
-                var payable = Math.Round(x.TotalDeliveryFee * _deliveryFeePayRate, 2);
+                var payable = DeliverymanSettlementCycleHelper.PayableDeliveryFee(x.TotalDeliveryFee, x.Surcharge, _deliveryFeePayRate);
                 return new DeliverymanAssignedBranchSummaryDto
                 {
                     BranchId = x.BranchId,

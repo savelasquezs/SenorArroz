@@ -352,6 +352,7 @@ Notas:
 | Entidad | Tenant-owned | Backfill sugerido |
 |---|---:|---|
 | WhatsAppBranchSetting | Sí | Desde `Branch.TenantId` |
+| WhatsAppBranchAssistance | Sí | Solicitudes nuevas con una pendiente o activa por sede de origen |
 | WhatsAppConversation | Sí | Desde `Branch.TenantId` |
 | WhatsAppChannelSetting | Sí | Tenant inicial `1` y copia no destructiva de Santander |
 | TenantAiSetting | Sí | Tenant inicial `1` y copia no destructiva de Santander |
@@ -364,6 +365,7 @@ Notas:
 
 Notas:
 
+- `add_whatsapp_branch_assistance.sql` agrega las solicitudes, registra el ajuste de pedidos asistidos y actualiza las funciones de los disparadores de totales. Aplicarlo después de `fix_rappi_authoritative_totals.sql`.
 - `WhatsAppBranchSetting` guarda por sucursal la activación y plantilla del mensaje de ausencia.
 - El esquema se amplía con `SenorArroz.Infrastructure/Scripts/add_whatsapp_away_message.sql`; debe instalarse antes del backend que consulta esas columnas.
 - Los avisos usan `WhatsAppMessage.AgentDispatchKey` para garantizar como máximo un envío por conversación y periodo de cierre.

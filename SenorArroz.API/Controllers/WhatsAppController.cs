@@ -1164,9 +1164,8 @@ public partial class WhatsAppController : ControllerBase
     private IQueryable<WhatsAppConversation> GetAccessibleConversationsQuery()
     {
         var localBranch = _branchContext.RequireBranch();
-        var branchLines = _db.WhatsAppBranchSettings.AsNoTracking()
-            .Where(x => x.BranchId == localBranch && x.IsActive && x.IsVerified);
         var tenantId = TenantId;
+        var branchConversations = WhatsAppAssistance.BranchInbox(_db, tenantId, localBranch).Select(x => x.Id);
         var userId = _currentUser.Id;
         var branchId = _currentUser.BranchId;
         var isSuperadmin = Roles.IsSuperadmin(_currentUser.Role);
@@ -1177,8 +1176,7 @@ public partial class WhatsAppController : ControllerBase
 
         return _db.WhatsAppConversations.AsNoTracking()
             .Where(x => x.TenantId == tenantId && (
-                (x.ChannelSettingId == null && branchLines.Any(s => s.BranchId == x.BranchId
-                    && (x.BranchLineId == null ? !s.CoexistenceEnabled : s.Id == x.BranchLineId)))
+                branchConversations.Contains(x.Id)
                 || (x.ChannelSettingId.HasValue && channelIds.Contains(x.ChannelSettingId.Value)
                     && (isSuperadmin || isBranchInboxUser && (x.OperationalBranchId == null
                         || x.OperationalBranchId == branchId || x.AssignedUserId == userId)))));
@@ -1191,9 +1189,10 @@ public partial class WhatsAppController : ControllerBase
             .Where(x => x.IsActive && x.IsVerified);
 
         var branchId = _branchContext.RequireBranch();
-        query = query.Where(x => x.BranchId == branchId);
-
-        return query.Select(x => x.BranchId).Distinct();
+        var assistedLines = WhatsAppAssistance.Active(_db, TenantId).Where(x => x.ReceivingBranchId == branchId)
+            .Select(x => x.BranchLineId);
+        return query.Where(x => x.TenantId == TenantId && (x.BranchId == branchId || assistedLines.Contains(x.Id)))
+            .Select(x => x.BranchId).Distinct();
     }
 
     private Task<bool> CanAccessVerifiedBranchAsync(int branchId, CancellationToken cancellationToken) => _manualOperations.CanAccessVerifiedBranchAsync(branchId, cancellationToken);

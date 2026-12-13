@@ -71,6 +71,9 @@ public class CreateOrderHandler : IRequestHandler<CreateOrderCommand, OrderDto>
         if (branchId <= 0)
             throw new BusinessException("Debes especificar la sucursal que atenderá el pedido");
 
+        WhatsAppAssistance.Route? assistance = null;
+        if (request.Order.WhatsAppAssistanceSourceBranchId.HasValue && !request.Order.WhatsAppConversationId.HasValue)
+            throw new BusinessException("La identificación de la sede de origen requiere un chat de WhatsApp.");
         WhatsAppCommerceSession? commercialSession = null;
         if (request.Order.WhatsAppConversationId.HasValue)
         {
@@ -121,6 +124,11 @@ public class CreateOrderHandler : IRequestHandler<CreateOrderCommand, OrderDto>
                 cancellationToken);
             if (!canLinkWhatsAppConversation)
                 throw new BusinessException("No tienes permiso para vincular esta conversación de WhatsApp al pedido.");
+            assistance = await WhatsAppAssistance.ResolveAsync(_db, conversation,
+                _branchContext?.EffectiveBranchId ?? _currentUser.BranchId,
+                request.Order.WhatsAppAssistanceSourceBranchId, cancellationToken);
+            if (assistance is not null && (commercialSession is null || branchId != assistance.DispatchBranchId))
+                throw new BusinessException("Confirma el destino vigente desde el borrador de WhatsApp.");
         }
 
         // Validate order type specific requirements
@@ -217,6 +225,12 @@ public class CreateOrderHandler : IRequestHandler<CreateOrderCommand, OrderDto>
             if (!addressService.IsCovered)
                 throw new BusinessException("La dirección está fuera de cobertura para la sucursal seleccionada");
             order.DeliveryFee = addressService.DeliveryFee;
+        }
+        order.WhatsAppAssistanceSourceBranchId = assistance?.SourceBranchId;
+        if (await WhatsAppAssistance.PriceAsync(_db, branchTenantId, request.Order, assistance, cancellationToken) is { } deliveryPrice)
+        {
+            order.DeliveryFee = deliveryPrice.CourierFee;
+            order.WhatsAppAssistanceSurcharge = deliveryPrice.Surcharge;
         }
         await ValidatePaymentsForBranchAsync(request.Order, branchId, cancellationToken);
         order.WhatsAppConversationId = request.Order.WhatsAppConversationId;

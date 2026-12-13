@@ -12,7 +12,7 @@ public static class FiscalInvoiceLines
         var lines = order.OrderDetails.ToArray();
         if (lines.Any(x => x.Quantity <= 0 || x.UnitPrice < 0 || x.Discount < 0 || x.Discount > (decimal)x.UnitPrice * x.Quantity))
             throw new BusinessException("Línea de pedido inválida para facturación.");
-        var discounts = lines.Where(x => x.Discount < (decimal)x.UnitPrice * x.Quantity).Sum(x => (decimal)x.Discount);
+        var discounts = lines.Where(x => x.Discount < (decimal)x.UnitPrice * x.Quantity).Sum(x => (decimal)x.Discount) + order.WhatsAppAssistanceSurcharge;
         var amounts = lines.ToDictionary(x => x, x => x.Discount == (decimal)x.UnitPrice * x.Quantity ? 0m : (decimal)x.UnitPrice * x.Quantity);
         foreach (var line in lines.Where(x => amounts[x] > 0).OrderByDescending(x => amounts[x]).ThenBy(x => x.ProductId).ThenBy(x => x.Id))
         {

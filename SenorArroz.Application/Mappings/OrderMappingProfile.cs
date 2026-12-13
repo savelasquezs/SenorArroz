@@ -95,6 +95,8 @@ public class OrderMappingProfile : Profile
 
         // CreateOrderDto -> Order
         CreateMap<CreateOrderDto, Order>()
+            .ForMember(dest => dest.WhatsAppAssistanceSourceBranchId, opt => opt.Ignore())
+            .ForMember(dest => dest.WhatsAppAssistanceSurcharge, opt => opt.Ignore())
             .ForMember(dest => dest.DeliveryCompletionSource, opt => opt.Ignore())
             .ForMember(dest => dest.OriginBranchId, opt => opt.Ignore())
             .ForMember(dest => dest.ManagementVersion, opt => opt.Ignore())
@@ -162,6 +164,8 @@ public class OrderMappingProfile : Profile
 
         // UpdateOrderDto -> Order (para actualizaciones)
         CreateMap<UpdateOrderDto, Order>()
+            .ForMember(dest => dest.WhatsAppAssistanceSourceBranchId, opt => opt.Ignore())
+            .ForMember(dest => dest.WhatsAppAssistanceSurcharge, opt => opt.Ignore())
             .ForMember(dest => dest.DeliveryCompletionSource, opt => opt.Ignore())
             .ForMember(dest => dest.OriginBranchId, opt => opt.Ignore())
             .ForMember(dest => dest.ManagementVersion, opt => opt.Ignore())

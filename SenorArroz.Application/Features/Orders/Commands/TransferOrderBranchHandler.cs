@@ -45,6 +45,9 @@ public sealed class TransferOrderBranchHandler(
         if (order.Status is OrderStatus.Delivered or OrderStatus.Cancelled)
             throw new BusinessException("Solo se pueden cambiar de sucursal los pedidos activos.");
 
+        if (order.WhatsAppAssistanceSourceBranchId.HasValue)
+            throw new BusinessException("Este pedido conserva la sucursal de despacho confirmada en WhatsApp.");
+
         var wasOnTheWay = order.Status == OrderStatus.OnTheWay;
         if (wasOnTheWay && string.Equals(order.ExternalFulfillmentProvider, "rappi", StringComparison.OrdinalIgnoreCase))
             throw new BusinessException("Los pedidos de Rappi en camino se gestionan desde Rappi.");

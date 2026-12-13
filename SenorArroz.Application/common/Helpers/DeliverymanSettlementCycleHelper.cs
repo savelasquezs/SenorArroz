@@ -8,6 +8,9 @@ namespace SenorArroz.Application.Common.Helpers;
 /// </summary>
 public static class DeliverymanSettlementCycleHelper
 {
+    public static decimal PayableDeliveryFee(decimal deliveryFee, decimal surcharge, decimal payRate) =>
+        Math.Round((deliveryFee - surcharge) * payRate + surcharge, 2);
+
     private const string DeliveredKey = "delivered";
 
     public static bool TryGetDeliveredAtUtc(Order order, out DateTime deliveredAtUtc)

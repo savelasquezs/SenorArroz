@@ -12,7 +12,7 @@ public sealed class PaymentReviewNotificationService(IHubContext<OrderHub> hubCo
         int paymentAttemptId,
         string reason,
         CancellationToken cancellationToken) =>
-        hubContext.Clients.Group(TenantRealtimeGroups.BranchRole(tenant.TenantId, branchId, "Admin")).SendAsync(
+        hubContext.Clients.Group(TenantRealtimeGroups.BranchRole(tenant.TenantId, branchId, "Supervisors")).SendAsync(
             "PaymentReviewRequired",
             new { branchId, orderId, paymentAttemptId, reason },
             cancellationToken);

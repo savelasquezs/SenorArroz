@@ -173,6 +173,7 @@ public partial class WhatsAppController
             ? await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct) : null;
         try
         {
+            await WhatsAppAssistance.LockAsync(_db, TenantId, ct);
             await WhatsAppCommercialDraft.LockAsync(_db, TenantId, conversationId, ct);
             var conversation = await _db.WhatsAppConversations.SingleOrDefaultAsync(x => x.Id == conversationId, ct);
             if (conversation is null) return NotFound();
@@ -253,11 +254,13 @@ public partial class WhatsAppController
                 else
                 {
                     var order = await ReadCommercialDraftAsync(session, conversation, ct);
-                    var quote = await QuoteDraftAsync(session, order, confirming: action == "confirm", ct);
+                    var route = await WhatsAppAssistance.ResolveAsync(_db, conversation, _branchContext.RequireBranch(),
+                        order.WhatsAppAssistanceSourceBranchId, ct);
+                    var quote = await QuoteDraftAsync(session, order, route, confirming: action == "confirm", ct);
                     if (action == "quote") return Ok(ApiResponse<WhatsAppDraftQuoteDto>.SuccessResponse(quote));
                     if (quote.Errors.Count > 0)
                         throw new BusinessException(string.Join(" ", quote.Errors)) { Code = "whatsapp_draft_validation" };
-                    if (request.ReviewedFingerprint is not null && quote.Fingerprint != request.ReviewedFingerprint)
+                    if ((route is not null || request.ReviewedFingerprint is not null) && quote.Fingerprint != request.ReviewedFingerprint)
                         return Conflict(ApiResponse<WhatsAppDraftQuoteDto>.ErrorResponse("Revisa nuevamente el pedido: cambiaron sus condiciones."));
                     if (session.CheckoutId is not null) throw new BusinessException("Revisa el pago en línea antes de confirmar manualmente.");
                     if (session.BranchId is null && session.DraftSource == "advisor")
@@ -307,7 +310,8 @@ public partial class WhatsAppController
         var session = WhatsAppCommercialDraft.New(conversation, now);
         WhatsAppCommercialDraft.Write(session, new()
         {
-            BranchId = WhatsAppCommercialDraft.InitialBranch(conversation),
+            BranchId = (await WhatsAppAssistance.ResolveAsync(_db, conversation, _branchContext.RequireBranch(), null, ct))?.DispatchBranchId
+                ?? WhatsAppCommercialDraft.InitialBranch(conversation),
             CustomerId = await ResolveCommercialCustomerIdAsync(conversation, ct),
             Type = OrderType.Delivery
         });
@@ -339,11 +343,17 @@ public partial class WhatsAppController
             throw new BusinessException("Hay productos ajenos al restaurante.");
     }
 
-    private async Task<WhatsAppDraftQuoteDto> QuoteDraftAsync(WhatsAppCommerceSession session, CreateOrderDto order, bool confirming, CancellationToken ct)
+    private async Task<WhatsAppDraftQuoteDto> QuoteDraftAsync(WhatsAppCommerceSession session, CreateOrderDto order,
+        WhatsAppAssistance.Route? assistance, bool confirming, CancellationToken ct)
     {
         var errors = new List<string>();
         var changes = new List<string>();
         var facts = new List<object>();
+        if (assistance is not null)
+        {
+            facts.Add(assistance);
+            if (order.BranchId != assistance.DispatchBranchId) errors.Add("La sede de despacho cambió. Revisa el destino del pedido.");
+        }
         if (order.BranchId <= 0 || !await _db.Branches.AnyAsync(x => x.Id == order.BranchId && x.IsActive, ct)) errors.Add("Selecciona la sucursal que prepara.");
         if (order.OrderDetails.Count == 0) errors.Add("Agrega productos.");
         var ids = order.OrderDetails.Select(x => x.ProductId).Distinct().ToArray();
@@ -359,14 +369,21 @@ public partial class WhatsAppController
             if (_inventory is not null && (stock is null || !stock.Available || stock.MaximumQuantity < item.Quantity)) errors.Add($"Revisa la disponibilidad de {product.Name} en destino.");
             facts.Add(new { item.ProductId, stock?.Available, stock?.MaximumQuantity });
         }
-        int fee = order.DeliveryFee ?? 0;
+        var price = order.BranchId == assistance?.DispatchBranchId
+            ? await WhatsAppAssistance.PriceAsync(_db, TenantId, order, assistance, ct) : null;
+        int fee = price?.BaseFee ?? order.DeliveryFee ?? 0;
+        if (price is not null)
+        {
+            facts.Add(price);
+            changes.Add($"Domicilio al cliente: ${price.BaseFee:N0}. Adicional para el domiciliario: ${price.Surcharge:N0}.");
+        }
         if (order.Type == OrderType.Delivery && (!order.CustomerId.HasValue || !order.AddressId.HasValue)) errors.Add("Selecciona cliente y dirección para el domicilio.");
         if (order.AddressId.HasValue)
         {
             var coverage = await _db.AddressBranches.AsNoTracking().SingleOrDefaultAsync(x => x.AddressId == order.AddressId && x.BranchId == order.BranchId, ct);
             facts.Add(new { coverage?.IsCovered, coverage?.DeliveryFee });
             if (coverage?.IsCovered != true) errors.Add("La dirección no tiene cobertura en la sucursal que prepara.");
-            else if (fee != coverage.DeliveryFee) errors.Add($"Actualiza el domicilio a ${coverage.DeliveryFee:N0} para esta sucursal.");
+            else if (price is null && fee != coverage.DeliveryFee) errors.Add($"Actualiza el domicilio a ${coverage.DeliveryFee:N0} para esta sucursal.");
         }
         if ((order.Type != OrderType.Onsite || order.BranchId != _branchContext.EffectiveBranchId) && string.IsNullOrWhiteSpace(order.GuestName)) errors.Add("Indica quién recibe o recoge.");
         if (order.Type == OrderType.Reservation && !order.ReservedFor.HasValue) errors.Add("Selecciona la fecha y hora de entrega.");

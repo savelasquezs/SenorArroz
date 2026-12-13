@@ -476,7 +476,7 @@ public sealed class RappiBusinessFlowPostgreSqlTests
     {
         await using var fixture = await RappiIsolatedBusinessDatabase.CreateAsync();
         await using var db = fixture.Db();
-        var sql = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Scripts", "fix_rappi_authoritative_totals.sql"));
+        var sql = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Scripts", "add_whatsapp_branch_assistance.sql"));
         await db.Database.ExecuteSqlRawAsync(sql);
         await db.Database.ExecuteSqlRawAsync(sql);
         var flow = new Flow(db, 1, 11);
@@ -520,7 +520,21 @@ public sealed class RappiBusinessFlowPostgreSqlTests
         manual.DeliveryFee = 3000;
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
-        Assert.Equal(38000, (await db.Orders.SingleAsync(x => x.Id == manualId)).Total);
+        manual = await db.Orders.Include(x => x.OrderDetails).SingleAsync(x => x.Id == manualId);
+        Assert.Equal(38000, manual.Total);
+        manual.WhatsAppAssistanceSourceBranchId = 12;
+        manual.WhatsAppAssistanceSurcharge = 4000;
+        manual.DeliveryFee = 6000;
+        await db.SaveChangesAsync();
+        await db.Entry(manual).ReloadAsync();
+        Assert.Equal(5000, manual.DiscountTotal);
+        Assert.Equal(37000, manual.Total);
+
+        manual.OrderDetails.Single().Quantity = 1;
+        await db.SaveChangesAsync();
+        await db.Entry(manual).ReloadAsync();
+        Assert.Equal(5000, manual.DiscountTotal);
+        Assert.Equal(19000, manual.Total);
     }
 
     [PostgreSqlIntegrationFact]

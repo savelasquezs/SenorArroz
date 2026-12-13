@@ -180,7 +180,7 @@ public class OrderNotificationService : IOrderNotificationService
     }
 
     public Task NotifyDeliveryTrackingAlert(int branchId, long alertId, int deliverymanId, string title, string message) =>
-        _hubContext.Clients.Group(Group(branchId, "Admin"))
+        _hubContext.Clients.Group(Group(branchId, "Supervisors"))
             .SendAsync("DeliveryTrackingAlertChanged", new { branchId, alertId, deliverymanId, title, message });
 
     private async Task SendPushToFreeDeliverymenAsync(OrderDto order)

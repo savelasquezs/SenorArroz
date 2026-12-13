@@ -68,6 +68,7 @@ namespace SenorArroz.Infrastructure.Data
         public virtual DbSet<BusinessDocument> BusinessDocuments { get; set; }
 
         public virtual DbSet<WhatsAppBranchSetting> WhatsAppBranchSettings { get; set; }
+        public virtual DbSet<WhatsAppBranchAssistance> WhatsAppBranchAssistances { get; set; }
 
         public virtual DbSet<WhatsAppChannelSetting> WhatsAppChannelSettings { get; set; }
 
@@ -228,6 +229,7 @@ namespace SenorArroz.Infrastructure.Data
             modelBuilder.ApplyConfiguration(new BranchPrintSettingsConfiguration());
             modelBuilder.ApplyConfiguration(new BusinessDocumentConfiguration());
             modelBuilder.ApplyConfiguration(new WhatsAppBranchSettingConfiguration());
+            modelBuilder.ApplyConfiguration(new WhatsAppBranchAssistanceConfiguration());
             modelBuilder.ApplyConfiguration(new WhatsAppChannelSettingConfiguration());
             modelBuilder.ApplyConfiguration(new TenantAiSettingConfiguration());
             modelBuilder.ApplyConfiguration(new WhatsAppCommerceSessionConfiguration());

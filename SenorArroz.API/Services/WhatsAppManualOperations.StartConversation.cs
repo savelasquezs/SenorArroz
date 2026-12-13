@@ -84,6 +84,9 @@ public sealed partial class WhatsAppManualOperations
             return Invalid("La línea cambió. Vuelve a cargar las plantillas de la sucursal.");
 
         await using var transaction = _db.Database.IsRelational() ? await _db.Database.BeginTransactionAsync(ct) : null;
+        await WhatsAppAssistance.LockAsync(_db, TenantId, ct);
+        if ((await ResolveConversationStarterAsync(request.BranchId, ct))?.PhoneNumberId != sender.PhoneNumberId)
+            return Invalid("La atención de esta línea cambió. Actualiza WhatsApp.");
         await LockTemplateRecipientAsync(sender.PhoneNumberId, phone, ct);
         var existingId = await StarterConversations(sender, phone)
             .Select(x => (int?)x.Id).SingleOrDefaultAsync(ct);
@@ -232,8 +235,12 @@ public sealed partial class WhatsAppManualOperations
                 && x.PhoneNumberId != "" && x.BusinessAccountId != "" && x.AccessToken != "")
             .OrderByDescending(x => x.CoexistenceEnabled).ThenBy(x => x.Id).FirstOrDefaultAsync(ct);
         if (line is not null)
+        {
+            var receiver = await WhatsAppAssistance.FullReceiverAsync(_db, TenantId, branchId, line.Id, ct);
+            if (receiver.HasValue) return null;
             return new(branch, null, line.CoexistenceEnabled ? line.Id : null,
                 line.PhoneNumberId, line.BusinessAccountId, line.AccessToken, line.DisplayPhoneNumber);
+        }
         var central = await _db.WhatsAppChannelSettings.AsNoTracking()
             .Where(x => x.TenantId == TenantId && x.IsActive && x.IsVerified
                 && x.PhoneNumberId != "" && x.BusinessAccountId != "" && x.AccessToken != "")
