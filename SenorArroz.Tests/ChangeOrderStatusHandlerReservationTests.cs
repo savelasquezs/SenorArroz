@@ -104,7 +104,8 @@ public class ChangeOrderStatusHandlerReservationTests
         ICurrentUser? user = null,
         IOrderNotificationService? notifications = null,
         IPrintQueueService? printQueue = null,
-        IExternalDeliveryStatusSyncService? externalDeliveryStatusSync = null)
+        IExternalDeliveryStatusSyncService? externalDeliveryStatusSync = null,
+        IDeliveryRouteWorkflowService? routeWorkflow = null)
     {
         var mapper = new MapperConfiguration(cfg =>
         {
@@ -117,7 +118,7 @@ public class ChangeOrderStatusHandlerReservationTests
             user ?? new TestCurrentUser(),
             businessRules,
             notifications ?? new NullOrderNotifications(),
-            new NullDeliveryRouteWorkflow(),
+            routeWorkflow ?? new NullDeliveryRouteWorkflow(),
             printQueue ?? new NullPrintQueue(),
             new NullLoyaltyCycle(),
             NullLogger<ChangeOrderStatusHandler>.Instance,
@@ -204,6 +205,56 @@ public class ChangeOrderStatusHandlerReservationTests
         };
 
         return (summary, detailed);
+    }
+
+    [Theory]
+    [InlineData(OrderStatus.Delivered, OrderStatus.Taken, Roles.Admin)]
+    [InlineData(OrderStatus.Delivered, OrderStatus.InPreparation, Roles.Superadmin)]
+    [InlineData(OrderStatus.Cancelled, OrderStatus.Taken, Roles.Admin)]
+    [InlineData(OrderStatus.OnTheWay, OrderStatus.Taken, Roles.Admin)]
+    [InlineData(OrderStatus.OnTheWay, OrderStatus.InPreparation, Roles.Cashier)]
+    public async Task Returning_an_order_to_the_kitchen_clears_its_previous_delivery(
+        OrderStatus previous, OrderStatus next, string role)
+    {
+        const int orderId = 42;
+        var (order, _) = ReservationPair(orderId, addressId: 10);
+        order.Status = previous;
+        order.DeliveryManId = 4;
+        order.DeliveryRouteId = 52;
+        var repository = new Mock<IOrderRepository>(MockBehavior.Strict);
+        var workflow = new Mock<IDeliveryRouteWorkflowService>(MockBehavior.Strict);
+        repository.Setup(r => r.GetByIdAsync(orderId, It.IsAny<CancellationToken>())).ReturnsAsync(order);
+        workflow.Setup(r => r.OnOrderUnassignedAsync(orderId, It.IsAny<CancellationToken>()))
+            .Callback(() => order.DeliveryRouteId = null)
+            .Returns(Task.CompletedTask);
+        repository.Setup(r => r.UnassignDeliveryManAsync(orderId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() =>
+            {
+                order.DeliveryManId = null;
+                return order;
+            });
+        repository.Setup(r => r.ChangeStatusAsync(orderId, next, It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() =>
+            {
+                Assert.Null(order.DeliveryManId);
+                Assert.Null(order.DeliveryRouteId);
+                order.Status = next;
+                return order;
+            });
+        var handler = BuildHandler(repository.Object, new FakeClock(DateTime.UtcNow),
+            user: new TestCurrentUser(role), routeWorkflow: workflow.Object);
+
+        var result = await handler.Handle(new ChangeOrderStatusCommand
+        {
+            Id = orderId,
+            StatusChange = new ChangeOrderStatusDto { Status = next }
+        }, CancellationToken.None);
+
+        Assert.Equal(next, result.Status);
+        Assert.Null(result.DeliveryManId);
+        Assert.Null(result.DeliveryRouteId);
+        workflow.Verify(r => r.OnOrderUnassignedAsync(orderId, It.IsAny<CancellationToken>()), Times.Once);
+        repository.Verify(r => r.UnassignDeliveryManAsync(orderId, It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
