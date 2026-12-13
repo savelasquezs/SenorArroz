@@ -10,6 +10,8 @@ using SenorArroz.Application.Common.Services;
 using SenorArroz.Application.Features.Inventory.Services;
 using SenorArroz.Application.Features.Orders.Commands;
 using SenorArroz.Application.Features.Orders.DTOs;
+using SenorArroz.Application.Features.Orders.Queries;
+using SenorArroz.Application.Features.Orders.Services;
 using SenorArroz.Domain.Entities;
 using SenorArroz.Domain.Enums;
 using SenorArroz.Domain.Exceptions;
@@ -27,12 +29,10 @@ public sealed class RemoteOrderManagementPostgreSqlTests : IAsyncLifetime
     private string? serverConnectionString;
     private string? temporaryDatabaseName;
     private DbContextOptions<ApplicationDbContext> options = null!;
-    private sealed record Actor : ICurrentUser
+    private sealed record Actor(int BranchId = 1, string Role = "Cashier") : ICurrentUser
     {
         public int Id => 70;
         public int TenantId => 1;
-        public int BranchId => 1;
-        public string Role => "Cashier";
         public bool IsAuthenticated => true;
     }
     private sealed class Clock : IClock { public DateTime UtcNow => new(2026, 10, 12, 17, 0, 0, DateTimeKind.Utc); }
@@ -112,7 +112,67 @@ public sealed class RemoteOrderManagementPostgreSqlTests : IAsyncLifetime
             return new OrderDto { Id = order.Id, BranchId = order.BranchId, OriginBranchId = order.OriginBranchId,
                 ManagementVersion = order.ManagementVersion, Status = order.Status };
         });
+        mapper.Setup(m => m.Map<OrderWithDetailsDto>(It.IsAny<object>()))
+            .Returns((object source) => new OrderWithDetailsDto { Id = ((Order)source).Id, BranchId = ((Order)source).BranchId });
         return mapper.Object;
+    }
+
+    [PostgreSqlIntegrationFact]
+    [Trait("Category", "PostgreSqlIntegration")]
+    public async Task Existing_orders_from_the_shared_line_are_readable_only_while_assistance_is_active()
+    {
+        await using var db = Db();
+        db.Branches.Add(new Branch { Id = 3, Name = "Tercera", Address = "C", Phone1 = "3000000002" });
+        db.WhatsAppBranchSettings.AddRange(
+            new WhatsAppBranchSetting { Id = 41, BranchId = 2, PhoneNumberId = "shared", IsActive = true, IsVerified = true, CoexistenceEnabled = true },
+            new WhatsAppBranchSetting { Id = 42, BranchId = 2, PhoneNumberId = "private", IsActive = true, IsVerified = true });
+        db.WhatsAppConversations.AddRange(
+            new WhatsAppConversation { Id = 61, BranchId = 2, BranchLineId = 41, PhoneNumber = "3000000011" },
+            new WhatsAppConversation { Id = 62, BranchId = 2, BranchLineId = 42, PhoneNumber = "3000000012" });
+        db.Orders.AddRange(ExistingOrder(11, 61), ExistingOrder(12, 62), ExistingOrder(13, null), ExistingOrder(14, null));
+        var agreement = new WhatsAppBranchAssistance { SourceBranchId = 2, ReceivingBranchId = 1, BranchLineId = 41, RequestedById = 70 };
+        db.WhatsAppBranchAssistances.Add(agreement);
+        db.WhatsAppCommerceSessions.Add(new WhatsAppCommerceSession
+        {
+            ConversationId = 61, BranchId = 2, OrderId = 14, Status = "completed",
+            FlowTokenHash = "assisted-order", IdempotencyKey = "assisted-order", ExpiresAt = new Clock().UtcNow,
+        });
+        await db.SaveChangesAsync();
+
+        var user = new Actor();
+        var branch = new TestBranchContext();
+        var orderRepository = new OrderRepository(db, new Clock());
+        var getOrder = new GetOrderByIdHandler(orderRepository, Mapper(), user, branch, db);
+        var getDetails = new GetOrderWithDetailsHandler(orderRepository, Mapper(), user, branch, db);
+        var management = new OrderManagementService(db, user, branch, new Clock());
+
+        await Assert.ThrowsAsync<BranchScopeMismatchException>(() => getDetails.Handle(new() { Id = 11 }, default));
+
+        agreement.Status = "active";
+        await db.SaveChangesAsync();
+        Assert.Equal(2, (await getOrder.Handle(new() { Id = 11 }, default))!.BranchId);
+        Assert.Equal(11, (await getDetails.Handle(new() { Id = 11 }, default))!.Id);
+        Assert.Equal(14, (await getDetails.Handle(new() { Id = 14 }, default))!.Id);
+        Assert.Equal(2, (await management.GetOptions(11, default)).BranchId);
+        await Assert.ThrowsAsync<BranchScopeMismatchException>(() => getDetails.Handle(new() { Id = 12 }, default));
+        await Assert.ThrowsAsync<BranchScopeMismatchException>(() => getDetails.Handle(new() { Id = 13 }, default));
+        await Assert.ThrowsAsync<BranchScopeMismatchException>(() => management.RequireOrder(11, default));
+        var thirdBranch = new GetOrderWithDetailsHandler(orderRepository, Mapper(), new Actor(3), new TestBranchContext(3), db);
+        await Assert.ThrowsAsync<BranchScopeMismatchException>(() => thirdBranch.Handle(new() { Id = 11 }, default));
+        var kitchen = new GetOrderWithDetailsHandler(orderRepository, Mapper(), new Actor(Role: "Kitchen"), branch, db);
+        await Assert.ThrowsAsync<BranchScopeMismatchException>(() => kitchen.Handle(new() { Id = 11 }, default));
+
+        agreement.Status = "ended";
+        await db.SaveChangesAsync();
+        await Assert.ThrowsAsync<BranchScopeMismatchException>(() => getDetails.Handle(new() { Id = 11 }, default));
+        await Assert.ThrowsAsync<BranchScopeMismatchException>(() => management.GetOptions(11, default));
+        Assert.Equal(2, (await getOrder.Handle(new() { Id = 10 }, default))!.BranchId);
+
+        static Order ExistingOrder(int id, int? conversationId) => new()
+        {
+            Id = id, BranchId = 2, OriginBranchId = 2, WhatsAppConversationId = conversationId,
+            TakenById = 70, Type = OrderType.Onsite, Status = OrderStatus.Delivered, StatusTimes = "{}"
+        };
     }
 
     [PostgreSqlIntegrationFact]

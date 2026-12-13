@@ -88,7 +88,10 @@ public partial class WhatsAppController
         var orders = _db.Orders.AsNoTracking();
         var branch = _branchContext.EffectiveBranchId;
         if (branch is int branchId)
-            return orders.Where(o => o.BranchId == branchId || o.OriginBranchId == branchId);
+        {
+            var assisted = WhatsAppAssistance.AccessibleOrders(_db, TenantId, branchId).Select(o => o.Id);
+            return orders.Where(o => o.BranchId == branchId || o.OriginBranchId == branchId || assisted.Contains(o.Id));
+        }
         return Roles.IsSuperadmin(_currentUser.Role) ? orders : orders.Where(_ => false);
     }
 

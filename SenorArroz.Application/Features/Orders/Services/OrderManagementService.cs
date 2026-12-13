@@ -11,11 +11,16 @@ namespace SenorArroz.Application.Features.Orders.Services;
 /// <summary>Resource-scoped reads. A remote order never grants access to the branch's financial overview or GPS history.</summary>
 public sealed class OrderManagementService(IApplicationDbContext db, ICurrentUser user, IBranchContext branch, IClock clock)
 {
-    public async Task<Order> RequireOrder(int orderId, CancellationToken ct)
+    private async Task<Order> LoadOrder(int orderId, CancellationToken ct)
     {
         if (!OrderAccessRules.IsManagementRole(user.Role)) throw new BranchAccessDeniedException();
-        var order = await db.Orders.AsNoTracking().SingleOrDefaultAsync(o => o.Id == orderId, ct)
+        return await db.Orders.AsNoTracking().SingleOrDefaultAsync(o => o.Id == orderId, ct)
             ?? throw new NotFoundException("Pedido no encontrado");
+    }
+
+    public async Task<Order> RequireOrder(int orderId, CancellationToken ct)
+    {
+        var order = await LoadOrder(orderId, ct);
         OrderAccessRules.EnsureAccess(order, user, branch);
         return order;
     }
@@ -34,7 +39,8 @@ public sealed class OrderManagementService(IApplicationDbContext db, ICurrentUse
 
     public async Task<OrderOperationOptionsDto> GetOptions(int orderId, CancellationToken ct)
     {
-        var order = await RequireOrder(orderId, ct);
+        var order = await LoadOrder(orderId, ct);
+        await OrderAccessRules.EnsureReadAccessAsync(order, user, branch, db, ct);
         var destination = await db.Branches.AsNoTracking().Where(b => b.Id == order.BranchId)
             .Select(b => new { b.Name, b.MaxFreeDeliveryDiscount }).SingleAsync(ct);
         // No balances, user profiles, expenses or settlement totals are returned.
