@@ -99,7 +99,7 @@ Versión inicial: 2026-10-12. [Inventario y normas](README.md) · [Plantilla de 
 | M20-F01 | Consultar última ubicación | Pendiente | — | — | — | — |
 | M20-F02 | Playback y puntos históricos | Pendiente | — | — | — | — |
 | M20-F03 | Detección de permanencia | Pendiente | — | — | — | — |
-| M20-F04 | Alertas y resolución | Pendiente | — | — | — | — |
+| M20-F04 | Alertas y resolución | Bloqueado | 2026-12-13 | [Informe](reviews/2026-12-13-M20-F04.md) | [API #227](https://github.com/savelasquezs/SenorArroz/pull/227) | COUNT/MIN/MAX de evidencia offline; 500/500 equivalencias SQL SQLite aislado; CI, Npgsql y QA pendientes. Sin migración. |
 | M20-F05 | Incidentes/evidencias/revisión | Pendiente | — | — | — | — |
 | M21-F01 | Resumen diario de domiciliarios | Pendiente | — | — | — | — |
 | M21-F02 | Registrar/modificar anticipos | Pendiente | — | — | — | — |
