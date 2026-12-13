@@ -67,6 +67,7 @@ public sealed partial class WhatsAppManualOperations
         if (recipient is null)
             return BadRequest(ApiResponse<WhatsAppMessageDto>.ErrorResponse("La conversación no tiene un destinatario válido para esta plantilla."));
         await using var transaction = _db.Database.IsRelational() ? await _db.Database.BeginTransactionAsync(ct) : null;
+        await WhatsAppAssistance.LockAsync(_db, TenantId, ct);
         await WhatsAppCommercialDraft.LockAsync(_db, TenantId, id, ct);
         var query = _db.WhatsAppConversations.Where(x => x.Id == id);
         if (expectedAttentionVersion.HasValue)

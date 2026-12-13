@@ -1097,9 +1097,9 @@ public sealed partial class WhatsAppManualOperations : ControllerBase
     {
         if (!conversation.ChannelSettingId.HasValue)
         {
-            _branchContext.EnsureAccess(conversation.BranchId);
-            return await _db.WhatsAppBranchSettings.AsNoTracking().ForConversation(conversation)
-                .AnyAsync(x => x.IsActive && x.IsVerified, cancellationToken);
+            int? local = Roles.IsSuperadmin(_currentUser.Role) ? _branchContext.EffectiveBranchId : _currentUser.BranchId;
+            return local.HasValue && await WhatsAppAssistance.BranchInbox(_db, TenantId, local.Value)
+                .AnyAsync(x => x.Id == conversation.Id, cancellationToken);
         }
         var channelReady = await _db.WhatsAppChannelSettings.AsNoTracking().AnyAsync(
             x => x.Id == conversation.ChannelSettingId.Value && x.TenantId == TenantId && x.IsActive && x.IsVerified,

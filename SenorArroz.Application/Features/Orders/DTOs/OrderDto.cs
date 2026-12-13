@@ -61,6 +61,8 @@ public class OrderDto
     public OrderType? Type { get; set; }
     public string? TypeDisplayName { get; set; }
     public int? DeliveryFee { get; set; }
+    public int? WhatsAppAssistanceSourceBranchId { get; set; }
+    public int WhatsAppAssistanceSurcharge { get; set; }
     public DateTime? ReservedFor { get; set; }
     public DateTime? PrepareAt { get; set; }
     public string? InventoryIssue { get; set; }

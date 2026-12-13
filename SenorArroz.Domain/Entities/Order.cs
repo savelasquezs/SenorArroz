@@ -13,6 +13,8 @@ public class Order : TenantOwnedEntity
     public int BranchId { get; set; }
     /// <summary>Immutable server-side snapshot of the workspace that took the order. Null for unknown legacy provenance.</summary>
     public int? OriginBranchId { get; set; }
+    public int? WhatsAppAssistanceSourceBranchId { get; set; }
+    public int WhatsAppAssistanceSurcharge { get; set; }
     /// <summary>Version of the complete order aggregate, including payment changes.</summary>
     public long ManagementVersion { get; set; } = 1;
     public int TakenById { get; set; }

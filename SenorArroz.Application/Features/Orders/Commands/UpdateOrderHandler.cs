@@ -79,6 +79,9 @@ public class UpdateOrderHandler : IRequestHandler<UpdateOrderCommand, OrderDto>
         {
             if (request.Order.DeliveryFee.Value < 0)
                 throw new BusinessException("La tarifa de domicilio no puede ser negativa");
+            if (existingOrder.WhatsAppAssistanceSurcharge > 0 && request.Order.DeliveryFee != existingOrder.DeliveryFee
+                && (!request.Order.AddressId.HasValue || request.Order.AddressId == existingOrder.AddressId))
+                throw new BusinessException("La tarifa de este pedido incluye el ajuste de despacho confirmado en WhatsApp.");
             var type = request.Order.Type ?? existingOrder.Type;
             if (type != OrderType.Delivery && !(type == OrderType.Reservation
                 && (request.Order.AddressId ?? existingOrder.AddressId).HasValue))
@@ -100,6 +103,8 @@ public class UpdateOrderHandler : IRequestHandler<UpdateOrderCommand, OrderDto>
         var beforePrepareAt = existingOrder.PrepareAt;
         var beforeNotes = existingOrder.Notes;
         var beforeType = existingOrder.Type;
+        var beforeAddressId = existingOrder.AddressId;
+        var beforeDeliveryFee = existingOrder.DeliveryFee;
         var beforeStatus = existingOrder.Status;
 
         IReadOnlyList<DetailSnap>? lineSnapshotBefore = null;
@@ -212,6 +217,7 @@ public class UpdateOrderHandler : IRequestHandler<UpdateOrderCommand, OrderDto>
                 existingOrder.AddressId = null;
                 existingOrder.DeliveryFee = null;
                 existingOrder.DeliveryManId = null;
+                existingOrder.WhatsAppAssistanceSurcharge = 0;
                 existingOrder.FreeDeliveryRequested = false;
             }
         }
@@ -251,6 +257,25 @@ public class UpdateOrderHandler : IRequestHandler<UpdateOrderCommand, OrderDto>
                 existingOrder.PreparedNotifiedAt = null;
         }
 
+        if (existingOrder.WhatsAppAssistanceSurcharge > 0 &&
+            existingOrder.WhatsAppAssistanceSourceBranchId is int tariffBranchId)
+        {
+            if (!existingOrder.AddressId.HasValue)
+                throw new BusinessException("El pedido con adicional de domicilio requiere una dirección.");
+            if (beforeAddressId == existingOrder.AddressId)
+                existingOrder.DeliveryFee = beforeDeliveryFee;
+            else
+            {
+                var tariff = await _db.AddressBranches.AsNoTracking().Where(a =>
+                    a.TenantId == existingOrder.TenantId && a.AddressId == existingOrder.AddressId &&
+                    a.BranchId == tariffBranchId && a.IsCovered)
+                    .Select(a => (int?)a.DeliveryFee).SingleOrDefaultAsync(cancellationToken);
+                if (!tariff.HasValue) throw new BusinessException("Configura la tarifa habitual de esta dirección en la sucursal de origen.");
+                existingOrder.DeliveryFee = checked(tariff.Value + existingOrder.WhatsAppAssistanceSurcharge);
+            }
+            if (existingOrder.OrderDetails.Sum(d => (long)d.Quantity * d.UnitPrice - d.Discount) < existingOrder.WhatsAppAssistanceSurcharge)
+                throw new BusinessException("El valor de los productos es insuficiente para compensar el adicional de domicilio.");
+        }
         OrderTotalsHelper.RecalculateFromOrderDetails(existingOrder);
 
         await using var inventoryTransaction = _inventory is not null && _db.Database.IsRelational() && _db.Database.CurrentTransaction is null

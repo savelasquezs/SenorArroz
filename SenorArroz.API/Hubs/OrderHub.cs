@@ -45,6 +45,8 @@ public class OrderHub(IApplicationDbContext db) : Hub
                 await Groups.AddToGroupAsync(Context.ConnectionId, TenantRealtimeGroups.BranchRole(tenantId, branchId.Value, "Delivery"));
             if (role is "Admin" or "Superadmin" or "Cashier")
                 await Groups.AddToGroupAsync(Context.ConnectionId, TenantRealtimeGroups.BranchRole(tenantId, branchId.Value, "Admin"));
+            if (role is "Admin" or "Superadmin")
+                await Groups.AddToGroupAsync(Context.ConnectionId, TenantRealtimeGroups.BranchRole(tenantId, branchId.Value, "Supervisors"));
         }
         await base.OnConnectedAsync();
     }

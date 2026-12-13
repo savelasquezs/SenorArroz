@@ -73,12 +73,21 @@ public partial class WhatsAppController
         var conversation = await _db.WhatsAppConversations.AsNoTracking().SingleOrDefaultAsync(x => x.Id == conversationId, ct);
         if (conversation is null) return NotFound();
         if (!await CanAccessConversationAsync(conversation, ct)) return Forbid();
-        var branchId = conversation.ChannelSettingId.HasValue ? conversation.OperationalBranchId : conversation.BranchId;
-        var advisors = await _db.Users.AsNoTracking().Where(x => x.Active && x.WebAccessEnabled
-            && (x.Role == UserRole.Admin || x.Role == UserRole.Cashier || x.Role == UserRole.Superadmin)
-            && (x.Role == UserRole.Superadmin || !branchId.HasValue || x.BranchId == branchId))
+        var advisors = await EligibleChatAdvisorsAsync(conversation, ct);
+        var list = await advisors.AsNoTracking()
             .OrderBy(x => x.Name).Select(x => new { x.Id, x.Name, x.BranchId }).ToListAsync(ct);
-        return Ok(ApiResponse<object>.SuccessResponse(advisors));
+        return Ok(ApiResponse<object>.SuccessResponse(list));
+    }
+
+    private async Task<IQueryable<User>> EligibleChatAdvisorsAsync(WhatsAppConversation conversation, CancellationToken ct)
+    {
+        var users = _db.Users.Where(x => x.TenantId == TenantId && x.Active && x.WebAccessEnabled
+            && (x.Role == UserRole.Admin || x.Role == UserRole.Cashier || x.Role == UserRole.Superadmin));
+        if (conversation.ChannelSettingId.HasValue)
+            return users.Where(x => x.Role == UserRole.Superadmin || !conversation.OperationalBranchId.HasValue
+                || x.BranchId == conversation.OperationalBranchId);
+        var branches = await WhatsAppAssistance.BranchesForChatAsync(_db, conversation, ct);
+        return users.Where(x => branches.Contains(x.BranchId));
     }
 
     [HttpPost("conversations/{conversationId:int}/attention-actions")]
@@ -87,6 +96,7 @@ public partial class WhatsAppController
         [FromBody] WhatsAppAttentionActionDto request, CancellationToken ct)
     {
         await using var transaction = _db.Database.IsRelational() ? await _db.Database.BeginTransactionAsync(ct) : null;
+        await WhatsAppAssistance.LockAsync(_db, TenantId, ct);
         await WhatsAppCommercialDraft.LockAsync(_db, TenantId, conversationId, ct);
         var conversation = await _db.WhatsAppConversations.SingleOrDefaultAsync(x => x.Id == conversationId, ct);
         if (conversation is null) return NotFound(ApiResponse<WhatsAppAttentionDto>.ErrorResponse("Conversación no encontrada."));
@@ -117,10 +127,8 @@ public partial class WhatsAppController
         if (action == "take" && conversation.AssignedUserId.HasValue && !owner) return await AttentionConflictAsync(conversation, ct);
         if (action == "transfer")
         {
-            var branch = conversation.ChannelSettingId.HasValue ? conversation.OperationalBranchId : conversation.BranchId;
-            if (!request.TargetUserId.HasValue || !await _db.Users.AnyAsync(x => x.Id == request.TargetUserId && x.Active && x.WebAccessEnabled
-                && (x.Role == UserRole.Superadmin || (x.Role == UserRole.Admin || x.Role == UserRole.Cashier)
-                    && (!branch.HasValue || x.BranchId == branch)), ct))
+            var advisors = await EligibleChatAdvisorsAsync(conversation, ct);
+            if (!request.TargetUserId.HasValue || !await advisors.AnyAsync(x => x.Id == request.TargetUserId, ct))
                 return BadRequest(ApiResponse<WhatsAppAttentionDto>.ErrorResponse("El asesor no tiene acceso a esta conversación."));
         }
         var previousUser = conversation.AssignedUserId;

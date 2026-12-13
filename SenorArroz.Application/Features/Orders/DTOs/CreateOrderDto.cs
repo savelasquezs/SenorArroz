@@ -12,6 +12,7 @@ public class CreateOrderDto
     public string? PosCreationKey { get; set; }
     [JsonPropertyName("whatsappConversationId")]
     public int? WhatsAppConversationId { get; set; }
+    public int? WhatsAppAssistanceSourceBranchId { get; set; }
     public int TakenById { get; set; }
     public int? CustomerId { get; set; }
     public int? AddressId { get; set; }

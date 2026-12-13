@@ -10,8 +10,8 @@ public static class OrderTotalsHelper
     public static void RecalculateFromOrderDetails(Order order)
     {
         order.Subtotal = order.OrderDetails.Sum(d => d.Quantity * d.UnitPrice);
-        order.DiscountTotal = order.OrderDetails.Sum(d => d.Discount);
+        order.DiscountTotal = order.OrderDetails.Sum(d => d.Discount) + order.WhatsAppAssistanceSurcharge;
         order.Total = order.OrderDetails.Sum(d => (d.Subtotal ?? (d.Quantity * d.UnitPrice - d.Discount)))
-            + (order.DeliveryFee ?? 0);
+            + (order.DeliveryFee ?? 0) - order.WhatsAppAssistanceSurcharge;
     }
 }

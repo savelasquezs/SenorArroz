@@ -10,5 +10,5 @@ public sealed class InventoryNotificationService(IHubContext<OrderHub> hub, ICur
         => hub.Clients.Group(TenantRealtimeGroups.Branch(tenant.TenantId, branchId)).SendAsync("InventoryChanged", new { branchId, reason }, ct);
 
     public Task NotifyTransferPendingAsync(int destinationBranchId, int transferId, CancellationToken ct)
-        => hub.Clients.Group(TenantRealtimeGroups.BranchRole(tenant.TenantId, destinationBranchId, "Admin")).SendAsync("InventoryTransferPending", new { branchId = destinationBranchId, transferId }, ct);
+        => hub.Clients.Group(TenantRealtimeGroups.BranchRole(tenant.TenantId, destinationBranchId, "Supervisors")).SendAsync("InventoryTransferPending", new { branchId = destinationBranchId, transferId }, ct);
 }

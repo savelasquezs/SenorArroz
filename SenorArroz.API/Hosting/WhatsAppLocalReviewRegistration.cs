@@ -25,8 +25,10 @@ public static class WhatsAppLocalReviewRegistration
         var localHost = connection.Host == "coexistence-db"
             || connection.Host == "localhost"
             || IPAddress.TryParse(connection.Host, out var address) && IPAddress.IsLoopback(address);
-        if (!environment.IsDevelopment() || !localHost || connection.Database != "senor_arroz_coexistence_local")
-            throw new InvalidOperationException("La revisión local exige Development y la copia senor_arroz_coexistence_local.");
+        var isolatedAssistanceDemo = connection.Database == "senor_arroz_branch_assistance_local"
+            && IPAddress.TryParse(connection.Host, out var demoAddress) && IPAddress.IsLoopback(demoAddress);
+        if (!environment.IsDevelopment() || !localHost || connection.Database != "senor_arroz_coexistence_local" && !isolatedAssistanceDemo)
+            throw new InvalidOperationException("La revisión local exige Development y una base local de demostración autorizada.");
         foreach (var service in services.Where(service => service.ServiceType == typeof(IHostedService)).ToArray())
             services.Remove(service);
         LocalReviewAudioFixture? audio = null;

@@ -87,7 +87,7 @@ public class GetUserPayrollInsightsHandler : IRequestHandler<GetUserPayrollInsig
 
         var periodExpenseTotal = details.Sum(DetailLineTotal);
         var periodFeeSum = filteredOrders.Sum(o => o.DeliveryFee ?? 0);
-        var periodPayable = Math.Round(periodFeeSum * payRate, 2);
+        var periodPayable = DeliverymanSettlementCycleHelper.PayableDeliveryFee(periodFeeSum, filteredOrders.Sum(o => o.WhatsAppAssistanceSurcharge), payRate);
 
         var culture = CultureInfo.GetCultureInfo("es-CO");
         var buckets = BuildBuckets(fromDay, toDay, granularity, culture);
@@ -106,7 +106,7 @@ public class GetUserPayrollInsightsHandler : IRequestHandler<GetUserPayrollInsig
                 ExpenseLinesTotal = dIn.Sum(DetailLineTotal),
                 DeliveredOrdersCount = oIn.Count,
                 SumDeliveryFee = fee,
-                PayableDeliveryFee = Math.Round(fee * payRate, 2),
+                PayableDeliveryFee = DeliverymanSettlementCycleHelper.PayableDeliveryFee(fee, oIn.Sum(o => o.WhatsAppAssistanceSurcharge), payRate),
             };
         }).ToList();
 

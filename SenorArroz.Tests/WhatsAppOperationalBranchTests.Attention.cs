@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Moq;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Logging.Abstractions;
+using SenorArroz.API.Controllers;
 using SenorArroz.API.Hubs;
 using SenorArroz.API.Services;
 using SenorArroz.Application.Common.Helpers;
@@ -33,6 +34,8 @@ public sealed partial class WhatsAppOperationalBranchTests
         await using var db = CreateDb(); await SeedCentralConversationAsync(db, 1, 7);
         var conversation = await db.WhatsAppConversations.SingleAsync();
         conversation.ChannelSettingId = null; conversation.OperationalBranchId = null; conversation.AssignedUserId = 8;
+        db.WhatsAppBranchSettings.Add(new WhatsAppBranchSetting { TenantId = 1, BranchId = 1, PhoneNumberId = "branch-line",
+            IsActive = true, IsVerified = true });
         await db.SaveChangesAsync();
         var proxy = new Mock<IClientProxy>();
         proxy.Setup(x => x.SendCoreAsync(It.IsAny<string>(), It.IsAny<object?[]>(), It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
@@ -43,6 +46,83 @@ public sealed partial class WhatsAppOperationalBranchTests
         await notifications.NotifyConversationRoutingChangedAsync(1, null, 7, WhatsAppConversationMapper.ToDto(conversation), default);
         clients.Verify(x => x.Groups(It.Is<IReadOnlyList<string>>(g => g.Contains("Tenant_1_WhatsApp_Unassigned"))), Times.Never);
         clients.Verify(x => x.Groups(It.Is<IReadOnlyList<string>>(g => g.Contains("Tenant_1_Branch_1_WhatsApp"))), Times.Once);
+    }
+
+    [Fact]
+    public async Task Cashier_can_request_attention_but_only_admin_can_delegate_dispatch()
+    {
+        await using var db = CreateDb();
+        await SeedCentralConversationAsync(db, 1, 7);
+        db.WhatsAppBranchSettings.Add(new WhatsAppBranchSetting
+        {
+            Id = 42, TenantId = 1, BranchId = 1, PhoneNumberId = "assisted-line",
+            IsActive = true, IsVerified = true
+        });
+        await db.SaveChangesAsync();
+
+        var hub = Mock.Of<IHubContext<WhatsAppHub>>();
+        var request = new WhatsAppController.AssistanceInput(2, 42, true, 4000);
+        var cashier = CreateController(db);
+        Assert.IsType<ForbidResult>(await cashier.RequestBranchAssistance(request, hub, default));
+        Assert.Empty(await db.WhatsAppBranchAssistances.ToListAsync());
+
+        Assert.IsType<OkObjectResult>(await cashier.RequestBranchAssistance(request with { ReceiverDispatches = false }, hub, default));
+        var assistance = await db.WhatsAppBranchAssistances.SingleAsync();
+        Assert.Equal("pending", assistance.Status);
+        Assert.Equal(1, assistance.SourceBranchId);
+        Assert.Equal(2, assistance.ReceivingBranchId);
+        Assert.Equal(7, assistance.RequestedById);
+        Assert.False(assistance.ReceiverDispatches);
+        Assert.Equal(0, assistance.DeliverySurcharge);
+        Assert.IsType<ForbidResult>(await cashier.ChangeBranchAssistance(assistance.Id, "cancel", hub, default));
+
+        var admin = CreateController(db, role: "Admin");
+        Assert.IsType<OkObjectResult>(await admin.ChangeBranchAssistance(assistance.Id, "cancel", hub, default));
+        Assert.IsType<OkObjectResult>(await admin.RequestBranchAssistance(request, hub, default));
+        Assert.True((await db.WhatsAppBranchAssistances.SingleAsync(a => a.Status == "pending")).ReceiverDispatches);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Active_branch_assistance_grants_only_its_verified_line_and_resume_revokes_access(bool fullSupport)
+    {
+        await using var db = CreateDb();
+        await SeedCentralConversationAsync(db, 1, 7);
+        var conversation = await db.WhatsAppConversations.SingleAsync();
+        conversation.ChannelSettingId = null;
+        conversation.OperationalBranchId = null;
+        conversation.BranchLineId = 42;
+        db.WhatsAppBranchSettings.Add(new WhatsAppBranchSetting
+        {
+            Id = 42, TenantId = conversation.TenantId, BranchId = conversation.BranchId,
+            PhoneNumberId = "assisted-line", CoexistenceEnabled = true, IsActive = true, IsVerified = true
+        });
+        var agreement = new WhatsAppBranchAssistance
+        {
+            TenantId = conversation.TenantId, SourceBranchId = conversation.BranchId, ReceivingBranchId = 2,
+            BranchLineId = 42, ReceiverDispatches = fullSupport
+        };
+        db.WhatsAppBranchAssistances.Add(agreement);
+        await db.SaveChangesAsync();
+
+        var source = CreateController(db, branchId: conversation.BranchId);
+        var receiver = CreateController(db, branchId: 2);
+        var other = CreateController(db, branchId: 3);
+        Assert.IsType<ForbidResult>((await receiver.GetConversation(conversation.Id, default)).Result);
+
+        agreement.Status = "active";
+        await db.SaveChangesAsync();
+        Assert.IsType<OkObjectResult>((await receiver.GetConversation(conversation.Id, default)).Result);
+        Assert.IsType<ForbidResult>((await other.GetConversation(conversation.Id, default)).Result);
+        var sourceResult = (await source.GetConversation(conversation.Id, default)).Result;
+        if (fullSupport) Assert.IsType<ForbidResult>(sourceResult);
+        else Assert.IsType<OkObjectResult>(sourceResult);
+
+        agreement.Status = "ended";
+        await db.SaveChangesAsync();
+        Assert.IsType<ForbidResult>((await receiver.GetConversation(conversation.Id, default)).Result);
+        Assert.IsType<OkObjectResult>((await source.GetConversation(conversation.Id, default)).Result);
     }
 
     [Theory]

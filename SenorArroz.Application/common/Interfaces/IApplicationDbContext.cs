@@ -47,6 +47,7 @@ namespace SenorArroz.Application.Common.Interfaces
         DbSet<BusinessDocument> BusinessDocuments { get; set; }
 
         DbSet<WhatsAppBranchSetting> WhatsAppBranchSettings { get; set; }
+        DbSet<WhatsAppBranchAssistance> WhatsAppBranchAssistances { get; set; }
         DbSet<WhatsAppChannelSetting> WhatsAppChannelSettings { get; set; }
         DbSet<TenantAiSetting> TenantAiSettings { get; set; }
         DbSet<WhatsAppCommerceSession> WhatsAppCommerceSessions { get; set; }

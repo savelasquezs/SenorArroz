@@ -24,8 +24,9 @@ public sealed class TenantIsolationV2Tests
             .ToList();
         var global = entityTypes.Except(tenantOwned).ToList();
 
-        Assert.Equal(127, entityTypes.Count);
-        Assert.Equal(126, tenantOwned.Count);
+        Assert.Equal(128, entityTypes.Count);
+        Assert.Equal(127, tenantOwned.Count);
+        Assert.Contains(tenantOwned, x => x.ClrType == typeof(WhatsAppBranchAssistance));
         Assert.Contains(tenantOwned, x => x.ClrType == typeof(DeliveryWorkPhone));
         Assert.Contains(tenantOwned, x => x.ClrType == typeof(WhatsAppRealtimeEvent));
         Assert.Contains(tenantOwned, x => x.ClrType == typeof(WhatsAppInboxTakenReset));

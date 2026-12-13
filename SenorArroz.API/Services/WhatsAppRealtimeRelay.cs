@@ -80,7 +80,7 @@ public sealed class WhatsAppRealtimeRelay(IServiceScopeFactory scopes, IHubConte
             if (conversation is not null)
             {
                 var dto = WhatsAppConversationMapper.ToDto(conversation, conversation.AssignedUser?.Name);
-                var currentGroups = WhatsAppRealtimeGroupResolver.Resolve(item.TenantId, conversation.BranchId, dto);
+                var currentGroups = await WhatsAppRealtimeGroupResolver.ResolveCurrentAsync(db, conversation, dto, ct);
                 var allowed = currentGroups.Intersect(item.Groups).ToArray();
                 var payload = JsonNode.Parse(item.Payload)!.AsObject();
                 payload["branchId"] = conversation.OperationalBranchId ?? conversation.BranchId;
