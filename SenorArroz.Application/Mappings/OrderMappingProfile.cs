@@ -39,6 +39,14 @@ public class OrderMappingProfile : Profile
                         ? src.LoyaltyCycleStep.RewardLabel
                         : null))
             .ForMember(dest => dest.DeliveryManName, opt => opt.MapFrom(src => src.DeliveryMan != null ? src.DeliveryMan.Name : null))
+            .ForMember(dest => dest.PickupDrinkCount, opt => opt.MapFrom(src =>
+                src.DeliveryManId.HasValue
+                    ? src.OrderDetails.Where(line => line.Quantity > 0 && line.Product != null
+                        && line.Product.Category != null
+                        && (line.Product.Category.StorefrontRole == "beverage"
+                            || line.Product.Category.Name.Trim().ToLower() == "gaseosas"))
+                        .Sum(line => line.Quantity)
+                    : 0))
             .ForMember(dest => dest.TypeDisplayName, opt => opt.MapFrom(src => GetTypeDisplayName(src.Type)))
             .ForMember(dest => dest.StatusDisplayName, opt => opt.MapFrom(src => GetStatusDisplayName(src.Status)))
             .ForMember(dest => dest.AllowedStatusTransitions, opt => opt.Ignore())

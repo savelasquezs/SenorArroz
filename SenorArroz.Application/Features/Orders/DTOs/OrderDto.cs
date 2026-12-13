@@ -35,6 +35,8 @@ public class OrderDto
     public int? LoyaltyCycleStepId { get; set; }
     public string? LoyaltyRewardSnapshot { get; set; }
     public int? DeliveryManId { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int PickupDrinkCount { get; set; }
     /// <summary>Ruta de domicilio (métricas SLA) cuando aplica.</summary>
     public int? DeliveryRouteId { get; set; }
     public int? DeliveryRouteStopSequence { get; set; }

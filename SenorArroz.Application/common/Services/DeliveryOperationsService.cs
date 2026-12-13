@@ -78,7 +78,7 @@ public sealed class DeliveryOperationsService(IApplicationDbContext db, ICurrent
     }
 
     private IQueryable<Order> Orders() => db.Orders.AsNoTracking().Include(o => o.Address).ThenInclude(a => a!.Neighborhood)
-        .Include(o => o.Customer).Include(o => o.OrderDetails).ThenInclude(d => d.Product)
+        .Include(o => o.Customer).Include(o => o.OrderDetails).ThenInclude(d => d.Product).ThenInclude(p => p.Category)
         .Include(o => o.BankPayments).Include(o => o.AppPayments).Include(o => o.Deposits).AsSplitQuery();
 
     private async Task<User> OwnerAsync(CancellationToken ct)
