@@ -48,7 +48,7 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
         }
     }
 
-    private async Task<WebApplication> Stage6HttpAsync()
+    private async Task<WebApplication> Stage6HttpAsync(Action<string>? onCommand = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Testing" });
         builder.Logging.ClearProviders();
@@ -58,7 +58,9 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
         builder.Services.AddAuthentication("stage6").AddScheme<AuthenticationSchemeOptions, Stage6Authentication>("stage6", _ => { });
         builder.Services.AddAuthorization();
         builder.Services.AddControllers().AddApplicationPart(typeof(WhatsAppController).Assembly).AddControllersAsServices();
-        builder.Services.AddScoped(_ => Db());
+        var dbOptions = onCommand is null ? _dbOptions : new DbContextOptionsBuilder<ApplicationDbContext>(_dbOptions)
+            .LogTo(onCommand, [Microsoft.EntityFrameworkCore.Diagnostics.RelationalEventId.CommandExecuted]).Options;
+        builder.Services.AddScoped(_ => new ApplicationDbContext(dbOptions, currentTenant: _tenant, tenantExecutionContext: _tenant));
         builder.Services.AddScoped<ICurrentUser, CurrentUserService>();
         builder.Services.AddScoped<IBranchContext>(services => new BranchContextService(services.GetRequiredService<IHttpContextAccessor>(),
             services.GetRequiredService<ICurrentUser>(), services.GetRequiredService<ApplicationDbContext>(), _tenant));
@@ -515,7 +517,8 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
                     IsVerified = true });
             db.WhatsAppBranchAssistances.Add(new WhatsAppBranchAssistance
             {
-                Id = 51, SourceBranchId = 2, ReceivingBranchId = 1, BranchLineId = 41, RequestedById = 7
+                Id = 51, SourceBranchId = 2, ReceivingBranchId = 1, BranchLineId = 41, RequestedById = 7,
+                ReceiverDispatches = true
             });
             db.WhatsAppConversations.AddRange(new[] { 12, 13, 14 }.Select(id => new WhatsAppConversation
             {
@@ -527,7 +530,8 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
                 Id = id, BranchId = 2, OriginBranchId = id == 95 ? 1 : null,
                 WhatsAppConversationId = id switch { 92 => 12, 94 => 14, 95 => 13, _ => null },
                 TakenById = 7, Type = OrderType.Reservation, Status = OrderStatus.Taken,
-                PrepareAt = _clock.UtcNow, ReservedFor = _clock.UtcNow.AddHours(1)
+                PrepareAt = id == 93 ? _clock.UtcNow.AddDays(1) : _clock.UtcNow,
+                ReservedFor = id == 93 ? _clock.UtcNow.AddDays(1).AddHours(1) : _clock.UtcNow.AddHours(1)
             }));
             db.WhatsAppCommerceSessions.AddRange(new[] { 93, 94 }.Select(id => new WhatsAppCommerceSession
             {
@@ -537,11 +541,13 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
             await db.SaveChangesAsync();
         }
 
-        await using var app = await Stage6HttpAsync();
+        var commands = new List<string>();
+        await using var app = await Stage6HttpAsync(commands.Add);
         using var client = app.GetTestClient();
         client.DefaultRequestHeaders.Add("X-Test-Actor", "7");
         async Task<JsonElement> Read(string route)
         {
+            commands.Clear();
             using var response = await client.GetAsync($"/api/whatsapp/{route}");
             response.EnsureSuccessStatusCode();
             using var payload = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
@@ -561,20 +567,28 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
         }
 
         Assert.Empty(await Reservations());
+        Assert.DoesNotContain(commands, sql => sql.Contains("WhatsApp assisted order IDs"));
         await ChangeStatus("active");
         Assert.Equal(new[] { 12, 13 }, await Reservations());
+        Assert.Single(commands, sql => sql.Contains("WhatsApp assisted order IDs"));
         var taken = (await Read("conversations/page?label=taken")).GetProperty("items").EnumerateArray()
             .Select(row => row.GetProperty("id").GetInt32()).Order().ToArray();
         Assert.Contains(12, taken);
         Assert.Contains(13, taken);
         Assert.DoesNotContain(14, taken);
         Assert.Equal(0, (await Read("inbox-summary")).GetProperty("free").GetProperty("pendingOrders").GetInt32());
-        Assert.Equal(new[] { 92, 93 }, (await Read("conversations/12/commercial-orders/today")).EnumerateArray()
+        Assert.Single(commands, sql => sql.Contains("WhatsApp assisted order IDs"));
+        Assert.Contains(commands, sql => sql.Contains("GROUP BY") && sql.Contains("= ANY (@__orderIds"));
+        Assert.Equal(new[] { 92 }, (await Read("conversations/12/commercial-orders/today")).EnumerateArray()
+            .Select(order => order.GetProperty("orderId").GetInt32()).ToArray());
+        Assert.Equal(new[] { 92, 93 }, (await Read("conversations/12/commercial-orders/today?includePendingReservations=true")).EnumerateArray()
             .Select(order => order.GetProperty("orderId").GetInt32()).Order().ToArray());
         Assert.Equal(new[] { 95 }, (await Read("conversations/13/commercial-orders/today")).EnumerateArray()
             .Select(order => order.GetProperty("orderId").GetInt32()).ToArray());
         await ChangeStatus("ended");
         Assert.Empty(await Reservations());
+        using var afterEnding = await client.GetAsync("/api/whatsapp/conversations/12/commercial-orders/today");
+        Assert.Equal(HttpStatusCode.Forbidden, afterEnding.StatusCode);
     }
 
     [PostgreSqlIntegrationFact]
@@ -728,16 +742,17 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
             await SeedManualAsync(db);
             db.Users.AddRange(new User { Id = 8, BranchId = 1, Role = UserRole.Cashier, Name = "Asesor dos", Email = "other@example.invalid" },
                 new User { Id = 9, BranchId = 2, Role = UserRole.Cashier, Name = "Otra sucursal", Email = "branch@example.invalid" });
-            for (var id = 12; id <= 17; id++)
+            db.Customers.Add(new Customer { Id = 10, BranchId = 1, Name = "Cliente de la bandeja", Phone1 = "3000000018" });
+            for (var id = 12; id <= 18; id++)
                 db.WhatsAppConversations.Add(new WhatsAppConversation
                 {
                     Id = id, BranchId = 1, OperationalBranchId = id == 17 ? 2 : 1, ChannelSettingId = 1,
-                    PhoneNumber = $"5730000000{id}", AssignedUserId = id == 17 ? 9 : 8,
+                    PhoneNumber = $"5730000000{id}", AssignedUserId = id == 17 ? 9 : 8, CustomerId = id == 18 ? 10 : null,
                     AttentionMode = WhatsAppAttentionMode.Human, LastCustomerMessageAt = id >= 15 ? _clock.UtcNow.AddDays(-1) : _clock.UtcNow,
                     UnreadCount = id == 13 ? 2 : 0, PendingOrderMarkedAt = id == 16 ? _clock.UtcNow.AddDays(-1) : null
                 });
             db.Orders.AddRange(
-                new Order { Id = 92, BranchId = 2, OriginBranchId = 1, TakenById = 8, WhatsAppConversationId = 14,
+                new Order { Id = 92, BranchId = 2, OriginBranchId = 1, TakenById = 8, WhatsAppConversationId = 14, CustomerId = 10,
                     CreatedAt = _clock.UtcNow, Status = OrderStatus.Taken },
                 new Order { Id = 93, BranchId = 2, OriginBranchId = 1, TakenById = 8, WhatsAppConversationId = 15,
                     CreatedAt = _clock.UtcNow.AddDays(-1), Status = OrderStatus.Taken },
@@ -780,6 +795,7 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
         Assert.Contains("branch:2", await Labels(7, 12));
         Assert.Contains("taken", await Labels(7, 14));
         Assert.DoesNotContain("taken", await Labels(7, 15));
+        Assert.Contains("taken", await Labels(7, 18));
         Assert.Contains("branch:1", await Labels(9, 17));
         Assert.Equal(HttpStatusCode.Forbidden, (await Request(7, HttpMethod.Post, "labels/taken/reset", new { branchId = 2 })).StatusCode);
         await Get(7, "labels/taken/reset", HttpMethod.Post, new { branchId = 1 });
@@ -794,6 +810,7 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
             await db.SaveChangesAsync();
         }
         Assert.DoesNotContain("taken", await Labels(7, 14));
+        Assert.DoesNotContain("taken", await Labels(7, 18));
         Assert.DoesNotContain("branch:2", await Labels(7, 12));
         Assert.Equal(3, (await Get(7, "inbox-summary")).GetProperty("team").GetProperty("pendingOrders").GetInt32());
     }

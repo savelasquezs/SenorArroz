@@ -39,8 +39,8 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
             await seed.SaveChangesAsync();
         }
         var commands = new List<string>();
-        static bool IsAssistanceLookup(string sql) => sql.Contains("SELECT EXISTS")
-            && sql.Contains("FROM whatsapp_branch_assistance") && !sql.Contains("whatsapp_conversation");
+        static bool IsAssistanceLookup(string sql) => sql.Contains("FROM whatsapp_branch_assistance")
+            && !sql.Contains("whatsapp_conversation") && !sql.Contains("FROM \"order\"");
         var options = new DbContextOptionsBuilder<ApplicationDbContext>(_dbOptions)
             .LogTo(sql => commands.Add(sql), [Microsoft.EntityFrameworkCore.Diagnostics.RelationalEventId.CommandExecuted]).Options;
         await using var db = new ApplicationDbContext(options, currentTenant: _tenant, tenantExecutionContext: _tenant);

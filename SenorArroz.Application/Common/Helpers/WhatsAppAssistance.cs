@@ -31,16 +31,38 @@ public static class WhatsAppAssistance
                     || active.Any(a => a.BranchLineId == l.Id && a.ReceivingBranchId == branchId))));
     }
 
-    public static IQueryable<Order> AccessibleOrders(IApplicationDbContext db, int tenantId, int receivingBranchId)
+    public sealed class IncomingLine
     {
-        var sharedChats = from agreement in Active(db, tenantId)
-                          where agreement.ReceivingBranchId == receivingBranchId
-                          join line in db.WhatsAppBranchSettings on agreement.BranchLineId equals line.Id
-                          where line.TenantId == tenantId && line.BranchId == agreement.SourceBranchId
-                              && line.IsActive && line.IsVerified
+        public int AgreementId { get; init; }
+        public int LineId { get; init; }
+        public int BranchId { get; init; }
+        public bool CoexistenceEnabled { get; init; }
+    }
+
+    public static IQueryable<IncomingLine> IncomingLines(IApplicationDbContext db, int tenantId, int receivingBranchId) =>
+        from agreement in Active(db, tenantId)
+        where agreement.ReceivingBranchId == receivingBranchId
+        join line in db.WhatsAppBranchSettings on agreement.BranchLineId equals line.Id
+        where line.TenantId == tenantId && line.BranchId == agreement.SourceBranchId && line.IsActive && line.IsVerified
+        select new IncomingLine
+        {
+            AgreementId = agreement.Id,
+            LineId = line.Id,
+            BranchId = line.BranchId,
+            CoexistenceEnabled = line.CoexistenceEnabled
+        };
+
+    public static IQueryable<Order> AccessibleOrders(IApplicationDbContext db, int tenantId, int receivingBranchId,
+        int[]? agreementIds = null)
+    {
+        var lines = IncomingLines(db, tenantId, receivingBranchId);
+        if (agreementIds is not null)
+            lines = lines.Where(line => agreementIds.Contains(line.AgreementId));
+
+        var sharedChats = from line in lines
                           join chat in db.WhatsAppConversations on line.BranchId equals chat.BranchId
                           where chat.TenantId == tenantId && chat.ChannelSettingId == null
-                              && (chat.BranchLineId == line.Id || chat.BranchLineId == null && !line.CoexistenceEnabled)
+                              && (chat.BranchLineId == line.LineId || chat.BranchLineId == null && !line.CoexistenceEnabled)
                           select new { chat.Id, chat.BranchId };
         var sharedSessions = from chat in sharedChats
                              join session in db.WhatsAppCommerceSessions on chat.Id equals session.ConversationId

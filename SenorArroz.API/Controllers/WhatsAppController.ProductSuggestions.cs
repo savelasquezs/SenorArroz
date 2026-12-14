@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -119,11 +120,13 @@ public partial class WhatsAppController
         var linkedIds = _db.WhatsAppCommerceSessions.Where(s => s.ConversationId == conversation.Id).Select(s => s.OrderId);
         var from = ColombiaTimeHelper.ConvertColombiaToUtc(days.Min().ToDateTime(TimeOnly.MinValue));
         var until = ColombiaTimeHelper.ConvertColombiaToUtc(days.Max().ToDateTime(TimeOnly.MaxValue));
-        var commercialOrders = await GetAccessibleCommercialOrdersAsync(ct);
+        Expression<Func<CommercialOrderReservationState, bool>> matches = x =>
+            x.IsPendingReservation && x.Order.ReservedFor >= from && x.Order.ReservedFor <= until
+            && (x.Order.WhatsAppConversationId == conversation.Id || linkedIds.Contains(x.Order.Id)
+                || (customerId != null && x.Order.CustomerId == customerId));
+        var commercialOrders = await GetAccessibleCommercialOrdersAsync(matches, ct);
         var candidates = await CommercialOrderReservationStates(commercialOrders)
-            .Where(x => x.IsPendingReservation && x.Order.ReservedFor >= from && x.Order.ReservedFor <= until
-                && (x.Order.WhatsAppConversationId == conversation.Id || linkedIds.Contains(x.Order.Id)
-                    || (customerId != null && x.Order.CustomerId == customerId)))
+            .Where(matches)
             .Select(x => new { x.Order.Id, When = x.Order.ReservedFor!.Value }).ToListAsync(ct);
         var culture = System.Globalization.CultureInfo.GetCultureInfo("es-CO");
         return candidates.Select(x => new { x.Id, When = ColombiaTimeHelper.GetNowInColombiaFromUtc(DateTime.SpecifyKind(x.When, DateTimeKind.Utc)) })
