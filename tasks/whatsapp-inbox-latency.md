@@ -15,3 +15,5 @@ El despliegue queda vinculado al [PR #233](https://github.com/savelasquezs/Senor
 El 14 de diciembre de 2026, a las 2:27 p. m. de Bogotá, Santander aceptó la asistencia con despacho de Manrique. Con el mismo despliegue, el p95 subió a 3,26 s en la lista, 7,04 s en los contadores y 3,01 s en los pedidos del día de un chat.
 
 La bandeja resuelve los IDs de pedidos asistidos una vez por solicitud. El resumen consulta los pedidos del día y la lista también incluye reservas pendientes. Cada consulta verifica la vigencia de la línea compartida. El detalle usa el mismo criterio de fecha y cliente que la consulta original.
+
+Las etiquetas y los contadores agrupan los pedidos del día por conversación y cliente y los comparan con la fecha de corte de cada conversación. La última sesión comercial se consulta una vez por chat.
