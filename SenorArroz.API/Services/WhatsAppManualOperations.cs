@@ -812,7 +812,7 @@ public sealed partial class WhatsAppManualOperations : ControllerBase
         if (!WhatsAppAttentionService.CanWrite(conversation, _currentUser.Id) || !await CanAccessConversationAsync(conversation, cancellationToken))
             return Forbid();
 
-        var replyBranchId = QuickReplyBranchId(conversation);
+        var replyBranchId = _branchContext.RequireBranch();
         var quickReply = await _db.WhatsAppQuickReplies
             .FirstOrDefaultAsync(x => x.Id == dto.QuickReplyId && x.BranchId == replyBranchId && x.IsActive, cancellationToken);
         if (quickReply is null)
@@ -1089,9 +1089,6 @@ public sealed partial class WhatsAppManualOperations : ControllerBase
             .AsNoTracking()
             .AnyAsync(x => x.BranchId == branchId && x.IsActive && x.IsVerified, cancellationToken);
     }
-
-    internal int QuickReplyBranchId(WhatsAppConversation conversation) =>
-        conversation.ChannelSettingId.HasValue ? _branchContext.RequireBranch() : conversation.BranchId;
 
     public async Task<bool> CanAccessConversationAsync(WhatsAppConversation conversation, CancellationToken cancellationToken)
     {

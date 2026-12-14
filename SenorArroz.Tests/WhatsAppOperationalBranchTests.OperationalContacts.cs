@@ -96,14 +96,37 @@ public sealed partial class WhatsAppOperationalBranchTests
         await VerifyQuickOperationalInboxAsync(db);
     }
 
-    [Fact]
-    public async Task Cashier_can_preview_and_send_a_quoted_quick_reply_from_their_work_branch()
+    [Theory]
+    [InlineData(null)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Cashier_can_preview_and_send_a_quoted_quick_reply_from_their_work_branch(bool? receiverDispatches)
     {
         await using var db = CreateDb();
         await SeedCentralConversationAsync(db, 2, 7);
         var now = DateTime.UtcNow;
         var conversation = await db.WhatsAppConversations.SingleAsync();
         conversation.LastCustomerMessageAt = now;
+        WhatsAppBranchAssistance? agreement = null;
+        var phoneNumberId = "phone";
+        if (receiverDispatches is bool dispatches)
+        {
+            phoneNumberId = "assisted-line";
+            conversation.ChannelSettingId = null;
+            conversation.OperationalBranchId = null;
+            conversation.BranchLineId = 42;
+            db.WhatsAppBranchSettings.Add(new WhatsAppBranchSetting
+            {
+                Id = 42, TenantId = conversation.TenantId, BranchId = conversation.BranchId,
+                PhoneNumberId = phoneNumberId, AccessToken = "token", CoexistenceEnabled = true, IsActive = true, IsVerified = true
+            });
+            agreement = new WhatsAppBranchAssistance
+            {
+                TenantId = conversation.TenantId, SourceBranchId = conversation.BranchId, ReceivingBranchId = 2,
+                BranchLineId = 42, Status = "active", ReceiverDispatches = dispatches
+            };
+            db.WhatsAppBranchAssistances.Add(agreement);
+        }
         db.AddRange(
             new WhatsAppQuickReply { Id = 20, BranchId = 2, Shortcut = "recibido", MessageTemplate = "Listo, recibido." },
             new WhatsAppQuickReply { Id = 21, BranchId = 1, Shortcut = "recibido", MessageTemplate = "Respuesta de otra sucursal." },
@@ -111,19 +134,27 @@ public sealed partial class WhatsAppOperationalBranchTests
                 Direction = WhatsAppMessageDirection.Inbound, Status = WhatsAppMessageStatus.Received, Timestamp = now });
         await db.SaveChangesAsync();
         var cloud = new Mock<IWhatsAppCloudClient>(MockBehavior.Strict);
-        cloud.Setup(c => c.SendTextReplyAsync("phone", "token", It.IsAny<string>(), "Listo, recibido.", "wamid.question", It.IsAny<CancellationToken>()))
+        cloud.Setup(c => c.SendTextReplyAsync(phoneNumberId, "token", It.IsAny<string>(), "Listo, recibido.", "wamid.question", It.IsAny<CancellationToken>()))
             .ReturnsAsync(new WhatsAppCloudSendResult(true, "wamid.answer", null));
         var controller = CreateController(db, branchId: 2, cloud: cloud.Object);
 
         Assert.IsType<OkObjectResult>(await controller.PreviewQuickReply(11, 20, new(null, null), default));
         Assert.IsType<NotFoundResult>(await controller.PreviewQuickReply(11, 21, new(null, null), default));
+        Assert.IsType<NotFoundObjectResult>((await controller.SendQuickReply(11, new() { QuickReplyId = 21 }, default)).Result);
         var invalidQuote = await controller.SendQuickReply(11, new() { QuickReplyId = 20, ReplyToMessageId = 999 }, default);
         Assert.IsType<BadRequestObjectResult>(invalidQuote.Result);
         var sent = await controller.SendQuickReply(11, new() { QuickReplyId = 20, ReplyToMessageId = 22 }, default);
         var message = Assert.IsType<ApiResponse<WhatsAppMessageDto>>(Assert.IsType<OkObjectResult>(sent.Result).Value).Data!;
         Assert.Equal("wamid.question", message.ReplyToWhatsAppMessageId);
         Assert.Equal(1, (await db.WhatsAppQuickReplies.FindAsync(20))!.UsageCount);
-        cloud.Verify(c => c.SendTextReplyAsync("phone", "token", It.IsAny<string>(), "Listo, recibido.", "wamid.question", It.IsAny<CancellationToken>()), Times.Once);
+        if (agreement is not null)
+        {
+            agreement.Status = "ended";
+            await db.SaveChangesAsync();
+            Assert.IsType<ForbidResult>(await controller.PreviewQuickReply(11, 20, new(null, null), default));
+            Assert.IsType<ForbidResult>((await controller.SendQuickReply(11, new() { QuickReplyId = 20 }, default)).Result);
+        }
+        cloud.Verify(c => c.SendTextReplyAsync(phoneNumberId, "token", It.IsAny<string>(), "Listo, recibido.", "wamid.question", It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]

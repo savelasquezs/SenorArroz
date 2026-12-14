@@ -69,6 +69,65 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
     [Trait("Category", "PostgreSqlIntegration")]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task Queued_quick_reply_uses_the_work_branch_while_assistance_is_active(bool endBeforeSend)
+    {
+        using var tenant = _tenant.BeginTenantScope(1);
+        await using var db = Db();
+        await SeedManualAsync(db);
+        var conversation = await db.WhatsAppConversations.SingleAsync();
+        conversation.ChannelSettingId = null;
+        conversation.OperationalBranchId = null;
+        conversation.BranchId = 2;
+        conversation.BranchLineId = 42;
+        db.WhatsAppBranchSettings.Add(new WhatsAppBranchSetting
+        {
+            Id = 42, BranchId = 2, PhoneNumberId = "assisted", AccessToken = "local-assisted-token",
+            IsActive = true, IsVerified = true, CoexistenceEnabled = true
+        });
+        var agreement = new WhatsAppBranchAssistance
+        {
+            SourceBranchId = 2, ReceivingBranchId = 1, BranchLineId = 42,
+            RequestedById = 7, Status = "active", ReceiverDispatches = true
+        };
+        db.WhatsAppBranchAssistances.Add(agreement);
+        db.WhatsAppQuickReplies.Add(new WhatsAppQuickReply
+        {
+            Id = 20, BranchId = 1, Shortcut = "recibido", MessageTemplate = "Pedido recibido."
+        });
+        await db.SaveChangesAsync();
+
+        var (queue, cloud, _, http) = ManualQueue(db);
+        cloud.Setup(x => x.SendTextMessageAsync("assisted", "local-assisted-token", "573000000001",
+                "Pedido recibido.", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new WhatsAppCloudSendResult(true, "wamid.assisted-reply", null));
+        var accepted = await queue.EnqueueAsync<WhatsAppMessageDto>("send-quick-reply", conversation.Id,
+            JsonSerializer.SerializeToElement(new SendWhatsAppQuickReplyDto { QuickReplyId = 20 }), http.HttpContext!.Request, default);
+        Assert.Equal(202, Assert.IsType<ObjectResult>(accepted.Result).StatusCode);
+        if (endBeforeSend)
+        {
+            agreement.Status = "ended";
+            await db.SaveChangesAsync();
+        }
+
+        var job = Assert.IsType<WhatsAppWebhookEvent>(await Store(db).ClaimAsync(default, manualOnly: true));
+        await ExecuteManualWorkerAsync(queue, job, db);
+        Assert.True(await Store(db).FinishAsync(job, true, default));
+        var persisted = await db.WhatsAppWebhookEvents.AsNoTracking().SingleAsync(x => x.Id == job.Id);
+        var result = JsonSerializer.Deserialize<WhatsAppManualWorkQueue.Result>(
+            _protector.Unprotect(persisted.ProtectedResult!), new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        Assert.Equal(endBeforeSend ? 409 : 200, result.StatusCode);
+        if (endBeforeSend)
+            Assert.IsType<NotFoundResult>(await queue.GetResultAsync(job.Id, default));
+        Assert.Equal(endBeforeSend ? 0 : 1, (await db.WhatsAppQuickReplies.SingleAsync()).UsageCount);
+        cloud.Verify(x => x.SendTextMessageAsync("assisted", "local-assisted-token", "573000000001",
+            "Pedido recibido.", It.IsAny<CancellationToken>()), endBeforeSend ? Times.Never() : Times.Once());
+        cloud.VerifyNoOtherCalls();
+    }
+
+    [PostgreSqlIntegrationTheory]
+    [Trait("Category", "PostgreSqlIntegration")]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task Incoming_and_manual_work_share_conversation_order_and_exclusion(bool incomingFirst)
     {
         using var tenant = _tenant.BeginTenantScope(1);
