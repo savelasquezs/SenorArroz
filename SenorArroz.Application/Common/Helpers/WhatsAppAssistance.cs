@@ -52,18 +52,23 @@ public static class WhatsAppAssistance
             CoexistenceEnabled = line.CoexistenceEnabled
         };
 
-    public static IQueryable<Order> AccessibleOrders(IApplicationDbContext db, int tenantId, int receivingBranchId,
-        int[]? agreementIds = null)
+    private static IQueryable<WhatsAppConversation> AssistedChats(IApplicationDbContext db, int tenantId, int receivingBranchId,
+        int[]? agreementIds)
     {
         var lines = IncomingLines(db, tenantId, receivingBranchId);
         if (agreementIds is not null)
             lines = lines.Where(line => agreementIds.Contains(line.AgreementId));
 
-        var sharedChats = from line in lines
-                          join chat in db.WhatsAppConversations on line.BranchId equals chat.BranchId
-                          where chat.TenantId == tenantId && chat.ChannelSettingId == null
-                              && (chat.BranchLineId == line.LineId || chat.BranchLineId == null && !line.CoexistenceEnabled)
-                          select new { chat.Id, chat.BranchId };
+        return from line in lines
+               join chat in db.WhatsAppConversations on line.BranchId equals chat.BranchId
+               where chat.TenantId == tenantId && chat.ChannelSettingId == null
+                   && (chat.BranchLineId == line.LineId || chat.BranchLineId == null && !line.CoexistenceEnabled)
+               select chat;
+    }
+
+    public static IQueryable<Order> AccessibleOrders(IApplicationDbContext db, int tenantId, int receivingBranchId)
+    {
+        var sharedChats = AssistedChats(db, tenantId, receivingBranchId, null);
         var sharedSessions = from chat in sharedChats
                              join session in db.WhatsAppCommerceSessions on chat.Id equals session.ConversationId
                              where session.TenantId == tenantId
@@ -74,6 +79,24 @@ public static class WhatsAppAssistance
                 && sharedChats.Any(chat => chat.BranchId == order.BranchId && chat.Id == order.WhatsAppConversationId)
                 || order.WhatsAppConversationId == null
                 && sharedSessions.Any(session => session.BranchId == order.BranchId && session.OrderId == order.Id)));
+    }
+
+    public static IQueryable<int> AccessibleOrderIds(IApplicationDbContext db, IQueryable<Order> candidates,
+        int tenantId, int receivingBranchId, int[] agreementIds)
+    {
+        var chats = AssistedChats(db, tenantId, receivingBranchId, agreementIds);
+        var orders = candidates.Where(o => o.TenantId == tenantId && o.BranchId != receivingBranchId);
+        var direct = from order in orders
+                     join chat in chats on new { Id = order.WhatsAppConversationId, order.BranchId }
+                         equals new { Id = (int?)chat.Id, chat.BranchId }
+                     select order.Id;
+        var legacy = from order in orders.Where(o => o.WhatsAppConversationId == null)
+                     join session in db.WhatsAppCommerceSessions.Where(s => s.TenantId == tenantId)
+                         on (int?)order.Id equals session.OrderId
+                     join chat in chats on new { Id = session.ConversationId, order.BranchId }
+                         equals new { chat.Id, chat.BranchId }
+                     select order.Id;
+        return direct.Union(legacy);
     }
 
     public static async Task<int[]> BranchesForChatAsync(IApplicationDbContext db, WhatsAppConversation conversation, CancellationToken ct)

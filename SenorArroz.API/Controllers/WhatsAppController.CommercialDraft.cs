@@ -99,10 +99,10 @@ public partial class WhatsAppController
             var agreementIds = await incoming.Select(line => line.AgreementId).ToArrayAsync(ct);
             if (agreementIds.Length == 0) return local;
 
-            var assisted = WhatsAppAssistance.AccessibleOrders(_db, TenantId, branchId, agreementIds)
-                .Where(o => o.OriginBranchId != branchId);
-            var orderIds = await CommercialOrderReservationStates(assisted).Where(assistedCandidates)
-                .Select(x => x.Order.Id).TagWith("WhatsApp assisted order IDs").ToArrayAsync(ct);
+            var candidates = CommercialOrderReservationStates(orders.Where(o => o.OriginBranchId != branchId))
+                .Where(assistedCandidates).Select(x => x.Order);
+            var orderIds = await WhatsAppAssistance.AccessibleOrderIds(_db, candidates, TenantId, branchId, agreementIds)
+                .TagWith("WhatsApp assisted order IDs").ToArrayAsync(ct);
             if (orderIds.Length == 0) return local;
 
             var current = incoming.Where(line => agreementIds.Contains(line.AgreementId));

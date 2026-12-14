@@ -17,3 +17,5 @@ El 14 de diciembre de 2026, a las 2:27 p. m. de Bogotá, Santander aceptó la as
 La bandeja resuelve los IDs de pedidos asistidos una vez por solicitud. El resumen consulta los pedidos del día y la lista también incluye reservas pendientes. Cada consulta verifica la vigencia de la línea compartida. El detalle usa el mismo criterio de fecha y cliente que la consulta original.
 
 Las etiquetas y los contadores agrupan los pedidos del día por conversación y cliente y los comparan con la fecha de corte de cada conversación. La última sesión comercial se consulta una vez por chat.
+
+Después de ese cambio, los tres endpoints aún compartían una consulta de pedidos que PostgreSQL compilaba con JIT. En un análisis de solo lectura sobre producción esa consulta tardó 1,62 s con JIT y 4 ms sin JIT en la sesión de diagnóstico. Los lotes usan ahora uniones por el vínculo directo y por el vínculo histórico de sesión para que el plan se mantenga bajo el umbral de compilación.
