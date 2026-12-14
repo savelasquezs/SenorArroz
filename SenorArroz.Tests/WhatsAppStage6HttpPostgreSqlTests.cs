@@ -538,6 +538,11 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
                 ConversationId = 12, BranchId = 2, OrderId = id, IdempotencyKey = $"assisted-{id}",
                 FlowTokenHash = $"assisted-{id}", Status = "completed"
             }));
+            db.WhatsAppCommerceSessions.Add(new WhatsAppCommerceSession
+            {
+                ConversationId = 12, BranchId = 2, OrderId = 93, IdempotencyKey = "assisted-legacy-retry",
+                FlowTokenHash = "assisted-legacy-retry", Status = "completed"
+            });
             await db.SaveChangesAsync();
         }
 
@@ -577,7 +582,9 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
         Assert.Contains(13, taken);
         Assert.DoesNotContain(14, taken);
         Assert.Equal(0, (await Read("inbox-summary")).GetProperty("free").GetProperty("pendingOrders").GetInt32());
-        Assert.Single(commands, sql => sql.Contains("WhatsApp assisted order IDs"));
+        var lookup = Assert.Single(commands, sql => sql.Contains("WhatsApp assisted order IDs"));
+        Assert.Contains("UNION", lookup);
+        Assert.DoesNotContain("EXISTS", lookup);
         Assert.Contains(commands, sql => sql.Contains("GROUP BY") && sql.Contains("= ANY (@__orderIds"));
         Assert.Equal(new[] { 92 }, (await Read("conversations/12/commercial-orders/today")).EnumerateArray()
             .Select(order => order.GetProperty("orderId").GetInt32()).ToArray());
