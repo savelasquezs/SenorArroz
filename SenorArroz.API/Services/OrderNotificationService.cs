@@ -58,13 +58,18 @@ public class OrderNotificationService : IOrderNotificationService
                 _logger.LogWarning(ex, "Could not load the WhatsApp context for order {OrderId}", orderId);
             }
         }
-        await _hubContext.Clients.Groups(groups).SendAsync("OrderManagementChanged", new
-        {
-            orderId, branchId, originBranchId, managementVersion = version,
-            conversationId = whatsapp.ConversationId,
-            customerId = whatsapp.CustomerId,
-            isReservation = whatsapp.IsReservation
-        });
+        await Task.WhenAll(
+            _hubContext.Clients.Groups(groups).SendAsync("OrderManagementChanged", new
+            {
+                orderId, branchId, originBranchId, managementVersion = version,
+                conversationId = whatsapp.ConversationId,
+                customerId = whatsapp.CustomerId,
+                isReservation = whatsapp.IsReservation
+            }),
+            _hubContext.Clients.Group(Group(branchId, "Kitchen")).SendAsync("KitchenOrderChanged", new
+            {
+                orderId, branchId, managementVersion = version
+            }));
         if (_whatsApp is not null && whatsapp.ConversationId is int conversationId)
             await _whatsApp.NotifyInboxConversationChangedAsync(conversationId);
     }

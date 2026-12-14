@@ -1,6 +1,9 @@
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
+using SenorArroz.API.Hubs;
+using SenorArroz.API.Services;
 using SenorArroz.Application.Common.Behaviors;
 using SenorArroz.Application.Common.Helpers;
 using SenorArroz.Application.Common.Interfaces;
@@ -63,6 +66,44 @@ public sealed class RemoteOrderManagementTests
     [InlineData("Deliveryman")]
     public void Operational_roles_do_not_get_remote_privileges(string role) =>
         Assert.ThrowsAny<Exception>(() => OrderAccessRules.EnsureAccess(Remote(), new Actor(role), new TestBranchContext(1)));
+
+    [Fact]
+    public async Task Management_updates_send_kitchen_only_the_destination_and_order_version()
+    {
+        await using var db = Db();
+        var hub = new Mock<IHubContext<OrderHub>>();
+        var clients = new Mock<IHubClients>(MockBehavior.Strict);
+        var kitchen = new Mock<IClientProxy>();
+        var admin = new Mock<IClientProxy>();
+        var destination = TenantRealtimeGroups.BranchRole(1, 2, "Kitchen");
+        clients.Setup(c => c.Group(destination)).Returns(kitchen.Object);
+        clients.Setup(c => c.Groups(It.Is<IReadOnlyList<string>>(groups =>
+            groups.SequenceEqual(new[]
+            {
+                TenantRealtimeGroups.BranchRole(1, 2, "Admin"),
+                TenantRealtimeGroups.BranchRole(1, 1, "Admin")
+            })))).Returns(admin.Object);
+        hub.SetupGet(h => h.Clients).Returns(clients.Object);
+        object? payload = null;
+        kitchen.Setup(c => c.SendCoreAsync("KitchenOrderChanged", It.IsAny<object[]>(), It.IsAny<CancellationToken>()))
+            .Callback<string, object[], CancellationToken>((_, args, _) => payload = Assert.Single(args))
+            .Returns(Task.CompletedTask);
+        admin.Setup(c => c.SendCoreAsync("OrderManagementChanged", It.IsAny<object[]>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+        var notifications = new OrderNotificationService(hub.Object, Mock.Of<IFcmPushService>(),
+            Mock.Of<IFreeDeliverymanFcmTokenResolver>(), TestTenantContext.Default, db,
+            NullLogger<OrderNotificationService>.Instance);
+
+        await notifications.NotifyOrderManagementChanged(10, 2, 1, 6);
+
+        Assert.NotNull(payload);
+        using var document = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(payload));
+        var data = document.RootElement;
+        Assert.Equal(3, data.EnumerateObject().Count());
+        Assert.Equal(10, data.GetProperty("orderId").GetInt32());
+        Assert.Equal(2, data.GetProperty("branchId").GetInt32());
+        Assert.Equal(6, data.GetProperty("managementVersion").GetInt64());
+    }
 
     [Fact]
     public void Tenant_boundary_wins_even_for_superadmin()
