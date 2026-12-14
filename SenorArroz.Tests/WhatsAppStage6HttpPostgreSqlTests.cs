@@ -501,6 +501,84 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
 
     [PostgreSqlIntegrationFact]
     [Trait("Category", "PostgreSqlIntegration")]
+    public async Task Inbox_keeps_reservations_and_order_labels_scoped_to_the_active_assisted_line()
+    {
+        _clock.UtcNow = new DateTime(2026, 12, 13, 16, 0, 0, DateTimeKind.Utc);
+        using (var tenant = _tenant.BeginTenantScope(1))
+        {
+            await using var db = Db();
+            await SeedManualAsync(db);
+            db.WhatsAppBranchSettings.AddRange(
+                new WhatsAppBranchSetting { Id = 41, BranchId = 2, PhoneNumberId = "shared", IsActive = true,
+                    IsVerified = true, CoexistenceEnabled = true },
+                new WhatsAppBranchSetting { Id = 42, BranchId = 2, PhoneNumberId = "private", IsActive = true,
+                    IsVerified = true });
+            db.WhatsAppBranchAssistances.Add(new WhatsAppBranchAssistance
+            {
+                Id = 51, SourceBranchId = 2, ReceivingBranchId = 1, BranchLineId = 41, RequestedById = 7
+            });
+            db.WhatsAppConversations.AddRange(new[] { 12, 13, 14 }.Select(id => new WhatsAppConversation
+            {
+                Id = id, BranchId = 2, BranchLineId = id == 14 ? 42 : 41,
+                PhoneNumber = $"5730000000{id}", LastCustomerMessageAt = _clock.UtcNow
+            }));
+            db.Orders.AddRange(new[] { 92, 93, 94, 95 }.Select(id => new Order
+            {
+                Id = id, BranchId = 2, OriginBranchId = id == 95 ? 1 : null,
+                WhatsAppConversationId = id switch { 92 => 12, 94 => 14, 95 => 13, _ => null },
+                TakenById = 7, Type = OrderType.Reservation, Status = OrderStatus.Taken,
+                PrepareAt = _clock.UtcNow, ReservedFor = _clock.UtcNow.AddHours(1)
+            }));
+            db.WhatsAppCommerceSessions.AddRange(new[] { 93, 94 }.Select(id => new WhatsAppCommerceSession
+            {
+                ConversationId = 12, BranchId = 2, OrderId = id, IdempotencyKey = $"assisted-{id}",
+                FlowTokenHash = $"assisted-{id}", Status = "completed"
+            }));
+            await db.SaveChangesAsync();
+        }
+
+        await using var app = await Stage6HttpAsync();
+        using var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Add("X-Test-Actor", "7");
+        async Task<JsonElement> Read(string route)
+        {
+            using var response = await client.GetAsync($"/api/whatsapp/{route}");
+            response.EnsureSuccessStatusCode();
+            using var payload = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            return payload.RootElement.GetProperty("data").Clone();
+        }
+
+        async Task<int[]> Reservations() => (await Read("conversations/page?label=reservation"))
+            .GetProperty("items").EnumerateArray().Select(row => row.GetProperty("id").GetInt32()).Order().ToArray();
+
+        async Task ChangeStatus(string status)
+        {
+            using var tenant = _tenant.BeginTenantScope(1);
+            await using var db = Db();
+            var agreement = await db.WhatsAppBranchAssistances.SingleAsync();
+            agreement.Status = status;
+            await db.SaveChangesAsync();
+        }
+
+        Assert.Empty(await Reservations());
+        await ChangeStatus("active");
+        Assert.Equal(new[] { 12, 13 }, await Reservations());
+        var taken = (await Read("conversations/page?label=taken")).GetProperty("items").EnumerateArray()
+            .Select(row => row.GetProperty("id").GetInt32()).Order().ToArray();
+        Assert.Contains(12, taken);
+        Assert.Contains(13, taken);
+        Assert.DoesNotContain(14, taken);
+        Assert.Equal(0, (await Read("inbox-summary")).GetProperty("free").GetProperty("pendingOrders").GetInt32());
+        Assert.Equal(new[] { 92, 93 }, (await Read("conversations/12/commercial-orders/today")).EnumerateArray()
+            .Select(order => order.GetProperty("orderId").GetInt32()).Order().ToArray());
+        Assert.Equal(new[] { 95 }, (await Read("conversations/13/commercial-orders/today")).EnumerateArray()
+            .Select(order => order.GetProperty("orderId").GetInt32()).ToArray());
+        await ChangeStatus("ended");
+        Assert.Empty(await Reservations());
+    }
+
+    [PostgreSqlIntegrationFact]
+    [Trait("Category", "PostgreSqlIntegration")]
     public async Task Chat_matches_unique_username_and_finds_pos_orders_and_delivered_reservations_from_today()
     {
         _clock.UtcNow = new DateTime(2026, 11, 19, 2, 0, 0, DateTimeKind.Utc);

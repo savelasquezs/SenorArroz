@@ -33,18 +33,25 @@ public static class WhatsAppAssistance
 
     public static IQueryable<Order> AccessibleOrders(IApplicationDbContext db, int tenantId, int receivingBranchId)
     {
-        var agreements = Active(db, tenantId).Where(a => a.ReceivingBranchId == receivingBranchId);
-        var lines = db.WhatsAppBranchSettings.AsNoTracking().Where(l => l.TenantId == tenantId && l.IsActive && l.IsVerified);
-        var chats = db.WhatsAppConversations.AsNoTracking().Where(c => c.TenantId == tenantId && c.ChannelSettingId == null);
+        var sharedChats = from agreement in Active(db, tenantId)
+                          where agreement.ReceivingBranchId == receivingBranchId
+                          join line in db.WhatsAppBranchSettings on agreement.BranchLineId equals line.Id
+                          where line.TenantId == tenantId && line.BranchId == agreement.SourceBranchId
+                              && line.IsActive && line.IsVerified
+                          join chat in db.WhatsAppConversations on line.BranchId equals chat.BranchId
+                          where chat.TenantId == tenantId && chat.ChannelSettingId == null
+                              && (chat.BranchLineId == line.Id || chat.BranchLineId == null && !line.CoexistenceEnabled)
+                          select new { chat.Id, chat.BranchId };
+        var sharedSessions = from chat in sharedChats
+                             join session in db.WhatsAppCommerceSessions on chat.Id equals session.ConversationId
+                             where session.TenantId == tenantId
+                             select new { session.OrderId, chat.BranchId };
 
-        return db.Orders.AsNoTracking().Where(o => o.TenantId == tenantId && o.BranchId != receivingBranchId
-            && agreements.Any(a => a.SourceBranchId == o.BranchId
-                && lines.Any(l => l.Id == a.BranchLineId && l.BranchId == a.SourceBranchId
-                    && chats.Any(c => c.BranchId == l.BranchId
-                        && (c.BranchLineId == l.Id || c.BranchLineId == null && !l.CoexistenceEnabled)
-                        && (o.WhatsAppConversationId == c.Id || o.WhatsAppConversationId == null
-                            && db.WhatsAppCommerceSessions.Any(s => s.TenantId == tenantId
-                                && s.ConversationId == c.Id && s.OrderId == o.Id))))));
+        return db.Orders.AsNoTracking().Where(order => order.TenantId == tenantId && order.BranchId != receivingBranchId
+            && (order.WhatsAppConversationId != null
+                && sharedChats.Any(chat => chat.BranchId == order.BranchId && chat.Id == order.WhatsAppConversationId)
+                || order.WhatsAppConversationId == null
+                && sharedSessions.Any(session => session.BranchId == order.BranchId && session.OrderId == order.Id)));
     }
 
     public static async Task<int[]> BranchesForChatAsync(IApplicationDbContext db, WhatsAppConversation conversation, CancellationToken ct)

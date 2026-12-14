@@ -119,7 +119,8 @@ public partial class WhatsAppController
         var linkedIds = _db.WhatsAppCommerceSessions.Where(s => s.ConversationId == conversation.Id).Select(s => s.OrderId);
         var from = ColombiaTimeHelper.ConvertColombiaToUtc(days.Min().ToDateTime(TimeOnly.MinValue));
         var until = ColombiaTimeHelper.ConvertColombiaToUtc(days.Max().ToDateTime(TimeOnly.MaxValue));
-        var candidates = await CommercialOrderReservationStates()
+        var commercialOrders = await GetAccessibleCommercialOrdersAsync(ct);
+        var candidates = await CommercialOrderReservationStates(commercialOrders)
             .Where(x => x.IsPendingReservation && x.Order.ReservedFor >= from && x.Order.ReservedFor <= until
                 && (x.Order.WhatsAppConversationId == conversation.Id || linkedIds.Contains(x.Order.Id)
                     || (customerId != null && x.Order.CustomerId == customerId)))

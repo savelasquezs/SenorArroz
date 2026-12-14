@@ -73,9 +73,10 @@ public partial class WhatsAppController
 
         if (request.UnreadOnly == true)
             query = query.Where(x => x.UnreadCount > 0);
+        var commercialOrders = await GetAccessibleCommercialOrdersAsync(cancellationToken);
         if (!string.IsNullOrEmpty(request.Label))
         {
-            var state = InboxLabelStates(query, day);
+            var state = InboxLabelStates(query, commercialOrders, day);
             switch (request.Label)
             {
                 case SupplierLabel: query = query.Where(x => x.IsSupplier); break;
@@ -133,7 +134,7 @@ public partial class WhatsAppController
         HashSet<int>? reservedChatIds = null;
         if (request.Label == ReservationLabel)
         {
-            reservedChatIds = await PendingReservationChatIdsAsync(query, cancellationToken);
+            reservedChatIds = await PendingReservationChatIdsAsync(query, commercialOrders, cancellationToken);
             var matchingReservationIds = reservedChatIds.ToArray();
             query = query.Where(x => matchingReservationIds.Contains(x.Id));
         }
@@ -174,7 +175,7 @@ public partial class WhatsAppController
             dto.AttentionReason = WhatsAppAiDiagnosticsMapper.SanitizeTechnicalDetail(dto.AttentionReason);
             return dto;
         }).ToArray();
-        await EnrichInboxLabelsAsync(items, day, cancellationToken, reservedChatIds);
+        await EnrichInboxLabelsAsync(items, commercialOrders, day, cancellationToken, reservedChatIds);
         var last = page.LastOrDefault();
         var next = more && last is not null ? Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(
             new InboxCursor(scope, DateTime.SpecifyKind(last.Activity, DateTimeKind.Utc), last.Id))) : null;

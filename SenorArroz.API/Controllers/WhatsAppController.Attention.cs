@@ -45,7 +45,8 @@ public partial class WhatsAppController
         if (!await CanAccessConversationAsync(conversation, ct)) return Forbid();
         var dto = ToConversationDto(conversation, conversation.AssignedUser?.Name);
         await EnrichCommercialSummariesAsync([dto], ct);
-        await EnrichInboxLabelsAsync([dto], InboxDayStart(), ct);
+        var commercialOrders = await GetAccessibleCommercialOrdersAsync(ct);
+        await EnrichInboxLabelsAsync([dto], commercialOrders, InboxDayStart(), ct);
         return Ok(ApiResponse<WhatsAppConversationDto>.SuccessResponse(dto));
     }
 
