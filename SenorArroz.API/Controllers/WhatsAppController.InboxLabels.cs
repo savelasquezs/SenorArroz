@@ -41,6 +41,15 @@ public partial class WhatsAppController
 
     private DateTime InboxDayStart() => ColombiaTimeHelper.GetTodayStartInUtcFromUtc(_clock.UtcNow);
 
+    private Task<IQueryable<Order>> GetInboxCommercialOrdersAsync(DateTime day, CancellationToken ct, bool includeReservations = true)
+    {
+        var end = day.AddDays(1);
+        return GetAccessibleCommercialOrdersAsync(x =>
+            (x.Order.PrepareAt ?? x.Order.CreatedAt) >= day && (x.Order.PrepareAt ?? x.Order.CreatedAt) < end
+                && x.Order.Status != OrderStatus.Cancelled && x.Order.Status != OrderStatus.AwaitingPayment
+            || includeReservations && x.IsPendingReservation, ct);
+    }
+
     private IQueryable<WhatsAppConversation> ScopedInbox(IQueryable<WhatsAppConversation> query, int? branchId, bool unroutedOnly)
     {
         if (branchId.HasValue) query = query.Where(x => x.ChannelSettingId == null
@@ -305,8 +314,9 @@ public partial class WhatsAppController
         if (branchId.HasValue && !Roles.IsSuperadmin(_currentUser.Role) && branchId != _currentUser.BranchId) return Forbid();
         var scoped = ScopedInbox(GetAccessibleConversationsQuery().Where(x => x.Status != WhatsAppConversationStatus.Archived), branchId, unroutedOnly);
         var actorId = _currentUser.Id;
-        var commercialOrders = await GetAccessibleCommercialOrdersAsync(ct);
-        var counts = await InboxLabelStates(scoped, commercialOrders, InboxDayStart())
+        var day = InboxDayStart();
+        var commercialOrders = await GetInboxCommercialOrdersAsync(day, ct, includeReservations: false);
+        var counts = await InboxLabelStates(scoped, commercialOrders, day)
             .GroupBy(x => x.Conversation.AttentionMode == WhatsAppAttentionMode.Closed ? "closed"
                 : x.Conversation.AssignedUserId == null ? "free"
                 : x.Conversation.AssignedUserId == actorId ? "mine" : "team")
@@ -329,7 +339,8 @@ public partial class WhatsAppController
         var chat = await _db.WhatsAppConversations.SingleAsync(x => x.Id == conversationId, ct);
         if (Roles.IsCashier(_currentUser.Role) && (chat.AttentionMode == WhatsAppAttentionMode.Closed
             || chat.AssignedUserId is int assigned && assigned != _currentUser.Id)) return Forbid();
-        var commercialOrders = await GetAccessibleCommercialOrdersAsync(ct);
+        var day = InboxDayStart();
+        var commercialOrders = await GetInboxCommercialOrdersAsync(day, ct);
         if (custom)
         {
             if (!await _db.WhatsAppInboxLabels.AnyAsync(x => x.Id == labelId, ct)) return NotFound();
@@ -344,7 +355,7 @@ public partial class WhatsAppController
         if (key == PendingLabel)
         {
             if (!request.Applied) chat.PendingOrderMarkedAt = null;
-            else if (!await InboxLabelStates(_db.WhatsAppConversations.Where(x => x.Id == conversationId), commercialOrders, InboxDayStart())
+            else if (!await InboxLabelStates(_db.WhatsAppConversations.Where(x => x.Id == conversationId), commercialOrders, day)
                 .Select(x => x.Pending).SingleAsync(ct))
                 chat.PendingOrderMarkedAt = _clock.UtcNow;
         }
@@ -361,7 +372,7 @@ public partial class WhatsAppController
             await transaction.DisposeAsync();
         }
         var dto = ToConversationDto(chat);
-        await EnrichInboxLabelsAsync([dto], commercialOrders, InboxDayStart(), ct);
+        await EnrichInboxLabelsAsync([dto], commercialOrders, day, ct);
         await PublishInboxChangeAsync(() => _whatsAppNotificationService.NotifyInboxConversationChangedAsync(chat.Id, ct));
         return Ok(ApiResponse<IReadOnlyList<string>>.SuccessResponse(dto.Labels ?? []));
     }

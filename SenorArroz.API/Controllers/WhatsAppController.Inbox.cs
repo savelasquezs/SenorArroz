@@ -73,7 +73,7 @@ public partial class WhatsAppController
 
         if (request.UnreadOnly == true)
             query = query.Where(x => x.UnreadCount > 0);
-        var commercialOrders = await GetAccessibleCommercialOrdersAsync(cancellationToken);
+        var commercialOrders = await GetInboxCommercialOrdersAsync(day, cancellationToken);
         if (!string.IsNullOrEmpty(request.Label))
         {
             var state = InboxLabelStates(query, commercialOrders, day);

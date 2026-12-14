@@ -1,4 +1,5 @@
 using System.Data;
+using System.Linq.Expressions;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -58,12 +59,14 @@ public partial class WhatsAppController
         var linkedIds = _db.WhatsAppCommerceSessions.Where(s => s.ConversationId == conversationId).Select(s => s.OrderId);
         var today = InboxDayStart();
         var tomorrow = today.AddDays(1);
-        var commercialOrders = await GetAccessibleCommercialOrdersAsync(ct);
-        var orders = await CommercialOrderReservationStates(commercialOrders)
-            .Where(x => (x.Order.PrepareAt ?? x.Order.CreatedAt) >= today && (x.Order.PrepareAt ?? x.Order.CreatedAt) < tomorrow
+        Expression<Func<CommercialOrderReservationState, bool>> matches = x =>
+            ((x.Order.PrepareAt ?? x.Order.CreatedAt) >= today && (x.Order.PrepareAt ?? x.Order.CreatedAt) < tomorrow
                 || (includePendingReservations && x.IsPendingReservation))
-            .Where(x => x.Order.WhatsAppConversationId == conversationId || linkedIds.Contains(x.Order.Id)
-                || (customerId != null && x.Order.CustomerId == customerId))
+            && (x.Order.WhatsAppConversationId == conversationId || linkedIds.Contains(x.Order.Id)
+                || (customerId != null && x.Order.CustomerId == customerId));
+        var commercialOrders = await GetAccessibleCommercialOrdersAsync(matches, ct);
+        var orders = await CommercialOrderReservationStates(commercialOrders)
+            .Where(matches)
             .OrderByDescending(x => x.Order.PrepareAt ?? x.Order.CreatedAt).ThenByDescending(x => x.Order.Id)
             .Select(x => new WhatsAppCommercialOrderDto(x.Order.Id, x.Order.PrepareAt ?? x.Order.CreatedAt, x.Order.Status,
                 x.IsPendingReservation, x.Order.ReservedFor)).ToListAsync(ct);
@@ -84,19 +87,27 @@ public partial class WhatsAppController
                 && o.Status != OrderStatus.Delivered && o.Status != OrderStatus.Cancelled
         });
 
-    private async Task<IQueryable<Order>> GetAccessibleCommercialOrdersAsync(CancellationToken ct)
+    private async Task<IQueryable<Order>> GetAccessibleCommercialOrdersAsync(
+        Expression<Func<CommercialOrderReservationState, bool>> assistedCandidates, CancellationToken ct)
     {
         var orders = _db.Orders.AsNoTracking();
         var branch = _branchContext.EffectiveBranchId;
         if (branch is int branchId)
         {
             var local = orders.Where(o => o.BranchId == branchId || o.OriginBranchId == branchId);
-            if (!await WhatsAppAssistance.Active(_db, TenantId).AnyAsync(a => a.ReceivingBranchId == branchId, ct))
-                return local;
+            var incoming = WhatsAppAssistance.IncomingLines(_db, TenantId, branchId);
+            var agreementIds = await incoming.Select(line => line.AgreementId).ToArrayAsync(ct);
+            if (agreementIds.Length == 0) return local;
 
-            var assisted = WhatsAppAssistance.AccessibleOrders(_db, TenantId, branchId)
+            var assisted = WhatsAppAssistance.AccessibleOrders(_db, TenantId, branchId, agreementIds)
                 .Where(o => o.OriginBranchId != branchId);
-            return local.Concat(assisted);
+            var orderIds = await CommercialOrderReservationStates(assisted).Where(assistedCandidates)
+                .Select(x => x.Order.Id).TagWith("WhatsApp assisted order IDs").ToArrayAsync(ct);
+            if (orderIds.Length == 0) return local;
+
+            var current = incoming.Where(line => agreementIds.Contains(line.AgreementId));
+            return orders.Where(o => o.BranchId == branchId || o.OriginBranchId == branchId
+                || orderIds.Contains(o.Id) && current.Any(line => line.BranchId == o.BranchId));
         }
         return Roles.IsSuperadmin(_currentUser.Role) ? orders : orders.Where(_ => false);
     }
