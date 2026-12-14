@@ -39,6 +39,8 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
             await seed.SaveChangesAsync();
         }
         var commands = new List<string>();
+        static bool IsAssistanceLookup(string sql) => sql.Contains("SELECT EXISTS")
+            && sql.Contains("FROM whatsapp_branch_assistance") && !sql.Contains("whatsapp_conversation");
         var options = new DbContextOptionsBuilder<ApplicationDbContext>(_dbOptions)
             .LogTo(sql => commands.Add(sql), [Microsoft.EntityFrameworkCore.Diagnostics.RelationalEventId.CommandExecuted]).Options;
         await using var db = new ApplicationDbContext(options, currentTenant: _tenant, tenantExecutionContext: _tenant);
@@ -46,7 +48,8 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
         var first = InboxPayload(await controller.GetConversationPage(new() { Inbox = "mine" }, default));
         Assert.Equal(279, first.Items[0].Id);
         Assert.Equal(50, first.Items.Count);
-        Assert.Equal(4, commands.Count);
+        Assert.Equal(5, commands.Count);
+        Assert.Single(commands, IsAssistanceLookup);
         Assert.DoesNotContain(commands, sql => sql.Contains("ai_order_state") || sql.Contains("access_token") || sql.Contains("state_json"));
         Assert.True(JsonSerializer.SerializeToUtf8Bytes(first).Length < 100000);
         var all = first.Items.Select(x => x.Id).ToList();
@@ -55,7 +58,8 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
         {
             commands.Clear();
             page = InboxPayload(await controller.GetConversationPage(new() { Inbox = "mine", Cursor = page.NextCursor }, default));
-            Assert.InRange(commands.Count, 4, 5);
+            Assert.InRange(commands.Count, 5, 6);
+            Assert.Single(commands, IsAssistanceLookup);
             all.AddRange(page.Items.Select(x => x.Id));
         }
         Assert.Equal(262, all.Count);
