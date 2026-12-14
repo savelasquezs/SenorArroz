@@ -37,6 +37,67 @@ public class DeliveryTrackingIncidentsControllerTests
     }
 
     [Fact]
+    public async Task GetAll_UsesLatestEvidenceAcrossSourcesWithStableTiesAndNulls()
+    {
+        await using var db = CreateDb();
+        SeedNames(db);
+        db.DeliveryTrackingIncidents.AddRange(
+            Incident(1, branchId: 7, deliverymanId: 11),
+            Incident(2, branchId: 7, deliverymanId: 11),
+            Incident(3, branchId: 7, deliverymanId: 11),
+            Incident(4, branchId: 8, deliverymanId: 12),
+            Incident(5, branchId: 7, deliverymanId: 11));
+        DeliveryIncidentLocationEvidence Location(long id, long incident, int minute, bool? gps, bool? internet)
+        {
+            var row = Evidence(incident, id + 1000, true, minute);
+            row.Id = id;
+            row.GpsEnabled = gps;
+            row.InternetAvailable = internet;
+            return row;
+        }
+        DeliveryIncidentDeviceEventEvidence Device(long id, long incident, int minute, bool? gps, bool? internet) => new()
+        {
+            Id = id,
+            IncidentId = incident,
+            SourceDeviceEventId = id + 2000,
+            EventType = DeliveryDeviceEventType.GpsDisabled,
+            RecordedAt = BaseTime.AddMinutes(minute),
+            SyncedAt = BaseTime.AddMinutes(minute),
+            GpsEnabled = gps,
+            InternetAvailable = internet,
+        };
+        db.DeliveryIncidentLocationEvidence.AddRange(
+            Location(10, 1, 1, true, true),
+            Location(11, 1, 2, false, true),
+            Location(12, 1, 2, true, false),
+            Location(20, 2, 2, true, true),
+            Location(40, 4, 10, true, true),
+            Location(50, 5, 2, true, true));
+        db.DeliveryIncidentDeviceEventEvidence.AddRange(
+            Device(12, 1, 2, false, true), // exact cross-source tie: location wins
+            Device(21, 2, 2, false, true), // same timestamp, larger ID wins
+            Device(22, 2, 3, null, false), // latest timestamp wins; preserve null
+            Device(41, 4, 10, false, false),
+            Device(51, 5, 2, false, true)); // same timestamp, larger device ID wins
+        await db.SaveChangesAsync();
+
+        var action = await Controller(db, role: "admin", branchId: 7).GetAll(cancellationToken: default);
+        var response = Assert.IsType<ApiResponse<PagedResult<DeliveryTrackingIncidentListItemDto>>>(
+            Assert.IsType<OkObjectResult>(action.Result).Value);
+        var items = response.Data!.Items.ToDictionary(x => x.Id);
+        Assert.Equal(4, items.Count);
+        Assert.True(items[1].GpsEnabled);
+        Assert.False(items[1].InternetAvailable);
+        Assert.Null(items[2].GpsEnabled);
+        Assert.False(items[2].InternetAvailable);
+        Assert.Null(items[3].GpsEnabled);
+        Assert.Null(items[3].InternetAvailable);
+        Assert.False(items[5].GpsEnabled);
+        Assert.True(items[5].InternetAvailable);
+        Assert.DoesNotContain(4L, items.Keys);
+    }
+
+    [Fact]
     public async Task Review_PreservesAutomaticFindingAndStoresHumanDecision()
     {
         await using var db = CreateDb();
