@@ -112,8 +112,12 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
         var job = Assert.IsType<WhatsAppWebhookEvent>(await Store(db).ClaimAsync(default, manualOnly: true));
         await ExecuteManualWorkerAsync(queue, job, db);
         Assert.True(await Store(db).FinishAsync(job, true, default));
-        var result = Assert.IsType<ObjectResult>(await queue.GetResultAsync(job.Id, default));
+        var persisted = await db.WhatsAppWebhookEvents.AsNoTracking().SingleAsync(x => x.Id == job.Id);
+        var result = JsonSerializer.Deserialize<WhatsAppManualWorkQueue.Result>(
+            _protector.Unprotect(persisted.ProtectedResult!), new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
         Assert.Equal(endBeforeSend ? 409 : 200, result.StatusCode);
+        if (endBeforeSend)
+            Assert.IsType<NotFoundResult>(await queue.GetResultAsync(job.Id, default));
         Assert.Equal(endBeforeSend ? 0 : 1, (await db.WhatsAppQuickReplies.SingleAsync()).UsageCount);
         cloud.Verify(x => x.SendTextMessageAsync("assisted", "local-assisted-token", "573000000001",
             "Pedido recibido.", It.IsAny<CancellationToken>()), endBeforeSend ? Times.Never() : Times.Once());
