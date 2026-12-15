@@ -20,6 +20,8 @@ Este mapa existe para que Codex ubique rápido las entidades y entienda cómo pr
 
 La clasificación de la bandeja de WhatsApp guarda Proveedor, Pendiente y Pendiente de pago en `whatsapp_conversation`. El corte de Tomado se guarda en `whatsapp_inbox_taken_reset` por tenant y sucursal. El ámbito central sin asignar usa `scope_branch_id = 0`. El script `add_whatsapp_inbox_labels.sql` activa RLS e inicializa el corte al comienzo del día de despliegue en Bogotá.
 
+`whatsapp_conversation.is_pinned` guarda el fijado compartido y excluye la conversación del cierre y la liberación por inactividad. El script `add_whatsapp_conversation_pin.sql` inicializa los chats existentes sin fijar.
+
 Las etiquetas personalizadas se definen por tenant en `whatsapp_inbox_label` y se asignan mediante `whatsapp_conversation_label`. El script `add_whatsapp_custom_inbox_labels.sql` activa RLS y elimina las asignaciones al borrar su etiqueta o conversación.
 
 `add_whatsapp_quick_reply_mode.sql` agrega `reply_mode` a `whatsapp_quick_reply`. Los modos son `send`, `draft` y `chicharron_quote`. Las respuestas `conchi` existentes pasan a cotización al aplicar el script por primera vez. El cierre por inactividad usa los estados y la auditoría de atención existentes, con la entrega registrada en `order.status_times`.

@@ -26,7 +26,9 @@ public class WhatsAppAttentionService
     public bool Close(WhatsAppConversation c, int? userId, DateTime now)
     {
         if (c.AttentionMode == WhatsAppAttentionMode.Closed) return false;
-        Apply(c, WhatsAppAttentionMode.Closed, userId, now); return true;
+        Apply(c, WhatsAppAttentionMode.Closed, userId, now);
+        c.IsPinned = false;
+        return true;
     }
     public bool Reopen(WhatsAppConversation c, int userId, DateTime now, bool aiActive)
     {

@@ -41,7 +41,7 @@ public sealed class WhatsAppIdleAttentionWorker(IServiceScopeFactory scopes,
             using (tenancy.BeginSystemScope())
             {
                 var page = await db.WhatsAppConversations.AsNoTracking()
-                    .Where(c => c.Id > lastId && c.Status != WhatsAppConversationStatus.Archived
+                    .Where(c => c.Id > lastId && !c.IsPinned && c.Status != WhatsAppConversationStatus.Archived
                         && c.AttentionMode != WhatsAppAttentionMode.Closed)
                     .Where(c => (c.CreatedAt <= inactivityCutoff && c.AttentionModeUpdatedAt <= inactivityCutoff
                             && (c.LastMessageAt == null || c.LastMessageAt <= inactivityCutoff)
@@ -112,12 +112,12 @@ internal static class WhatsAppIdleAttention
     internal static bool HasReachedInactivityLimit(WhatsAppConversation chat, DateTime at)
     {
         var cutoff = at - InactivityLimit;
-        return chat.CreatedAt <= cutoff && chat.AttentionModeUpdatedAt <= cutoff
+        return !chat.IsPinned && chat.CreatedAt <= cutoff && chat.AttentionModeUpdatedAt <= cutoff
             && !(chat.LastMessageAt > cutoff || chat.LastCustomerMessageAt > cutoff);
     }
 
     internal static bool CouldExpire(WhatsAppConversation chat, DateTime at) =>
-        chat.Id > 0 && chat.AttentionMode == WhatsAppAttentionMode.Human && chat.AssignedUserId.HasValue
+        !chat.IsPinned && chat.Id > 0 && chat.AttentionMode == WhatsAppAttentionMode.Human && chat.AssignedUserId.HasValue
         && chat.Status != WhatsAppConversationStatus.Archived && !chat.IsSupplier && !chat.IsPaymentPending
         && (chat.HumanAssignedAt ?? chat.AttentionModeUpdatedAt) <= at - Delay;
 

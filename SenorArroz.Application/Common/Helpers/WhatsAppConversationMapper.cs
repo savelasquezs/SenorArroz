@@ -19,6 +19,7 @@ public static class WhatsAppConversationMapper
         LastCustomerMessageAt = AsUtc(conversation.LastCustomerMessageAt),
         CustomerServiceWindowExpiresAt = conversation.LastCustomerMessageAt.HasValue ? AsUtc(conversation.LastCustomerMessageAt.Value.AddHours(24)) : null,
         Id = conversation.Id,
+        IsPinned = conversation.IsPinned,
         BranchId = conversation.BranchId,
         BranchName = conversation.Branch != null ? conversation.Branch.Name : null,
         IsCentralChannel = conversation.ChannelSettingId.HasValue,

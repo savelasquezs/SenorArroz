@@ -19,6 +19,7 @@ public class WhatsAppConversation : TenantOwnedEntity
     public string? LastMessagePreview { get; set; }
     public int UnreadCount { get; set; }
     public DateTime? LastCustomerMessageAt { get; set; }
+    public bool IsPinned { get; set; }
     public bool IsSupplier { get; set; }
     public DateTime? PendingOrderMarkedAt { get; set; }
     public bool IsPaymentPending { get; set; }

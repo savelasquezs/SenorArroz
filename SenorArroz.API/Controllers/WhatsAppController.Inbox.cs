@@ -14,7 +14,45 @@ namespace SenorArroz.API.Controllers;
 
 public partial class WhatsAppController
 {
-    private sealed record InboxCursor(string Scope, DateTime Activity, int Id);
+    private sealed record InboxCursor(string Scope, bool IsPinned, DateTime Activity, int Id);
+
+    [HttpPut("conversations/{conversationId:int}/pin")]
+    [Authorize(Roles = "Superadmin, Admin, Cashier")]
+    public async Task<ActionResult<ApiResponse<WhatsAppConversationPinDto>>> SetConversationPin(
+        int conversationId, [FromBody] WhatsAppConversationPinDto request, CancellationToken ct)
+    {
+        await using var transaction = _db.Database.IsRelational() ? await _db.Database.BeginTransactionAsync(ct) : null;
+        await WhatsAppAssistance.LockAsync(_db, TenantId, ct);
+        await WhatsAppCommercialDraft.LockAsync(_db, TenantId, conversationId, ct);
+
+        var chat = await _db.WhatsAppConversations.SingleOrDefaultAsync(x => x.Id == conversationId, ct);
+        if (chat is null || !await CanAccessConversationAsync(chat, ct)) return NotFound();
+        if (Roles.IsCashier(_currentUser.Role) && chat.AssignedUserId is int advisorId && advisorId != _currentUser.Id)
+            return Forbid();
+        if (chat.Status is WhatsAppConversationStatus.Archived or WhatsAppConversationStatus.Closed
+            || chat.AttentionMode == WhatsAppAttentionMode.Closed)
+            return Conflict(ApiResponse<WhatsAppConversationPinDto>.ErrorResponse("Reabre la conversación antes de fijarla."));
+
+        var changed = chat.IsPinned != request.IsPinned;
+        if (changed)
+        {
+            chat.IsPinned = request.IsPinned;
+            try { await _db.SaveChangesAsync(ct); }
+            catch (DbUpdateConcurrencyException)
+            {
+                return Conflict(ApiResponse<WhatsAppConversationPinDto>.ErrorResponse("La conversación cambió. Actualiza la bandeja y vuelve a intentarlo."));
+            }
+        }
+
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(ct);
+            await transaction.DisposeAsync();
+        }
+        if (changed)
+            await PublishInboxChangeAsync(() => _whatsAppNotificationService.NotifyInboxConversationChangedAsync(chat.Id, ct));
+        return Ok(ApiResponse<WhatsAppConversationPinDto>.SuccessResponse(request));
+    }
 
     [HttpGet("conversations/page")]
     [Authorize(Roles = "Superadmin, Admin, Cashier")]
@@ -115,7 +153,7 @@ public partial class WhatsAppController
         var scope = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
         {
             TenantId, Actor = _currentUser.Id, WorkContext = _branchContext.EffectiveBranchId, _currentUser.Role, WorkBranchId = _currentUser.BranchId,
-            Sort = "activity-v2", request.Inbox, request.UnroutedOnly, request.BranchId, Search = term, request.Status, request.UnreadOnly, request.Label, request.Limit,
+            Sort = "pinned-activity-v3", request.Inbox, request.UnroutedOnly, request.BranchId, Search = term, request.Status, request.UnreadOnly, request.Label, request.Limit,
             request.DeliverymenAssignedToday, request.SuppliersOnly, AssignmentDay = request.DeliverymenAssignedToday ? day : (DateTime?)null
         })));
         InboxCursor? cursor = null;
@@ -151,14 +189,16 @@ public partial class WhatsAppController
         }).Select(x => new
         {
             x.Conversation.Id,
+            x.Conversation.IsPinned,
             Activity = x.Conversation.LastMessageAt ?? x.Conversation.CreatedAt,
             CommercialStatus = x.Commerce != null ? x.Commerce.CommercialStatus : "not_started",
             OrderId = x.Commerce != null ? x.Commerce.OrderId : null,
             OrderDate = x.Commerce != null ? x.Commerce.OrderDate : null
         });
         if (cursor is not null)
-            ranked = ranked.Where(x => x.Activity < cursor.Activity || x.Activity == cursor.Activity && x.Id < cursor.Id);
-        var rows = await ranked.OrderByDescending(x => x.Activity).ThenByDescending(x => x.Id)
+            ranked = ranked.Where(x => (!x.IsPinned && cursor.IsPinned) || (x.IsPinned == cursor.IsPinned
+                && (x.Activity < cursor.Activity || x.Activity == cursor.Activity && x.Id < cursor.Id)));
+        var rows = await ranked.OrderByDescending(x => x.IsPinned).ThenByDescending(x => x.Activity).ThenByDescending(x => x.Id)
             .Take(request.Limit + 1).ToListAsync(cancellationToken);
         var more = rows.Count > request.Limit;
         var page = rows.Take(request.Limit).ToArray();
@@ -178,7 +218,7 @@ public partial class WhatsAppController
         await EnrichInboxLabelsAsync(items, commercialOrders, day, cancellationToken, reservedChatIds);
         var last = page.LastOrDefault();
         var next = more && last is not null ? Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(
-            new InboxCursor(scope, DateTime.SpecifyKind(last.Activity, DateTimeKind.Utc), last.Id))) : null;
+            new InboxCursor(scope, last.IsPinned, DateTime.SpecifyKind(last.Activity, DateTimeKind.Utc), last.Id))) : null;
         return Ok(ApiResponse<WhatsAppConversationPageDto>.SuccessResponse(new(items, next, more)));
     }
 }

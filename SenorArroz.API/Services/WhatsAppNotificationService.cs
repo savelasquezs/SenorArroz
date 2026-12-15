@@ -200,7 +200,7 @@ public class WhatsAppNotificationService : IWhatsAppNotificationService
         var state = await _db.WhatsAppConversations.AsNoTracking().Where(x => x.Id == conversation.Id)
             .Select(x => new
             {
-                IsCentral = x.ChannelSettingId.HasValue, x.OperationalBranchId, x.PhoneNumber,
+                IsCentral = x.ChannelSettingId.HasValue, x.OperationalBranchId, x.PhoneNumber, x.IsPinned,
                 OperationalBranchName = x.OperationalBranch != null ? x.OperationalBranch.Name : null,
                 x.AssignedUserId, Advisor = x.AssignedUser != null ? x.AssignedUser.Name : null,
                 Line = x.ChannelSetting != null ? x.ChannelSetting.DisplayPhoneNumber
@@ -218,6 +218,7 @@ public class WhatsAppNotificationService : IWhatsAppNotificationService
         conversation.CommercialOrderId = state.Commerce?.OrderId;
         conversation.CommercialOrderDate = state.Commerce?.OrderDate;
         conversation.SenderLine = state.Line;
+        conversation.IsPinned = state.IsPinned;
         conversation.AssignedUserName = state.Advisor;
         conversation.IsCentralChannel = state.IsCentral;
         conversation.OperationalBranchId = state.OperationalBranchId;

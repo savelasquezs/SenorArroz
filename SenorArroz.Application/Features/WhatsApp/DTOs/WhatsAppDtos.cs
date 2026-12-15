@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using SenorArroz.Domain.Enums;
 
 namespace SenorArroz.Application.Features.WhatsApp.DTOs;
@@ -177,9 +178,13 @@ public sealed record WhatsAppDeliveryRouteOrderDto(int OrderId, int StopSequence
 public sealed record WhatsAppRecentDeliveryRouteDto(int Id, bool IsCurrent, DateTime At,
     IReadOnlyList<WhatsAppDeliveryRouteOrderDto> Orders);
 
+public sealed record WhatsAppConversationPinDto([property: JsonRequired] bool IsPinned);
+
 public class WhatsAppConversationDto
 {
     public WhatsAppOperationalContactDto? OperationalContact { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? IsPinned { get; set; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public bool? MatchesContactQuickFilter { get; set; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
@@ -224,6 +229,7 @@ public class WhatsAppConversationDto
 
 public class WhatsAppAttentionDto
 {
+    public bool IsPinned { get; set; }
     public long AttentionRevision { get; set; }
     public bool NeedsHumanResponse { get; set; }
     public int ConversationId { get; set; }
