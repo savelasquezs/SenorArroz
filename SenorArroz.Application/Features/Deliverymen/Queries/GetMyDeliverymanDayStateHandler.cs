@@ -62,7 +62,7 @@ public class GetMyDeliverymanDayStateHandler : IRequestHandler<GetMyDeliverymanD
 
         return new MyDeliverymanDayStateDto
         {
-            DayBlocked = state?.Blocked ?? false
+            DayBlocked = state?.Blocked == true || user.DeliveryLoginBlockedAtUtc.HasValue
         };
     }
 }

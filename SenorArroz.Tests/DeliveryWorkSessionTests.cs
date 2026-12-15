@@ -104,6 +104,29 @@ public class DeliveryWorkSessionTests
     }
 
     [Fact]
+    public async Task Start_FirstOfDayDoesNotReopenAnAlreadyClosedShift()
+    {
+        await using var db = CreateDb();
+        var now = new DateTime(2026, 7, 20, 18, 0, 0, DateTimeKind.Utc);
+        db.Branches.Add(CreateBranch());
+        await db.SaveChangesAsync();
+        var handler = CreateStartHandler(db, now);
+        var request = StartCommand("device-a");
+        request.OnlyIfFirstToday = true;
+
+        var first = await handler.Handle(request, default);
+        Assert.NotNull(first);
+        var same = await handler.Handle(request, default);
+        Assert.Equal(first.Id, same?.Id);
+
+        (await db.DeliveryWorkSessions.SingleAsync()).Close(now.AddMinutes(1), DeliveryWorkSessionEndReason.AdministrativeClosure);
+        await db.SaveChangesAsync();
+
+        Assert.Null(await handler.Handle(request, default));
+        Assert.Single(db.DeliveryWorkSessions);
+    }
+
+    [Fact]
     public async Task Start_CreatesOneSessionWithColombiaCutoff()
     {
         await using var db = CreateDb();

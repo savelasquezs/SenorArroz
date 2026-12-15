@@ -91,10 +91,9 @@ public class SelfAssignOrdersHandler : IRequestHandler<SelfAssignOrdersCommand, 
                     .Where(o => o.DeliveryManId == _currentUser.Id && o.DeliveryRouteId.HasValue
                         && _db.DeliveryRoutes.Any(r => r.Id == o.DeliveryRouteId
                             && (r.Status == DeliveryRouteStatus.Open || r.Status == DeliveryRouteStatus.InProgress)))
-                    .Select(o => o.Id).ToListAsync(cancellationToken)).Distinct().OrderBy(id => id);
-                foreach (var id in lockIds)
-                    await _db.Database.ExecuteSqlInterpolatedAsync(
-                        $"SELECT id FROM \"order\" WHERE id = {id} AND tenant_id = {_currentUser.TenantId} FOR UPDATE", cancellationToken);
+                    .Select(o => o.Id).ToListAsync(cancellationToken)).Distinct().ToArray();
+                await _db.Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT id FROM \"order\" WHERE id = ANY({lockIds}) AND tenant_id = {_currentUser.TenantId} ORDER BY id FOR UPDATE", cancellationToken);
             }
             if (request.ProposalId.HasValue || request.ExpectedPlanVersion.HasValue)
             {
@@ -168,16 +167,26 @@ public class SelfAssignOrdersHandler : IRequestHandler<SelfAssignOrdersCommand, 
             }
 
             var assignedOrders = new List<OrderDto>(selectedOrders.Count);
-            foreach (var order in selectedOrders)
+            if (_db is not null)
             {
-                await _orderRepository.AssignDeliveryManAsync(order.Id, _currentUser.Id, cancellationToken);
-                await _orderRepository.ChangeStatusAsync(order.Id, OrderStatus.OnTheWay, null, cancellationToken);
-                var fullOrder = await _orderRepository.GetByIdAsync(order.Id, cancellationToken);
-                if (fullOrder is not null)
-                    await _deliveryRouteWorkflow.OnOrderAssignedToDeliverymanAsync(fullOrder, cancellationToken);
-                // The response doubles as the live route snapshot; include payments and product lines.
-                var persisted = await _orderRepository.GetByIdWithFullDetailsAsync(order.Id, cancellationToken) ?? fullOrder ?? order;
-                assignedOrders.Add(_mapper.Map<OrderDto>(persisted));
+                await _orderRepository.AssignReadyOrdersForDeliveryAsync(selectedOrders, _currentUser.Id, cancellationToken);
+                foreach (var order in selectedOrders)
+                    await _deliveryRouteWorkflow.OnOrderAssignedToDeliverymanAsync(order, cancellationToken);
+
+                var persisted = await _orderRepository.GetByIdsWithFullDetailsAsync(request.OrderIds, cancellationToken);
+                assignedOrders.AddRange(selectedOrders.Select(order =>
+                    _mapper.Map<OrderDto>(persisted[order.Id])));
+            }
+            else
+            {
+                foreach (var order in selectedOrders)
+                {
+                    await _orderRepository.AssignDeliveryManAsync(order.Id, _currentUser.Id, cancellationToken);
+                    var current = await _orderRepository.ChangeStatusAsync(order.Id, OrderStatus.OnTheWay, null, cancellationToken);
+                    await _deliveryRouteWorkflow.OnOrderAssignedToDeliverymanAsync(current, cancellationToken);
+                    var persisted = await _orderRepository.GetByIdWithFullDetailsAsync(order.Id, cancellationToken) ?? current;
+                    assignedOrders.Add(_mapper.Map<OrderDto>(persisted));
+                }
             }
 
             if (_db is not null)
@@ -279,7 +288,7 @@ public class SelfAssignOrdersHandler : IRequestHandler<SelfAssignOrdersCommand, 
                     string.Join(',', request.OrderIds));
             }
 
-            if (_routingPlans is not null)
+            if (_routingPlans is not null && !request.DeferRoutingRecalculation)
             {
                 try
                 {

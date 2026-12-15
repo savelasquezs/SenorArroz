@@ -9,15 +9,16 @@ using SenorArroz.Domain.Exceptions;
 
 namespace SenorArroz.Application.Features.Deliverymen.Commands;
 
-public class StartDeliveryWorkSessionCommand : IRequest<DeliveryWorkSessionDto>
+public class StartDeliveryWorkSessionCommand : IRequest<DeliveryWorkSessionDto?>
 {
     public string DeviceInstallationId { get; set; } = string.Empty;
     public string DevicePlatform { get; set; } = string.Empty;
     public string? DeviceDescription { get; set; }
     public string? AppVersion { get; set; }
+    public bool OnlyIfFirstToday { get; set; }
 }
 
-public class StartDeliveryWorkSessionHandler : IRequestHandler<StartDeliveryWorkSessionCommand, DeliveryWorkSessionDto>
+public class StartDeliveryWorkSessionHandler : IRequestHandler<StartDeliveryWorkSessionCommand, DeliveryWorkSessionDto?>
 {
     private readonly IApplicationDbContext _db;
     private readonly ICurrentUser _currentUser;
@@ -36,7 +37,7 @@ public class StartDeliveryWorkSessionHandler : IRequestHandler<StartDeliveryWork
         _scheduleSignal = scheduleSignal;
     }
 
-    public async Task<DeliveryWorkSessionDto> Handle(StartDeliveryWorkSessionCommand request, CancellationToken cancellationToken)
+    public async Task<DeliveryWorkSessionDto?> Handle(StartDeliveryWorkSessionCommand request, CancellationToken cancellationToken)
     {
         if (!_currentUser.IsAuthenticated)
             throw new UnauthorizedAccessException("Usuario no autenticado.");
@@ -61,8 +62,7 @@ public class StartDeliveryWorkSessionHandler : IRequestHandler<StartDeliveryWork
                            && x.Blocked,
                 cancellationToken);
         if (dayIsBlocked)
-            throw new BusinessException(
-                "La jornada fue cerrada por liquidación total. Un administrador debe habilitarla para continuar.");
+            throw new BusinessException(DeliveryRouteScope.LiquidatedLoginMessage);
 
         var active = await _db.DeliveryWorkSessions
             .FirstOrDefaultAsync(x => x.DeliverymanId == _currentUser.Id && x.Status == DeliveryWorkSessionStatus.Active,
@@ -80,8 +80,15 @@ public class StartDeliveryWorkSessionHandler : IRequestHandler<StartDeliveryWork
         }
 
         if (nowColombia >= cutoffLocal)
+        {
+            if (request.OnlyIfFirstToday)
+            {
+                if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+                return null;
+            }
             throw new BusinessException(
                 $"No se puede iniciar una jornada después de las {branch.DeliveryTrackingAutoCloseTime:HH:mm}.");
+        }
 
         var installationId = request.DeviceInstallationId.Trim();
         if (!string.IsNullOrWhiteSpace(_currentUser.DeviceInstallationId)
@@ -105,6 +112,17 @@ public class StartDeliveryWorkSessionHandler : IRequestHandler<StartDeliveryWork
 
             active.Close(nowUtc, DeliveryWorkSessionEndReason.UserChange);
             await _db.SaveChangesAsync(cancellationToken);
+        }
+
+        if (request.OnlyIfFirstToday)
+        {
+            var todayStart = ColombiaTimeHelper.GetTodayStartInUtcFromUtc(nowUtc);
+            if (await _db.DeliveryWorkSessions.AsNoTracking().AnyAsync(
+                s => s.DeliverymanId == _currentUser.Id && s.StartedAt >= todayStart, cancellationToken))
+            {
+                if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+                return null;
+            }
         }
 
         var session = new DeliveryWorkSession

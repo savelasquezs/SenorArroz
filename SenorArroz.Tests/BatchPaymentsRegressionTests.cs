@@ -46,6 +46,12 @@ public class BatchPaymentsRegressionTests
     /// </summary>
     private sealed class StubOrderRepository(ApplicationDbContext db) : IOrderRepository
     {
+        public Task AssignReadyOrdersForDeliveryAsync(IReadOnlyList<Order> orders, int deliverymanId, CancellationToken cancellationToken = default) =>
+            throw new NotImplementedException();
+
+        public Task<Dictionary<int, Order>> GetByIdsWithFullDetailsAsync(IReadOnlyCollection<int> ids, CancellationToken cancellationToken = default) =>
+            throw new NotImplementedException();
+
         public async Task<Order> CreateAsync(Order order, CancellationToken cancellationToken = default)
         {
             db.Orders.Add(order);

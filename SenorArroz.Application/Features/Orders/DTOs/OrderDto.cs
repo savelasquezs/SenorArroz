@@ -36,7 +36,8 @@ public class OrderDto
     public string? LoyaltyRewardSnapshot { get; set; }
     public int? DeliveryManId { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-    public int PickupDrinkCount { get; set; }
+    public int PickupDrinkCount => PickupDrinks.Sum(drink => drink.Quantity);
+    public IReadOnlyList<PickupDrinkDto> PickupDrinks { get; set; } = [];
     /// <summary>Ruta de domicilio (métricas SLA) cuando aplica.</summary>
     public int? DeliveryRouteId { get; set; }
     public int? DeliveryRouteStopSequence { get; set; }
@@ -112,3 +113,5 @@ public class OrderDto
         Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public List<OrderDetailDto>? KitchenDetails { get; set; }
 }
+
+public sealed record PickupDrinkDto(string Name, int Quantity);

@@ -5,6 +5,7 @@ namespace SenorArroz.Domain.Entities;
 
 public class User : TenantOwnedEntity
 {
+    public DateTime? DeliveryLoginBlockedAtUtc { get; set; }
     public long DeliveryContextVersion { get; set; }
     public Guid? LastDeliveryTakeId { get; set; }
     public int BranchId { get; set; }

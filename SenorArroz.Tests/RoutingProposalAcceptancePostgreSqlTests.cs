@@ -12,7 +12,6 @@ using SenorArroz.Application.Options;
 using SenorArroz.Domain.Entities;
 using SenorArroz.Domain.Enums;
 using SenorArroz.Domain.Exceptions;
-using SenorArroz.Domain.Interfaces.Repositories;
 using SenorArroz.Infrastructure.Data;
 using SenorArroz.Infrastructure.Repositories;
 using SenorArroz.Infrastructure.Services;
@@ -68,34 +67,20 @@ public sealed class RoutingProposalAcceptancePostgreSqlTests
         {
             await using var db = CreateDb();
             var repository = new OrderRepository(db, clock, TestTenantContext.Default);
-            var proxy = new Mock<IOrderRepository>();
-            proxy.Setup(r => r.AssignDeliveryManAsync(It.IsAny<int>(), courier, It.IsAny<CancellationToken>()))
-                .Returns<int, int, CancellationToken>(async (id, driver, ct) =>
-                {
-                    if (id == 3)
-                    {
-                        if (Interlocked.Increment(ref arrivals) == 2) bothReady.TrySetResult();
-                        await bothReady.Task.WaitAsync(TimeSpan.FromSeconds(30), ct);
-                    }
-                    return await repository.AssignDeliveryManAsync(id, driver, ct);
-                });
-            proxy.Setup(r => r.ChangeStatusAsync(It.IsAny<int>(), OrderStatus.OnTheWay, null, It.IsAny<CancellationToken>()))
-                .Returns<int, OrderStatus, string?, CancellationToken>(repository.ChangeStatusAsync);
-            proxy.Setup(r => r.GetByIdAsync(It.IsAny<int>(), It.IsAny<CancellationToken>()))
-                .Returns<int, CancellationToken>(repository.GetByIdAsync);
-            proxy.Setup(r => r.GetByIdWithFullDetailsAsync(It.IsAny<int>(), It.IsAny<CancellationToken>()))
-                .Returns<int, CancellationToken>(repository.GetByIdWithFullDetailsAsync);
             var user = new Mock<ICurrentUser>();
             user.SetupGet(u => u.Id).Returns(courier);
             user.SetupGet(u => u.BranchId).Returns(1);
+            user.SetupGet(u => u.TenantId).Returns(1);
             user.SetupGet(u => u.Role).Returns("Deliveryman");
             user.SetupGet(u => u.IsAuthenticated).Returns(true);
             var mapper = new Mock<IMapper>();
             mapper.Setup(m => m.Map<OrderDto>(It.IsAny<Order>())).Returns((Order order) => new OrderDto { Id = order.Id });
             var workflow = new DeliveryRouteWorkflowService(db, Mock.Of<IGoogleRoutesDrivingMetricsService>(),
                 Options.Create(new DeliveryRouteOptions()), NullLogger<DeliveryRouteWorkflowService>.Instance, clock);
-            var handler = new SelfAssignOrdersHandler(proxy.Object, mapper.Object, user.Object, Mock.Of<IOrderNotificationService>(),
+            var handler = new SelfAssignOrdersHandler(repository, mapper.Object, user.Object, Mock.Of<IOrderNotificationService>(),
                 workflow, Mock.Of<IPrintQueueService>(), NullLogger<SelfAssignOrdersHandler>.Instance, db, clock: clock);
+            if (Interlocked.Increment(ref arrivals) == 2) bothReady.TrySetResult();
+            await bothReady.Task.WaitAsync(TimeSpan.FromSeconds(30));
             try
             {
                 await handler.Handle(new SelfAssignOrdersCommand { OrderIds = [3, 1], ProposalId = proposalId,

@@ -70,9 +70,13 @@ public class OrderRepository : IOrderRepository
             .FirstOrDefaultAsync(o => o.Id == id, cancellationToken);
     }
 
-    public async Task<Order?> GetByIdWithFullDetailsAsync(int id, CancellationToken cancellationToken = default)
-    {
-        return await _context.Orders
+    public Task<Order?> GetByIdWithFullDetailsAsync(int id, CancellationToken cancellationToken = default) =>
+        OrdersWithFullDetails().FirstOrDefaultAsync(o => o.Id == id, cancellationToken);
+
+    public Task<Dictionary<int, Order>> GetByIdsWithFullDetailsAsync(IReadOnlyCollection<int> ids, CancellationToken cancellationToken = default) =>
+        OrdersWithFullDetails().Where(o => ids.Contains(o.Id)).ToDictionaryAsync(o => o.Id, cancellationToken);
+
+    private IQueryable<Order> OrdersWithFullDetails() => _context.Orders
             .AsNoTrackingWithIdentityResolution()
             .Include(o => o.Branch)
             .Include(o => o.TakenBy)
@@ -96,9 +100,7 @@ public class OrderRepository : IOrderRepository
             .Include(o => o.Deposits).ThenInclude(d => d.Bank)
             .Include(o => o.Deposits).ThenInclude(d => d.App)
             .Include(o => o.Deposits).ThenInclude(d => d.ReceivedBy)
-            .AsSplitQuery()
-            .FirstOrDefaultAsync(o => o.Id == id, cancellationToken);
-    }
+            .AsSplitQuery();
 
     /// <summary>
     /// Lista paginada de pedidos. Con rango de fechas completo, filtra por día operativo (creado o <see cref="Order.ReservedFor"/> en el rango UTC).
@@ -762,17 +764,43 @@ public class OrderRepository : IOrderRepository
             order.Status != OrderStatus.Delivered)
             throw new BusinessException($"El pedido debe estar en estado 'Ready', 'OnTheWay' o 'Delivered' para asignar/cambiar domiciliario. Estado actual: {order.Status}");
 
-        if (!await _context.Users.AsNoTracking().AnyAsync(u => u.Id == deliveryManId
-                && u.Active && (u.Role == UserRole.Deliveryman || (u.DeliveryAppEnabled && (u.Role == UserRole.Admin || u.Role == UserRole.Superadmin || u.Role == UserRole.Cashier)))
-                && u.BranchId == order.BranchId && u.TenantId == order.TenantId, cancellationToken))
-            throw new BusinessException("El domiciliario debe estar activo y pertenecer a la sucursal que despacha el pedido.");
-        if (order.Status != OrderStatus.Delivered && await _context.EmployeeLunches.AsNoTracking()
-            .AnyAsync(l => l.UserId == deliveryManId && l.EndedAt == null, cancellationToken))
-            throw new BusinessException("El domiciliario está almorzando.");
+        await EnsureAvailableDeliverymanAsync(order, deliveryManId, order.Status != OrderStatus.Delivered, cancellationToken);
         order.DeliveryManId = deliveryManId;
         order.TouchDeliveryManAssignedAtUtc(_clock.UtcNow);
         await _context.SaveChangesAsync(cancellationToken);
         return order;
+    }
+
+    public async Task AssignReadyOrdersForDeliveryAsync(IReadOnlyList<Order> orders, int deliverymanId,
+        CancellationToken cancellationToken = default)
+    {
+        if (orders.Count == 0) return;
+        var first = orders[0];
+        if (orders.Any(order => order.TenantId != first.TenantId || order.BranchId != first.BranchId
+            || order.Status != OrderStatus.Ready || order.DeliveryManId.HasValue || order.DeliveryRouteId.HasValue))
+            throw new RoutingPlanStaleException("La selección contiene pedidos que ya no están listos para salir.");
+        await EnsureAvailableDeliverymanAsync(first, deliverymanId, checkLunch: true, cancellationToken);
+        var now = _clock.UtcNow;
+        foreach (var order in orders)
+        {
+            order.DeliveryManId = deliverymanId;
+            order.TouchDeliveryManAssignedAtUtc(now);
+            order.Status = OrderStatus.OnTheWay;
+            order.AddStatusTime(OrderStatus.OnTheWay, now);
+        }
+        await _context.SaveChangesAsync(cancellationToken);
+    }
+
+    private async Task EnsureAvailableDeliverymanAsync(Order order, int deliverymanId, bool checkLunch,
+        CancellationToken cancellationToken)
+    {
+        if (!await _context.Users.AsNoTracking().AnyAsync(u => u.Id == deliverymanId
+                && u.Active && (u.Role == UserRole.Deliveryman || (u.DeliveryAppEnabled && (u.Role == UserRole.Admin || u.Role == UserRole.Superadmin || u.Role == UserRole.Cashier)))
+                && u.BranchId == order.BranchId && u.TenantId == order.TenantId, cancellationToken))
+            throw new BusinessException("El domiciliario debe estar activo y pertenecer a la sucursal que despacha el pedido.");
+        if (checkLunch && await _context.EmployeeLunches.AsNoTracking()
+            .AnyAsync(l => l.UserId == deliverymanId && l.EndedAt == null, cancellationToken))
+            throw new BusinessException("El domiciliario está almorzando.");
     }
 
     public async Task<Order> UnassignDeliveryManAsync(int orderId, CancellationToken cancellationToken = default)

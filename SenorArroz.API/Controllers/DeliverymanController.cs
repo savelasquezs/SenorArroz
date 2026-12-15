@@ -10,6 +10,8 @@ using SenorArroz.Application.Features.Deliverymen.Commands;
 using SenorArroz.Application.Features.Deliverymen.DTOs;
 using SenorArroz.Application.Features.Deliverymen.Queries;
 using SenorArroz.Application.Common.Interfaces;
+using SenorArroz.Application.Common.Services;
+using SenorArroz.Application.Features.DeliveryRouting.DTOs;
 using SenorArroz.Application.Features.Orders.DTOs;
 using SenorArroz.Domain.Enums;
 using SenorArroz.Domain.Interfaces.Repositories;
@@ -65,9 +67,34 @@ public class DeliverymanController : ControllerBase
     [RequestSizeLimit(32768)]
     [HttpPost("me/operations")]
     [Authorize(Roles = "Deliveryman")]
-    public async Task<IActionResult> ApplyOperation([FromBody] SenorArroz.Application.Common.Services.DeliveryOperationRequest request,
-        [FromServices] SenorArroz.Application.Common.Services.DeliveryOperationsService operations, CancellationToken ct) =>
-        Ok(await operations.ExecuteAsync(request, ct));
+    public async Task<IActionResult> ApplyOperation([FromBody] DeliveryOperationRequest request,
+        [FromServices] DeliveryOperationsService operations, [FromServices] IServiceScopeFactory scopes,
+        [FromServices] ILogger<DeliverymanController> logger, CancellationToken ct)
+    {
+        var result = await operations.ExecuteAsync(request, ct, deferRoutingRecalculation: true);
+        if (request.Kind == "take" && !result.Replayed)
+        {
+            var tenantId = _currentUser.TenantId;
+            var branchId = _currentUser.BranchId;
+            Response.OnCompleted(async () =>
+            {
+                try
+                {
+                    await using var scope = scopes.CreateAsyncScope();
+                    var services = scope.ServiceProvider;
+                    using var tenant = services.GetRequiredService<ITenantExecutionContext>().BeginTenantScope(tenantId);
+                    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                    await services.GetRequiredService<IDeliveryRoutingPlanService>()
+                        .GetOrCreateActivePlanAsync(branchId, deadline.Token);
+                }
+                catch (Exception ex)
+                {
+                    logger.LogWarning(ex, "No se pudo actualizar el plan de domicilios de la sucursal {BranchId}.", branchId);
+                }
+            });
+        }
+        return Ok(result);
+    }
 
     [HttpGet("me/day-state")]
     [Authorize(Roles = "Deliveryman")]
@@ -369,8 +396,9 @@ public class DeliverymanController : ControllerBase
             DevicePlatform = request.DevicePlatform,
             DeviceDescription = request.DeviceDescription,
             AppVersion = request.AppVersion,
+            OnlyIfFirstToday = request.OnlyIfFirstToday,
         });
-        return Ok(result);
+        return result is null ? NoContent() : Ok(result);
     }
 
     [HttpGet("me/work-session")]

@@ -27,6 +27,12 @@ public class CreateOrderHandlerTests
 
     private sealed class NullOrderRepository : IOrderRepository
     {
+        public Task AssignReadyOrdersForDeliveryAsync(IReadOnlyList<Order> orders, int deliverymanId, CancellationToken cancellationToken = default) =>
+            throw new NotImplementedException();
+
+        public Task<Dictionary<int, Order>> GetByIdsWithFullDetailsAsync(IReadOnlyCollection<int> ids, CancellationToken cancellationToken = default) =>
+            throw new NotImplementedException();
+
         public Task<Order?> GetByIdAsync(int id, CancellationToken cancellationToken = default) => throw new NotImplementedException();
         public Task<Order?> GetByIdWithDetailsAsync(int id, CancellationToken cancellationToken = default) => throw new NotImplementedException();
         public Task<Order?> GetByIdWithFullDetailsAsync(int id, CancellationToken cancellationToken = default) => throw new NotImplementedException();

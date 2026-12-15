@@ -97,6 +97,7 @@ namespace SenorArroz.Application.Common.Interfaces
         DbSet<DeliverymanAdvance> DeliverymanAdvances { get; set; }
 
         DbSet<DeliverymanDayState> DeliverymanDayStates { get; set; }
+    DbSet<RefreshToken> RefreshTokens { get; set; }
 
         DbSet<DeliverymanLocation> DeliverymanLocations { get; set; }
 
