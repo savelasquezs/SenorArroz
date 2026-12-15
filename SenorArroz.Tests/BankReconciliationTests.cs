@@ -555,7 +555,7 @@ public sealed class BankReconciliationPostgreSqlTests
     }
 
     [BankReconciliationPostgreSqlFact]
-    public async Task Processing_balanced_amount_groups_confirms_complete_orders_and_keeps_unbalanced_or_mixed_groups_pending()
+    public async Task Processing_balanced_amount_groups_also_confirms_a_unique_partial_payment()
     {
         await using var database = await CreateDatabaseAsync();
         await using var db = database.Context();
@@ -568,7 +568,8 @@ public sealed class BankReconciliationPostgreSqlTests
             (20, 20000, 20000, false), (21, 20000, 20000, false), (22, 20000, 20000, false),
             (23, 5000, 5000, false), (24, 30000, 30000, false), (25, 30000, 30000, false),
             (26, 45000, 25000, false), (27, 18000, 18000, true), (28, 18000, 18000, false),
-            (29, 13000, 13000, false), (30, 13000, 13000, false), (31, 8000, 8000, false)
+            (29, 13000, 13000, false), (30, 13000, 13000, false), (31, 8000, 8000, false),
+            (32, 45000, 27000, false), (33, 27000, 27000, false)
         };
         foreach (var order in orders)
         {
@@ -580,7 +581,8 @@ public sealed class BankReconciliationPostgreSqlTests
         var notices = new (decimal Amount, short Minute)[]
         {
             (20000, 721), (20000, 724), (20000, 726), (5000, 725), (30000, 727),
-            (25000, 728), (18000, 729), (13000, 731), (13000, 731), (8000, 733), (8000, 737)
+            (25000, 728), (18000, 729), (13000, 731), (13000, 731), (8000, 733), (8000, 737),
+            (27000, 740), (27000, 743)
         };
         for (var i = 0; i < notices.Length; i++)
             db.Set<BankTransferAlert>().Add(new BankTransferAlert { MessageKey = $"group-{i}", Format = "direct",
@@ -602,19 +604,84 @@ public sealed class BankReconciliationPostgreSqlTests
         Assert.Equal(3, waiting.CompletedStages);
         await db.Set<BankReconciliationMailbox>().ExecuteUpdateAsync(s => s.SetProperty(x => x.IsCaughtUp, true));
         var changes = await worker.ProcessAsync(default);
-        Assert.Equal([20, 21, 22, 23], changes.Select(x => x.OrderId).Order().ToArray());
+        Assert.Equal([20, 21, 22, 23, 26], changes.Select(x => x.OrderId).Order().ToArray());
         Assert.Empty(await worker.ProcessAsync(default));
         var status = await service.GetRunAsync(1, day, default);
         Assert.False(status.Confirming);
         Assert.False(status.WaitingForOutlook);
         Assert.Equal(6, status.CompletedStages);
-        Assert.Equal([20, 21, 22, 23, 27], status.PaymentIds["verified"]);
+        Assert.Equal([20, 21, 22, 23, 26, 27], status.PaymentIds["verified"]);
         var audit = await db.Set<BankReconciliationAudit>().Where(x => x.Action == "manualAmountGroup")
             .OrderBy(x => x.BankPaymentId).ToListAsync();
-        Assert.Equal([20, 21, 22, 23], audit.Select(x => x.BankPaymentId).ToArray());
-        Assert.Equal(4, audit.Select(x => x.AlertId).Distinct().Count());
+        Assert.Equal([20, 21, 22, 23, 26], audit.Select(x => x.BankPaymentId).ToArray());
+        Assert.Equal(5, audit.Select(x => x.AlertId).Distinct().Count());
         Assert.All(audit, x => Assert.Equal(1, x.UserId));
-        Assert.Equal(7, (await service.ListUnassignedAsync(1, day, 1, default)).TotalCount);
+        Assert.Equal(8, (await service.ListUnassignedAsync(1, day, 1, default)).TotalCount);
+    }
+
+    [BankReconciliationPostgreSqlFact]
+    public async Task Processing_a_day_uses_readable_fields_when_a_direct_receipt_status_is_unreadable()
+    {
+        await using var database = await CreateDatabaseAsync();
+        await using var db = database.Context();
+        using var http = new HttpClient();
+        await SeedAsync(db);
+        var day = new DateOnly(2026, 12, 3);
+        var payments = new (int Id, decimal Amount, string Time, string Destination, string Status, bool Blocked)[]
+        {
+            (10, 29500, "12:09", "1234", "unreadable", false),
+            (11, 29500, "12:32", "1234", "unreadable", false),
+            (12, 45000, "12:09", "1234", "unreadable", false),
+            (13, 35000, "12:09", "4321", "unreadable", false),
+            (14, 36000, "12:09", "1234", "pending", false),
+            (15, 37000, "12:09", "1234", "unreadable", false),
+            (16, 38000, "12:09", "1234", "unreadable", true),
+            (17, 50000, "12:09", "1234", "unreadable", false),
+            (18, 50000, "12:09", "1234", "unreadable", false)
+        };
+        foreach (var item in payments)
+        {
+            if (item.Id > 11)
+            {
+                db.Orders.Add(new Order { Id = item.Id, BranchId = 1, TakenById = 1, Total = (int)item.Amount,
+                    WhatsAppConversationId = 1, Type = OrderType.Delivery, Status = OrderStatus.Delivered, StatusTimes = "{}" });
+                db.BankPayments.Add(new BankPayment { Id = item.Id, BankId = 1, OrderId = item.Id,
+                    Amount = item.Amount, CreatedAt = Now });
+            }
+            db.WhatsAppMessages.Add(new WhatsAppMessage { Id = item.Id + 100, ConversationId = 1,
+                Type = WhatsAppMessageType.Image, Direction = WhatsAppMessageDirection.Inbound, Timestamp = Now });
+            db.Set<BankPaymentReceipt>().Add(new BankPaymentReceipt { BankPaymentId = item.Id,
+                MessageId = item.Id + 100, ConversationId = 1, Status = "pending", NextCheckAt = Now, AutoBlocked = item.Blocked,
+                ReadingJson = JsonSerializer.Serialize(new ReceiptReading(item.Amount, "2026-12-03", item.Time,
+                    null, item.Destination, null, item.Status)) });
+        }
+        var alerts = new (decimal Amount, short Minute)[]
+        {
+            (29500, 729), (29500, 752), (29500, 795), (45000, 729), (45000, 730),
+            (35000, 729), (36000, 729), (37000, 730), (38000, 729), (50000, 729), (50000, 780)
+        };
+        for (var i = 0; i < alerts.Length; i++)
+            db.Set<BankTransferAlert>().Add(new BankTransferAlert { MessageKey = $"unreadable-{i}", Format = "direct",
+                Account = "1234", Amount = alerts[i].Amount, OperationDate = day, Minute = alerts[i].Minute });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var service = Service(db, http, automatic: true, staged: true);
+        await service.ProcessAsync(default);
+        Assert.Empty((await service.GetRunAsync(1, day, default)).PaymentIds["verified"]);
+        await service.RequestRunAsync(1, day, default, confirmMatches: true, confirmAmountGroups: true);
+        var changes = await service.ProcessAsync(default);
+        Assert.Equal([10, 11, 15], changes.Select(x => x.OrderId).Order().ToArray());
+        Assert.Empty(await service.ProcessAsync(default));
+        var result = await service.GetRunAsync(1, day, default);
+        Assert.False(result.Confirming);
+        Assert.Equal([10, 11, 15], result.PaymentIds["verified"]);
+        var minutes = await (from audit in db.Set<BankReconciliationAudit>()
+            join alert in db.Set<BankTransferAlert>() on audit.AlertId equals alert.Id
+            where audit.Action == "manualAmountGroup"
+            orderby audit.BankPaymentId
+            select alert.Minute).ToArrayAsync();
+        Assert.Equal<short>([729, 752, 730], minutes);
     }
 
     [BankReconciliationPostgreSqlFact]

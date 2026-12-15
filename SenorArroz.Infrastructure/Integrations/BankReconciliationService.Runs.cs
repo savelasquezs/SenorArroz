@@ -166,7 +166,7 @@ public sealed partial class BankReconciliationService
             if (status.Reading > 0) continue;
 
             await AdvanceRunAsync(run, 4, ct);
-            var amounts = run.ConfirmAmountGroups ? await FindBalancedAmountsAsync(run, ct) : [];
+            var amounts = run.ConfirmAmountGroups ? await FindAssignmentAmountsAsync(run, ct) : [];
             await AdvanceRunAsync(run, 5, ct);
             await FinishRunAsync(run, confirmedBy, amounts, changes, ct);
         }
@@ -269,21 +269,15 @@ public sealed partial class BankReconciliationService
         db.ChangeTracker.Clear();
     }
 
-    private async Task<decimal[]> FindBalancedAmountsAsync(BankReconciliationRun run, CancellationToken ct)
+    private async Task<decimal[]> FindAssignmentAmountsAsync(BankReconciliationRun run, CancellationToken ct)
     {
         if (!Settings!.Banks.TryGetValue(run.BankId, out var account) ||
             Settings.Banks.Any(x => x.Key != run.BankId && x.Value.LastFour == account.LastFour)) return [];
 
-        var alerts = await UnassignedAlerts().Where(a => a.Account == account.LastFour && a.OperationDate == run.PaymentDate)
-            .GroupBy(a => a.Amount).Select(g => new { Amount = g.Key, Count = g.Count() })
-            .ToDictionaryAsync(g => g.Amount, g => g.Count, ct);
-        if (alerts.Count == 0) return [];
-
-        var amounts = alerts.Keys.ToArray();
-        var payments = await ScopedBankPayments(run).Where(p => amounts.Contains(p.Amount) &&
-                (!p.IsVerified || !Receipts.Any(r => r.BankPaymentId == p.Id && r.AlertId != null)))
-            .GroupBy(p => p.Amount).Select(g => new { Amount = g.Key, Count = g.Count() }).ToListAsync(ct);
-        return payments.Where(p => alerts[p.Amount] == p.Count).Select(p => p.Amount).ToArray();
+        var availableAmounts = UnassignedAlerts().Where(a => a.Account == account.LastFour &&
+            a.OperationDate == run.PaymentDate).Select(a => a.Amount);
+        return await RunPayments(run).Where(p => !p.IsVerified && p.Id <= run.LastPaymentId &&
+            availableAmounts.Contains(p.Amount)).Select(p => p.Amount).Distinct().ToArrayAsync(ct);
     }
 
     private async Task AssignAmountGroupsAsync(BankReconciliationRun run, int confirmedBy, decimal[] amounts,
@@ -316,18 +310,60 @@ public sealed partial class BankReconciliationService
             }).AsTracking().ToListAsync(ct);
 
         var bankGroups = alerts.ToLookup(x => x.Alert.Amount);
-        foreach (var group in payments.GroupBy(x => x.Payment.Amount))
+        foreach (var paymentGroup in payments.GroupBy(x => x.Payment.Amount))
         {
-            var bankGroup = bankGroups[group.Key].ToArray();
-            var deposits = bankGroup.Select(x => x.Alert).ToArray();
-            if (group.Count() != deposits.Length || bankGroup.Any(x => !x.Assignable) ||
-                deposits.Where(x => x.Reference != null).GroupBy(x => x.Reference).Any(x => x.Count() > 1) ||
-                group.Any(x => !x.FullOrder || x.Payment.IsVerified || x.Payment.Id > run.LastPaymentId ||
+            var bankGroup = bankGroups[paymentGroup.Key].ToArray();
+            if (bankGroup.Length == 0 ||
+                bankGroup.Where(x => x.Alert.Reference != null).GroupBy(x => x.Alert.Reference).Any(x => x.Count() > 1))
+                continue;
+
+            var assigned = new HashSet<int>();
+            if (paymentGroup.Any(x => x.Receipt?.Status == "unreadable"))
+            {
+                var candidates = (from entry in paymentGroup
+                    let reading = Reading(entry.Receipt)
+                    where entry.Receipt?.MessageId != null && reading != null
+                    from deposit in bankGroup
+                    where MatchesAmountGroupEvidence(reading!, entry.Payment.Amount, deposit.Alert, account)
+                    select new { Entry = entry, Deposit = deposit, Reading = reading! }).ToArray();
+                var byPayment = candidates.ToLookup(x => x.Entry.Payment.Id);
+                var byAlert = candidates.ToLookup(x => x.Deposit.Alert.Id);
+                var hasUnknownCompetitor = byPayment.Count < paymentGroup.Count();
+                foreach (var candidate in candidates)
+                {
+                    var (payment, receipt) = (candidate.Entry.Payment, candidate.Entry.Receipt);
+                    var alert = candidate.Deposit.Alert;
+                    if (receipt is not { Status: "unreadable", AutoBlocked: false, RequiresManualConfirmation: false, AlertId: null } ||
+                        candidate.Reading.Status != "unreadable" ||
+                        payment.IsVerified || payment.Id > run.LastPaymentId || !Eligible(payment) ||
+                        !candidate.Deposit.Assignable || !EnabledAutomaticFormat(account, alert) ||
+                        byPayment[payment.Id].Count() != 1 || byAlert[alert.Id].Count() != 1 ||
+                        (hasUnknownCompetitor && candidate.Reading.Minute != alert.Minute) ||
+                        !await WhatsAppEvidenceStillVisibleAsync(receipt.MessageId, ct) ||
+                        !await ReceiptStillAppliesAsync(payment, receipt, ct) ||
+                        await HasConflictingReferenceAsync(payment, candidate.Reading, account, ct))
+                        continue;
+
+                    VerifyManually(payment, receipt, alert.Id, confirmedBy, "manualAmountGroup");
+                    assigned.Add(alert.Id);
+                    changes.Add(Change(payment));
+                }
+            }
+
+            var remaining = paymentGroup.Where(x => x.Receipt?.AlertId is not int id || !assigned.Contains(id)).ToArray();
+            var available = bankGroup.Where(x => !assigned.Contains(x.Alert.Id)).ToArray();
+            var deposits = available.Select(x => x.Alert).ToArray();
+            var acceptsPartialPayment = remaining is [var single] && deposits.Length == 1 &&
+                !run.ReviewPaymentIds.Contains(single.Payment.Id) &&
+                single.Receipt is null or { MessageId: null, ReadingJson: null, RequiresManualConfirmation: false };
+            if (remaining.Length != deposits.Length || available.Any(x => !x.Assignable) ||
+                remaining.Any(x => (!x.FullOrder && !acceptsPartialPayment) || x.Payment.IsVerified ||
+                    x.Payment.Id > run.LastPaymentId ||
                     !Eligible(x.Payment) || !SupportsAmountGroup(x.Receipt, deposits, account, run.PaymentDate, run.ReprocessExact)))
                 continue;
 
             var evidenceStillApplies = true;
-            foreach (var entry in group.Where(x => x.Receipt?.MessageId != null))
+            foreach (var entry in remaining.Where(x => x.Receipt?.MessageId != null))
             {
                 if (await WhatsAppEvidenceStillVisibleAsync(entry.Receipt!.MessageId, ct) &&
                     await ReceiptStillAppliesAsync(entry.Payment, entry.Receipt, ct)) continue;
@@ -336,12 +372,24 @@ public sealed partial class BankReconciliationService
             }
             if (!evidenceStillApplies) continue;
 
-            foreach (var (entry, deposit) in group.Zip(deposits))
+            foreach (var (entry, deposit) in remaining.Zip(deposits))
             {
                 VerifyManually(entry.Payment, entry.Receipt, deposit.Id, confirmedBy, "manualAmountGroup");
                 changes.Add(Change(entry.Payment));
             }
         }
+    }
+
+    private static bool MatchesAmountGroupEvidence(ReceiptReading reading, decimal amount, BankTransferAlert alert,
+        ReconciliationAccount account)
+    {
+        var stage = BankReconciliationRules.Stage(reading, amount, account.LastFour, AsReading(alert),
+            account.DestinationKey, account.QrMerchantCode, allowUnreadableDirect: true);
+        if (stage is null || (reading.SourceAccountHash != null && alert.SourceAccountHash != null &&
+            reading.SourceAccountHash != alert.SourceAccountHash)) return false;
+        return reading.Status == "completed" ||
+            (reading.Minute is short minute && (minute == alert.Minute || (Math.Abs(minute - alert.Minute) == 1 &&
+                account.StagedMatchingEnabled && account.MaxAutomaticStage >= TransferMatchStage.OneMinute)));
     }
 
     private static bool SupportsAmountGroup(BankPaymentReceipt? receipt, BankTransferAlert[] alerts,
