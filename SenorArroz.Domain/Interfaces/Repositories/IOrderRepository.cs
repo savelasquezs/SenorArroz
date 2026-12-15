@@ -11,6 +11,8 @@ public interface IOrderRepository
     Task<Order?> GetByIdAsync(int id, CancellationToken cancellationToken = default);
     Task<Order?> GetByIdWithDetailsAsync(int id, CancellationToken cancellationToken = default);
     Task<Order?> GetByIdWithFullDetailsAsync(int id, CancellationToken cancellationToken = default);
+    Task AssignReadyOrdersForDeliveryAsync(IReadOnlyList<Order> orders, int deliverymanId, CancellationToken cancellationToken = default);
+    Task<Dictionary<int, Order>> GetByIdsWithFullDetailsAsync(IReadOnlyCollection<int> ids, CancellationToken cancellationToken = default);
     Task<PagedResult<Order>> GetAllAsync(int page, int pageSize, string? sortBy = null, string? sortOrder = "asc", DateTime? fromDate = null, DateTime? toDate = null, int? branchId = null, bool forKitchen = false, CancellationToken cancellationToken = default);
     Task<Order> CreateAsync(Order order, CancellationToken cancellationToken = default);
     Task<Order> UpdateAsync(Order order, CancellationToken cancellationToken = default);

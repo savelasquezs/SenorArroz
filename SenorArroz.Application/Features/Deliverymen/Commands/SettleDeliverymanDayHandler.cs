@@ -9,6 +9,7 @@ using SenorArroz.Application.Features.Deliverymen.DTOs;
 using SenorArroz.Domain.Entities;
 using SenorArroz.Domain.Enums;
 using SenorArroz.Domain.Exceptions;
+using SenorArroz.Domain.Helpers;
 using SenorArroz.Domain.Interfaces.Repositories;
 
 namespace SenorArroz.Application.Features.Deliverymen.Commands;
@@ -187,6 +188,16 @@ public class SettleDeliverymanDayHandler : IRequestHandler<SettleDeliverymanDayC
 
         await using var tx = await _context.Database.BeginTransactionAsync(cancellationToken);
         await DeliveryRouteScope.LockDriversAsync(_context, [request.DeliverymanId], cancellationToken);
+        if (await _context.Orders.AsNoTracking().AnyAsync(x => x.BranchId == branchId
+            && x.DeliveryManId == request.DeliverymanId
+            && x.Status != OrderStatus.Delivered && x.Status != OrderStatus.Cancelled, cancellationToken))
+            throw new BusinessException(
+                "No puedes liquidar mientras el domiciliario tenga pedidos activos sin entregar o reasignar.");
+        var latestSettlement = await _context.DeliverymanDayStates.AsNoTracking()
+            .Where(x => x.BranchId == branchId && x.DeliverymanId == request.DeliverymanId && x.Date == settlementDate)
+            .Select(x => x.LastLiquidationAtUtc).SingleOrDefaultAsync(cancellationToken);
+        if (latestSettlement != lastLiquidationAtUtc)
+            throw new BusinessException("La liquidación cambió. Actualiza los valores antes de continuar.");
 
         var newAdvances = new List<DeliverymanAdvance>();
         var workSessionTokens = new List<string>();
@@ -294,6 +305,13 @@ public class SettleDeliverymanDayHandler : IRequestHandler<SettleDeliverymanDayC
         if (closesCurrentWorkSession)
         {
             var nowUtc = ColombiaTimeHelper.EnsureUtc(_clock.UtcNow);
+            var settledUser = await _context.Users.SingleAsync(u => u.Id == request.DeliverymanId, cancellationToken);
+            settledUser.DeliveryLoginBlockedAtUtc = nowUtc;
+            var separateDelivery = UserSessionRules.HasSeparateDeliverySession(settledUser);
+            var deliverySessionId = UserSessionRules.GetSessionId(settledUser, deliveryApp: true);
+            if (separateDelivery) settledUser.ActiveDeliverySessionId = null;
+            else settledUser.ActiveSessionId = null;
+
             var activeSessions = await _context.DeliveryWorkSessions
                 .Where(x => x.DeliverymanId == request.DeliverymanId
                             && x.Status == DeliveryWorkSessionStatus.Active)
@@ -312,10 +330,15 @@ public class SettleDeliverymanDayHandler : IRequestHandler<SettleDeliverymanDayC
                 .Where(x => x.UserId == request.DeliverymanId)
                 .Select(x => x.Token)
                 .ToListAsync(cancellationToken);
-            await _refreshTokenRepository.RevokeAllByUserIdAsync(
-                request.DeliverymanId,
-                "total-settlement",
-                cancellationToken);
+            if (!separateDelivery)
+                await _refreshTokenRepository.RevokeAllByUserIdAsync(
+                    request.DeliverymanId, "total-settlement", cancellationToken);
+            else if (deliverySessionId.HasValue)
+            {
+                var tokens = await _context.RefreshTokens.Where(token => token.UserId == settledUser.Id
+                    && token.SessionId == deliverySessionId && token.RevokedAt == null).ToListAsync(cancellationToken);
+                foreach (var token in tokens) token.Revoke("total-settlement", nowUtc);
+            }
         }
 
         await _context.SaveChangesAsync(cancellationToken);

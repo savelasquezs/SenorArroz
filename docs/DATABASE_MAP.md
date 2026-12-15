@@ -704,3 +704,7 @@ Auditoría de 129 tablas public: lector existente con 39 concesiones SELECT por 
 ## Comisiones de liquidación Wompi (2026-12-06)
 
 Sin cambio de esquema. Se reutilizan ExpenseHeader/ExpenseDetail/ExpenseBankPayment y la clave única existente (tenant_id, branch_id, inventory_operation_key). Los comprobantes automáticos usan `wompi-settlement:<app_payment_id>`; las consultas y las reversiones conservan los filtros de tenant y sucursal. El pago bancario IsAppSettlement representa el bruto; la comisión ligada al mismo banco completa el neto guardado en AppPayment.ActualSettledAmount.
+
+## Acceso a Domicilios tras liquidación
+
+El script add_delivery_login_block.sql agrega user.delivery_login_blocked_at_utc. Solo una liquidación total del día operativo bloquea las nuevas sesiones de Domicilios. El bloqueo persiste hasta que caja, administración o superadministración lo retire en la sede autorizada. La migración deja las liquidaciones históricas sin bloqueo persistente. Los bloqueos diarios vigentes previos al cambio se consultan por separado.

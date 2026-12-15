@@ -22,6 +22,19 @@ public static class DeliveryRouteScope
             await db.Database.ExecuteSqlInterpolatedAsync($"SELECT id FROM \"user\" WHERE id = {owner.Id} AND tenant_id = {owner.TenantId} FOR UPDATE", ct);
     }
 
+    public const string LiquidatedLoginMessage =
+        "Tu jornada se cerró por liquidación total. Pide a caja o a un administrador que habilite tu acceso.";
+
+    public static async Task EnsureDeliveryLoginAvailableAsync(IApplicationDbContext db, User user,
+        DateTime nowUtc, CancellationToken ct)
+    {
+        var today = ColombiaTimeHelper.GetTodayDateOnlyColombiaFromUtc(nowUtc);
+        if (user.DeliveryLoginBlockedAtUtc.HasValue || await db.DeliverymanDayStates.AsNoTracking()
+            .AnyAsync(state => state.DeliverymanId == user.Id && state.BranchId == user.BranchId
+                && state.Date == today && state.Blocked, ct))
+            throw new SenorArroz.Domain.Exceptions.BusinessException(LiquidatedLoginMessage);
+    }
+
     public static async Task EnsureCurrentSessionAsync(IApplicationDbContext db, ICurrentUser actor, CancellationToken ct)
     {
         if (actor.SessionId.HasValue && !await db.Users.AsNoTracking().Where(u => u.Id == actor.Id)

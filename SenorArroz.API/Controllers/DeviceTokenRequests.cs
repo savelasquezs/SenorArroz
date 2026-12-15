@@ -49,4 +49,5 @@ public class StartDeliveryWorkSessionRequest
 
     [StringLength(40)]
     public string? AppVersion { get; set; }
+    public bool OnlyIfFirstToday { get; set; }
 }

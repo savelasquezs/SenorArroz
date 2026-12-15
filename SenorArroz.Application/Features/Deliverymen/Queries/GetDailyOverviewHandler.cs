@@ -48,6 +48,8 @@ public class GetDailyOverviewHandler : IRequestHandler<GetDailyOverviewQuery, Da
         var (fromDate, toDate) = ResolveDateRange(request);
         var branchId = ResolveBranchId(request);
         var isSingleCalendarDay = !(request.FromDate.HasValue && request.ToDate.HasValue);
+        var today = ColombiaTimeHelper.GetNowInColombia().Date;
+        var isToday = isSingleCalendarDay && (request.Date?.Date ?? today) == today;
 
         List<DeliverymanDayState> dayStatesForBranchDate = [];
         if (isSingleCalendarDay && branchId.HasValue)
@@ -118,7 +120,8 @@ public class GetDailyOverviewHandler : IRequestHandler<GetDailyOverviewQuery, Da
             .ToHashSet();
         var allUsers = await _userRepository.GetAllAsync(null, cancellationToken);
         var deliverymen = allUsers
-            .Where(u => referencedDeliverymanIds.Contains(u.Id))
+            .Where(u => referencedDeliverymanIds.Contains(u.Id) || isToday && u.DeliveryLoginBlockedAtUtc.HasValue
+                && (!branchId.HasValue || u.BranchId == branchId))
             .OrderBy(u => u.Name)
             .ToList();
 
@@ -197,6 +200,8 @@ public class GetDailyOverviewHandler : IRequestHandler<GetDailyOverviewQuery, Da
                     st.DayBlocked = ds.Blocked;
                     st.LiquidationMode = ds.LiquidationMode;
                 }
+                if (isToday && dmUser.DeliveryLoginBlockedAtUtc.HasValue)
+                    st.DayBlocked = true;
             }
         }
 
@@ -206,7 +211,7 @@ public class GetDailyOverviewHandler : IRequestHandler<GetDailyOverviewQuery, Da
             .Concat(onTheWayCountByDeliveryman.Where(kv => kv.Value > 0).Select(kv => kv.Key))
             .ToHashSet();
         var deliverymenVisible = deliverymenStats
-            .Where(s => visibleDeliverymanIds.Contains(s.DeliverymanId))
+            .Where(s => visibleDeliverymanIds.Contains(s.DeliverymanId) || isToday && s.DayBlocked)
             .ToList();
         var visibleIds = deliverymenVisible.Select(s => s.DeliverymanId).ToHashSet();
         var advancesVisible = advanceDtos.Where(a => visibleIds.Contains(a.DeliverymanId)).ToList();

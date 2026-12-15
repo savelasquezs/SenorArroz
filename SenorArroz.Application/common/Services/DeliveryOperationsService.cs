@@ -41,9 +41,7 @@ public sealed class DeliveryOperationsService(IApplicationDbContext db, ICurrent
     private async Task<DeliveryContextDto> ReadContextAsync(CancellationToken ct)
     {
         var owner = await OwnerAsync(ct);
-        var route = await db.DeliveryRoutes.AsNoTracking().Where(r => r.DeliverymanId == actor.Id && r.BranchId == actor.BranchId
-            && (r.Status == DeliveryRouteStatus.Open || r.Status == DeliveryRouteStatus.InProgress))
-            .OrderByDescending(r => r.Id).FirstOrDefaultAsync(ct);
+        var route = await ActiveRoutes().FirstOrDefaultAsync(ct);
         var routeId = route?.Id;
         var assigned = await Orders().Where(o => o.DeliveryManId == actor.Id && o.BranchId == actor.BranchId
             && ((routeId.HasValue && o.DeliveryRouteId == routeId)
@@ -60,11 +58,8 @@ public sealed class DeliveryOperationsService(IApplicationDbContext db, ICurrent
                 ? !DeliveryRouteScope.BelongsToSession(route, activeSession, clock.UtcNow)
                 : (route.RouteStartedAtUtc ?? route.LastAssignmentAtUtc)
                     < ColombiaTimeHelper.GetTodayStartInUtcFromUtc(clock.UtcNow));
-        if (route is not null) {
-            var sequence = await db.DeliveryRouteStops.AsNoTracking().Where(s => s.DeliveryRouteId == route.Id)
-                .OrderBy(s => s.StopSequence).Select(s => s.OrderId).ToListAsync(ct);
-            orders = orders.OrderBy(o => sequence.IndexOf(o.Id)).ToList();
-        }
+        if (route is not null)
+            orders = orders.OrderBy(o => o.DeliveryRouteStop?.StopSequence ?? -1).ToList();
         var closure = await db.DeliveryRoutes.AsNoTracking().Where(r => r.DeliverymanId == actor.Id && r.BranchId == actor.BranchId
             && (r.ClosureSource == "return" || r.ClosureSource == "next_route"))
             .OrderByDescending(r => r.CompletedAtUtc).FirstOrDefaultAsync(ct);
@@ -80,7 +75,13 @@ public sealed class DeliveryOperationsService(IApplicationDbContext db, ICurrent
             mapper.Map<List<OrderDto>>(pendingOutsideRoute));
     }
 
-    private IQueryable<Order> Orders() => db.Orders.AsNoTracking().Include(o => o.Address).ThenInclude(a => a!.Neighborhood)
+    private IQueryable<DeliveryRoute> ActiveRoutes() => db.DeliveryRoutes.AsNoTracking()
+        .Where(r => r.DeliverymanId == actor.Id && r.BranchId == actor.BranchId
+            && (r.Status == DeliveryRouteStatus.Open || r.Status == DeliveryRouteStatus.InProgress))
+        .OrderByDescending(r => r.Id);
+
+    private IQueryable<Order> Orders() => db.Orders.AsNoTracking().Include(o => o.DeliveryRouteStop)
+        .Include(o => o.Address).ThenInclude(a => a!.Neighborhood)
         .Include(o => o.Customer).Include(o => o.OrderDetails).ThenInclude(d => d.Product).ThenInclude(p => p.Category)
         .Include(o => o.BankPayments).Include(o => o.AppPayments).Include(o => o.Deposits).AsSplitQuery();
 
@@ -94,7 +95,8 @@ public sealed class DeliveryOperationsService(IApplicationDbContext db, ICurrent
         return owner;
     }
 
-    public async Task<DeliveryOperationResult> ExecuteAsync(DeliveryOperationRequest request, CancellationToken ct)
+    public async Task<DeliveryOperationResult> ExecuteAsync(DeliveryOperationRequest request, CancellationToken ct,
+        bool deferRoutingRecalculation = false)
     {
         if (request.OperationId == Guid.Empty || request.Kind is not ("take" or "deliver" or "address")
             || request.RecordedAt.Kind != DateTimeKind.Utc || request.RecordedAt > clock.UtcNow.AddMinutes(2))
@@ -104,7 +106,7 @@ public sealed class DeliveryOperationsService(IApplicationDbContext db, ICurrent
         var replayed = false;
         await routeLock.ExecuteDriverAsync(actor.Id, async token =>
         {
-            await OwnerAsync(token);
+            var owner = await OwnerAsync(token);
             var receipt = await db.EntityAuditLogs.AsNoTracking().SingleOrDefaultAsync(a =>
                 a.EntityType == "delivery_operation" && a.EntityId == actor.Id && a.OperationType == key, token);
             if (receipt is not null)
@@ -118,11 +120,11 @@ public sealed class DeliveryOperationsService(IApplicationDbContext db, ICurrent
             if (request.Kind == "take")
             {
                 await EnsureNoPendingDeliveriesAsync(token);
-                var context = await ContextAsync(token);
-                if (context.LastTakeId != request.ExpectedLastTakeId
-                    || context.RouteId != request.RouteId && context.RouteId is not null)
+                var routeId = await ActiveRoutes().Select(r => (int?)r.Id).FirstOrDefaultAsync(token);
+                if (owner.LastDeliveryTakeId != request.ExpectedLastTakeId
+                    || routeId.HasValue && routeId != request.RouteId)
                     throw new OrderConcurrencyException();
-                if (context.RouteId is null && request.RouteId.HasValue
+                if (routeId is null && request.RouteId.HasValue
                     && !await db.DeliveryRoutes.AnyAsync(r => r.Id == request.RouteId && r.DeliverymanId == actor.Id && r.BranchId == actor.BranchId
                         && r.Status == DeliveryRouteStatus.Completed && r.ClosureSource == "return", token))
                     throw new OrderConcurrencyException();
@@ -134,7 +136,8 @@ public sealed class DeliveryOperationsService(IApplicationDbContext db, ICurrent
                 {
                     OrderIds = selection.OrderIds, ProposalId = selection.ProposalId,
                     ExpectedPlanVersion = selection.ExpectedPlanVersion, ModifiedProposal = selection.ModifiedProposal,
-                    SelectionFingerprint = selection.SelectionFingerprint, ReplaceActiveRoute = true
+                    SelectionFingerprint = selection.SelectionFingerprint, ReplaceActiveRoute = true,
+                    DeferRoutingRecalculation = deferRoutingRecalculation
                 }, token);
                 await DeliveryRouteScope.AdvanceContextAsync(db, [actor.Id], token, request.OperationId);
             }
@@ -168,7 +171,8 @@ public sealed class DeliveryOperationsService(IApplicationDbContext db, ICurrent
                     await CorrectAddressAsync(order, request, token);
                 }
             }
-            await DeliveryRouteScope.AdvanceContextAsync(db, [actor.Id], token);
+            if (request.Kind != "take")
+                await DeliveryRouteScope.AdvanceContextAsync(db, [actor.Id], token);
             db.EntityAuditLogs.Add(new EntityAuditLog
             {
                 TenantId = actor.TenantId, BranchId = actor.BranchId, EntityType = "delivery_operation",

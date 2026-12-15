@@ -18,6 +18,41 @@ namespace SenorArroz.Tests;
 public class ExclusiveDeliverySessionTests
 {
     [Fact]
+    public async Task Login_FullSettlementDeniesDeliveryAccessAcrossDays()
+    {
+        await using var db = CreateDb();
+        var now = new DateTime(2026, 7, 23, 15, 0, 0, DateTimeKind.Utc);
+        var loginUser = new User
+        {
+            Id = 6, BranchId = 7, Role = UserRole.Deliveryman, Active = true,
+            Name = "Domiciliario", Email = "domiciliario@test.example", PasswordHash = "hash",
+            DeliveryLoginBlockedAtUtc = now.AddDays(-1)
+        };
+        AttachTenant(loginUser);
+        db.Users.Add(loginUser);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var auth = new Mock<IAuthRepository>();
+        auth.Setup(x => x.GetUserByEmailAsync(loginUser.Email, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(loginUser);
+        auth.Setup(x => x.ValidatePasswordAsync(loginUser, "secret", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        var tokens = new Mock<IRefreshTokenRepository>();
+        var handler = new LoginHandler(auth.Object, tokens.Object, Mock.Of<IJwtService>(),
+            Mock.Of<IMapper>(), new FakeClock(now), db, Mock.Of<IDeliveryAppVersionPolicy>());
+
+        var error = await Assert.ThrowsAsync<BusinessException>(() => handler.Handle(new LoginCommand
+        {
+            Email = loginUser.Email, Password = "secret", DeviceInstallationId = "device-b"
+        }, default));
+
+        Assert.Contains("Pide a caja", error.Message);
+        Assert.Null((await db.Users.SingleAsync()).ActiveSessionId);
+        tokens.Verify(x => x.AddAsync(It.IsAny<RefreshToken>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
     public async Task Login_Deliveryman_ReplacesSessionAndClosesPreviousWorkSession()
     {
         await using var db = CreateDb();

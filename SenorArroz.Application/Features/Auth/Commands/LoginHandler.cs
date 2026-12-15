@@ -1,4 +1,4 @@
-﻿using AutoMapper;
+using AutoMapper;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
 using SenorArroz.Application.Common.Interfaces;
@@ -78,6 +78,8 @@ namespace SenorArroz.Application.Features.Auth.Commands
             var trackedUser = await _db.Users.FirstAsync(
                     candidate => candidate.Id == user.Id && candidate.Active,
                     cancellationToken);
+            if ((isDeliveryAppLogin || isDeliveryman) && request.MfaId is null)
+                await DeliveryRouteScope.EnsureDeliveryLoginAvailableAsync(_db, trackedUser, _clock.UtcNow, cancellationToken);
             var separateDeliverySession = UserSessionRules.HasSeparateDeliverySession(trackedUser);
             DateTime? mfaEnd = null;
             string[]? recoveryCodes = null;
@@ -94,6 +96,8 @@ namespace SenorArroz.Application.Features.Auth.Commands
                     await staffMfa.SendAsync(trackedUser, step, cancellationToken);
                     return new AuthResponseDto { Mfa = step.Challenge };
                 }
+                if ((isDeliveryAppLogin || isDeliveryman) && request.MfaId is not null)
+                    await DeliveryRouteScope.EnsureDeliveryLoginAvailableAsync(_db, trackedUser, _clock.UtcNow, cancellationToken);
                 mfaEnd = await staffMfa.RecordSessionAsync(trackedUser, sessionId,
                     isDeliveryAppLogin && separateDeliverySession, cancellationToken);
                 if (step.RecoveryCodes is { Length: > 0 }) recoveryCodes = step.RecoveryCodes;
@@ -115,7 +119,9 @@ namespace SenorArroz.Application.Features.Auth.Commands
             {
                 var activeWorkSessions = await _db.DeliveryWorkSessions
                     .Where(candidate => candidate.DeliverymanId == user.Id
-                                        && candidate.Status == DeliveryWorkSessionStatus.Active)
+                        && candidate.Status == DeliveryWorkSessionStatus.Active
+                        && (!isDeliveryAppLogin || deviceInstallationId == null
+                            || candidate.DeviceInstallationId != deviceInstallationId))
                     .ToListAsync(cancellationToken);
                 foreach (var workSession in activeWorkSessions)
                     workSession.Close(_clock.UtcNow, DeliveryWorkSessionEndReason.UserChange);

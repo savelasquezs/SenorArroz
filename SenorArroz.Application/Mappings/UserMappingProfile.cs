@@ -18,6 +18,7 @@ namespace SenorArroz.Application.Mappings
 
             // CreateUserDto -> User (para crear)
             CreateMap<CreateUserDto, User>()
+                .ForMember(dest => dest.DeliveryLoginBlockedAtUtc, opt => opt.Ignore())
                 .ForMember(dest => dest.DeliveryContextVersion, opt => opt.Ignore())
                 .ForMember(dest => dest.LastDeliveryTakeId, opt => opt.Ignore())
                 .ForMember(dest => dest.Id, opt => opt.Ignore())
@@ -45,6 +46,7 @@ namespace SenorArroz.Application.Mappings
 
             // UpdateUserDto -> User (para actualizar)
             CreateMap<UpdateUserDto, User>()
+                .ForMember(dest => dest.DeliveryLoginBlockedAtUtc, opt => opt.Ignore())
                 .ForMember(dest => dest.DeliveryContextVersion, opt => opt.Ignore())
                 .ForMember(dest => dest.LastDeliveryTakeId, opt => opt.Ignore())
                 .ForMember(dest => dest.Id, opt => opt.Ignore())
