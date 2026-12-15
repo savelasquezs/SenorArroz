@@ -511,7 +511,8 @@ public static class WhatsAppProductSuggestions
             if (size is not null)
                 remaining = Regex.Replace(remaining, $@"\b(?:{Sizes}|mega)\b", " ");
 
-            var capacity = Regex.Match(remaining, PreferredCapacity);
+            var capacity = remaining.Contains("para", StringComparison.Ordinal) || remaining.Contains("persona", StringComparison.Ordinal)
+                ? Regex.Match(remaining, PreferredCapacity) : System.Text.RegularExpressions.Match.Empty;
             if (!capacity.Success) capacity = Regex.Match(remaining, ExplicitCapacity);
             if (!capacity.Success) capacity = Regex.Match(remaining, @"\b(?<singlePortion>porcion)\b");
             int? requestedCapacity = null;
@@ -704,7 +705,18 @@ public static class WhatsAppProductSuggestions
     private static string PriceList(IEnumerable<CatalogProduct> products) =>
         string.Join("\n", products.Select(p => $"{p.Name} · $ {p.Price.ToString("N0", Colombian)}"));
     private static Match Clarify(string reply) => new(null, 0, reply, true);
-    private static bool Contains(string text, string term) => Regex.IsMatch(text, TermPattern(term));
+    private static bool Contains(string text, string term)
+    {
+        if (term.Length == 0) return false;
+        for (var index = text.IndexOf(term, StringComparison.Ordinal); index >= 0;
+            index = text.IndexOf(term, index + 1, StringComparison.Ordinal))
+        {
+            var end = index + term.Length;
+            if ((index == 0 || !char.IsLetterOrDigit(text[index - 1]))
+                && (end == text.Length || !char.IsLetterOrDigit(text[end]))) return true;
+        }
+        return false;
+    }
     private static string ReplaceTerm(string text, string term) => Regex.Replace(text, TermPattern(term), " ");
     private static string TermPattern(string term) => $@"(?<![\p{{L}}\d]){Regex.Escape(term)}(?![\p{{L}}\d])";
     private static string NormalizeBeverageVariant(string text) => Regex.Replace(text, @"\b(?:sin\s+azucar|cero)\b", "zero");
