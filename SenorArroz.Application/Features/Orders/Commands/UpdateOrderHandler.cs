@@ -81,7 +81,7 @@ public class UpdateOrderHandler : IRequestHandler<UpdateOrderCommand, OrderDto>
         {
             if (request.Order.DeliveryFee.Value < 0)
                 throw new BusinessException("La tarifa de domicilio no puede ser negativa");
-            if (assistedDispatch && request.Order.DeliveryFee != existingOrder.DeliveryFee
+            if (assistedDispatch && existingOrder.Type != OrderType.Onsite && request.Order.DeliveryFee != existingOrder.DeliveryFee
                 && (!request.Order.AddressId.HasValue || request.Order.AddressId == existingOrder.AddressId))
                 throw new BusinessException("La tarifa de este pedido incluye el ajuste de despacho confirmado en WhatsApp.");
             var type = request.Order.Type ?? existingOrder.Type;
@@ -238,14 +238,22 @@ public class UpdateOrderHandler : IRequestHandler<UpdateOrderCommand, OrderDto>
         if (request.Order.CustomerId.HasValue && !await _db.Customers.AsNoTracking().AnyAsync(
             c => c.Id == existingOrder.CustomerId && c.TenantId == existingOrder.TenantId, cancellationToken))
             throw new BusinessException("El cliente no pertenece al restaurante actual");
-        if (request.Order.AddressId.HasValue && existingOrder.Type != OrderType.Onsite)
+        var addsAssistedDelivery = assistedDispatch && existingOrder.Type != OrderType.Onsite
+            && existingOrder.AddressId.HasValue && (beforeType == OrderType.Onsite || !beforeAddressId.HasValue);
+        if (addsAssistedDelivery || (request.Order.AddressId.HasValue && existingOrder.Type != OrderType.Onsite))
         {
             var service = await _db.AddressBranches.AsNoTracking().SingleOrDefaultAsync(a =>
                 a.AddressId == existingOrder.AddressId && a.BranchId == addressBranchId
                 && a.TenantId == existingOrder.TenantId && a.Address.CustomerId == existingOrder.CustomerId, cancellationToken);
             if (service is null || !service.IsCovered)
                 throw new BusinessException("La dirección no está cubierta por la sucursal que fija la tarifa del pedido");
-            if (assistedDispatch && beforeAddressId != existingOrder.AddressId)
+            if (addsAssistedDelivery)
+            {
+                existingOrder.WhatsAppAssistanceSurcharge = await WhatsAppAssistance.Active(_db, existingOrder.TenantId)
+                    .Where(a => a.SourceBranchId == addressBranchId && a.ReceivingBranchId == existingOrder.BranchId && a.ReceiverDispatches)
+                    .Select(a => a.DeliverySurcharge).SingleOrDefaultAsync(cancellationToken);
+            }
+            if (assistedDispatch && (addsAssistedDelivery || beforeAddressId != existingOrder.AddressId))
                 existingOrder.DeliveryFee = checked(service.DeliveryFee + existingOrder.WhatsAppAssistanceSurcharge);
             else if (!assistedDispatch && !request.Order.DeliveryFee.HasValue)
                 existingOrder.DeliveryFee = service.DeliveryFee;
@@ -266,7 +274,7 @@ public class UpdateOrderHandler : IRequestHandler<UpdateOrderCommand, OrderDto>
         {
             if (!existingOrder.AddressId.HasValue)
                 throw new BusinessException("El pedido con adicional de domicilio requiere una dirección.");
-            if (beforeAddressId == existingOrder.AddressId)
+            if (!addsAssistedDelivery && beforeAddressId == existingOrder.AddressId)
                 existingOrder.DeliveryFee = beforeDeliveryFee;
             if (existingOrder.OrderDetails.Sum(d => (long)d.Quantity * d.UnitPrice - d.Discount) < existingOrder.WhatsAppAssistanceSurcharge)
                 throw new BusinessException("El valor de los productos es insuficiente para compensar el adicional de domicilio.");
