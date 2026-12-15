@@ -39,7 +39,8 @@ public class BranchMappingProfile : Profile
             .ForMember(dest => dest.TotalAddresses, opt => opt.Ignore());
 
         CreateMap<CreateNeighborhoodDto, CreateNeighborhoodCommand>()
-            .ForMember(dest => dest.BranchId, opt => opt.Ignore());
+            .ForMember(dest => dest.BranchId, opt => opt.Ignore())
+            .ForMember(dest => dest.AssistanceConversationId, opt => opt.Ignore());
 
         CreateMap<UpdateNeighborhoodDto, UpdateNeighborhoodCommand>()
             .ForMember(dest => dest.Id, opt => opt.Ignore());
