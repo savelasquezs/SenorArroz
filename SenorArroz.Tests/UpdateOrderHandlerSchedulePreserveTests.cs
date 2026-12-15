@@ -129,6 +129,52 @@ public class UpdateOrderHandlerSchedulePreserveTests
     }
 
     [Theory]
+    [InlineData(null)]
+    [InlineData(12)]
+    public async Task Converts_an_assisted_pickup_using_the_source_tariff_and_agreed_surcharge(int? previousAddressId)
+    {
+        var utc = new DateTime(2026, 11, 8, 15, 0, 0, DateTimeKind.Utc);
+        await using var db = new ApplicationDbContext(new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options, currentTenant: TestTenantContext.Default,
+            tenantExecutionContext: TestTenantContext.Default);
+        db.Branches.Add(new Branch { Id = 2, Name = "Sucursal de origen", IsActive = true });
+        db.Customers.Add(new Customer { Id = 21, BranchId = 2, Name = "Cliente", Active = true });
+        db.Addresses.Add(new Address { Id = 12, CustomerId = 21, AddressText = "Calle 1" });
+        db.AddressBranches.Add(new AddressBranch { AddressId = 12, BranchId = 2, DeliveryFee = 5000 });
+        var agreement = new WhatsAppBranchAssistance
+        {
+            SourceBranchId = 2, ReceivingBranchId = 1, BranchLineId = 1,
+            ReceiverDispatches = true, Status = "active", DeliverySurcharge = 4000,
+        };
+        db.WhatsAppBranchAssistances.Add(agreement);
+        await db.SaveChangesAsync();
+
+        var order = FeeOrder(utc, OrderStatus.Taken);
+        order.Type = OrderType.Onsite;
+        order.CustomerId = 21;
+        order.AddressId = previousAddressId;
+        order.DeliveryFee = null;
+        order.WhatsAppAssistanceSourceBranchId = 2;
+        order.OrderDetails = [new() { Id = 1, ProductId = 10, Quantity = 2, UnitPrice = 84000, Discount = 16800, Subtotal = 151200 }];
+        var handler = BuildHandler(OrderRepository(order).Object, Mock.Of<IAddressRepository>(), utc, db: db);
+
+        await handler.Handle(new UpdateOrderCommand
+        {
+            Id = order.Id, Order = new() { Type = OrderType.Delivery, AddressId = 12 }
+        }, default);
+
+        agreement.DeliverySurcharge = 6000;
+        await db.SaveChangesAsync();
+        await handler.Handle(new UpdateOrderCommand { Id = order.Id, Order = new() { Notes = "Portería" } }, default);
+
+        Assert.Equal(9000, order.DeliveryFee);
+        Assert.Equal(4000, order.WhatsAppAssistanceSurcharge);
+        Assert.Equal(16800, Assert.Single(order.OrderDetails).Discount);
+        Assert.Equal(20800, order.DiscountTotal);
+        Assert.Equal(156200, order.Total);
+    }
+
+    [Theory]
     [InlineData(OrderStatus.Delivered)]
     [InlineData(OrderStatus.Cancelled)]
     [InlineData(OrderStatus.AwaitingPayment)]
