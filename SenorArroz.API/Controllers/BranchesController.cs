@@ -5,7 +5,6 @@ using Microsoft.AspNetCore.Mvc;
 using SenorArroz.Application.Features.Branches.Commands;
 using SenorArroz.Application.Features.Branches.DTOs;
 using SenorArroz.Application.Features.Branches.Queries;
-using SenorArroz.Application.Features.Customers.DTOs;
 using SenorArroz.Application.Common.Interfaces;
 using SenorArroz.Shared.Models;
 using SenorArroz.API.Filters;
@@ -181,18 +180,24 @@ public class BranchesController : ControllerBase
     /// </summary>
     /// <param name="branchId">ID de la sucursal</param>
     /// <param name="createNeighborhoodDto">Datos del barrio</param>
+    /// <param name="assistanceConversationId">Conversación atendida bajo un acuerdo de ayuda</param>
+    /// <param name="cancellationToken">Cancelación de la solicitud</param>
     /// <returns>Barrio creado</returns>
     [HttpPost("{branchId}/neighborhoods")]
+    [AllowCrossBranchOrderContext]
     [Authorize(Roles = "Superadmin,Admin,Cashier")]
-    public async Task<ActionResult<ApiResponse<NeighborhoodDto>>> CreateNeighborhood(
+    public async Task<ActionResult<ApiResponse<BranchNeighborhoodDto>>> CreateNeighborhood(
         int branchId,
-        [FromBody] CreateNeighborhoodDto createNeighborhoodDto)
+        [FromBody] CreateNeighborhoodDto createNeighborhoodDto,
+        [FromQuery] int? assistanceConversationId = null,
+        CancellationToken cancellationToken = default)
     {
-        _branchContext.EnsureAccess(branchId);
+        if (!assistanceConversationId.HasValue) _branchContext.EnsureAccess(branchId);
         var command = _mapper.Map<CreateNeighborhoodCommand>(createNeighborhoodDto);
         command.BranchId = branchId;
+        command.AssistanceConversationId = assistanceConversationId;
 
-        var result = await _mediator.Send(command);
+        var result = await _mediator.Send(command, cancellationToken);
         return CreatedAtAction(
             nameof(GetBranchNeighborhoods),
             new { branchId },

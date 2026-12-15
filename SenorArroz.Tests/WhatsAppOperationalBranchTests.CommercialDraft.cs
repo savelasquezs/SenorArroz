@@ -11,6 +11,7 @@ using SenorArroz.Application.Common.Helpers;
 using SenorArroz.Application.Common.Interfaces;
 using SenorArroz.Application.Common.Models;
 using SenorArroz.Application.Common.Services;
+using SenorArroz.Application.Features.Branches.Commands;
 using SenorArroz.Application.Features.Orders.Commands;
 using SenorArroz.Application.Features.Orders.DTOs;
 using SenorArroz.Application.Features.Inventory.DTOs;
@@ -28,6 +29,60 @@ namespace SenorArroz.Tests;
 
 public sealed partial class WhatsAppOperationalBranchTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Creating_a_neighborhood_for_an_assisted_order_requires_an_active_agreement_and_owned_chat(bool ownLine)
+    {
+        await using var db = CreateDb();
+        await SeedCentralConversationAsync(db, operationalBranchId: 1, assignedUserId: 7);
+        var conversation = await db.WhatsAppConversations.SingleAsync();
+        conversation.ChannelSettingId = null;
+        conversation.BranchId = ownLine ? 1 : 2;
+        conversation.BranchLineId = ownLine ? 41 : 42;
+        db.WhatsAppBranchSettings.AddRange(
+            new WhatsAppBranchSetting { Id = 41, BranchId = 1, PhoneNumberId = "local", IsActive = true, IsVerified = true },
+            new WhatsAppBranchSetting { Id = 42, BranchId = 2, PhoneNumberId = "assisted", IsActive = true, IsVerified = true });
+        var agreement = new WhatsAppBranchAssistance
+        {
+            SourceBranchId = 2, ReceivingBranchId = 1, BranchLineId = 42, RequestedById = 7,
+            Status = "active", ReceiverDispatches = true,
+        };
+        db.WhatsAppBranchAssistances.Add(agreement);
+        await db.SaveChangesAsync();
+
+        var mapper = new MapperConfiguration(configuration =>
+            configuration.AddProfile<SenorArroz.Application.Mappings.BranchMappingProfile>(), NullLoggerFactory.Instance).CreateMapper();
+        var actor = new Mock<ICurrentUser>();
+        actor.SetupGet(user => user.Id).Returns(7);
+        actor.SetupGet(user => user.Role).Returns("Cashier");
+        actor.SetupGet(user => user.BranchId).Returns(1);
+        var handler = new CreateNeighborhoodHandler(new NeighborhoodRepository(db), new BranchRepository(db, Mock.Of<IClock>()),
+            actor.Object, mapper, db, TestTenantContext.Default, new TestBranchContext());
+        var request = new CreateNeighborhoodCommand { BranchId = 2, Name = "  Los Cedros  ", DeliveryFee = 5000 };
+
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => handler.Handle(request, default));
+        request.AssistanceConversationId = conversation.Id;
+        conversation.AssignedUserId = 8;
+        await db.SaveChangesAsync();
+        await Assert.ThrowsAsync<BranchAccessDeniedException>(() => handler.Handle(request, default));
+        conversation.AssignedUserId = 7;
+        await db.SaveChangesAsync();
+
+        var result = await handler.Handle(request, default);
+        Assert.Equal(2, result.BranchId);
+        Assert.Equal("Los Cedros", result.Name);
+        Assert.Equal(5000, result.DeliveryFee);
+        await Assert.ThrowsAsync<BusinessException>(() => handler.Handle(request, default));
+
+        agreement.Status = "ended";
+        await db.SaveChangesAsync();
+        request.Name = "Otro barrio";
+        var failure = await Record.ExceptionAsync(() => handler.Handle(request, default));
+        Assert.True(failure is BusinessException or BranchAccessDeniedException);
+        Assert.Single(await db.Neighborhoods.ToListAsync());
+    }
+
     private static readonly WhatsAppProductSuggestions.CatalogProduct[] SuggestionCatalog =
     [
         new(1, "Arroz ropa vieja con chicharrón Súper", "Arroz Ropa Vieja con Chicharrón", "rice", null, 7, 9, 66000),
