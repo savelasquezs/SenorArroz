@@ -444,6 +444,11 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
         ReconciliationAccount account, CancellationToken ct, int? batchConfirmedBy = null, bool exactReprocess = false,
         int? requiredAlertId = null)
     {
+        if (payment.IsVerified && receipt.AlertId is not null && receipt.Rule == "manual")
+        {
+            receipt.Status = "verified";
+            return;
+        }
         if (!payment.IsVerified && reading.Amount is decimal amount && amount != payment.Amount)
         {
             receipt.Status = "amountMismatch";
@@ -456,10 +461,7 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
         }
 
         var alerts = await MatchingAmountAsync(payment, reading, account, ct);
-        var conflictingReference = reading.Reference is not null && reading.OperationDate is DateOnly date &&
-            await Alerts.AnyAsync(alert => alert.Account == account.LastFour && alert.OperationDate == date &&
-                alert.Reference == reading.Reference && alert.Amount != payment.Amount, ct);
-        if (conflictingReference)
+        if (await HasConflictingReferenceAsync(payment, reading, account, ct))
         {
             receipt.Status = "conflict";
             return;
@@ -478,7 +480,7 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
             alerts.Count(x => x.Minute == reading.Minute) > 1;
         if (payment.IsVerified)
         {
-            receipt.Status = receipt.AlertId is null ? "manual" : receipt.Rule == "manual" ? "verified" :
+            receipt.Status = receipt.AlertId is null ? "manual" :
                 !ambiguousMinute && exact.Length == 1 && exact[0].Alert.Id == receipt.AlertId ? "verified" : "conflict";
             return;
         }
@@ -515,13 +517,20 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
             ct, batchConfirmedBy, exactReprocess, exactEligible, requiredAlertId);
     }
 
+    private Task<bool> HasConflictingReferenceAsync(BankPayment payment, ReceiptReading reading,
+        ReconciliationAccount account, CancellationToken ct) =>
+        reading.Reference is not null && reading.OperationDate is DateOnly date
+            ? Alerts.AnyAsync(alert => alert.Account == account.LastFour && alert.OperationDate == date &&
+                alert.Reference == reading.Reference && alert.Amount != payment.Amount, ct)
+            : Task.FromResult(false);
+
     private async Task EvaluateStagedAsync(BankPayment payment, BankPaymentReceipt receipt, ReceiptReading reading,
         ReconciliationAccount account, DateOnly day, List<BankTransferAlert> alerts, CancellationToken ct,
         int? batchConfirmedBy, bool exactReprocess, int? requiredAlertId)
     {
-        if (payment.IsVerified && (receipt.AlertId is null || receipt.Rule == "manual"))
+        if (payment.IsVerified && receipt.AlertId is null)
         {
-            receipt.Status = receipt.AlertId is null ? "manual" : "verified";
+            receipt.Status = "manual";
             return;
         }
         if (alerts.Count == 0)

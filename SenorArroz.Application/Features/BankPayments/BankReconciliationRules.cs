@@ -82,9 +82,11 @@ public static partial class BankReconciliationRules
             : DestinationMatches(receipt, account, alert.Format, allowedKey);
 
     public static TransferMatchStage? Stage(ReceiptReading receipt, decimal amount, string account,
-        TransferAlertReading alert, string? allowedKey, string? qrMerchantCode = null)
+        TransferAlertReading alert, string? allowedKey, string? qrMerchantCode = null, bool allowUnreadableDirect = false)
     {
-        if (receipt.Status != "completed" || receipt.Amount != amount || alert.Amount != amount ||
+        if ((receipt.Status != "completed" &&
+                !(allowUnreadableDirect && receipt.Status == "unreadable" && alert.Format == "direct")) ||
+            receipt.Amount != amount || alert.Amount != amount ||
             receipt.OperationDate != alert.Date || alert.Account != account ||
             !DestinationMatches(receipt, account, alert, allowedKey, qrMerchantCode)) return null;
 
