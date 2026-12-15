@@ -198,6 +198,65 @@ public sealed class RemoteOrderManagementPostgreSqlTests : IAsyncLifetime
 
     [PostgreSqlIntegrationFact]
     [Trait("Category", "PostgreSqlIntegration")]
+    public async Task Marking_an_assisted_origin_in_an_owned_chat_exposes_only_that_customers_history()
+    {
+        await using var db = Db();
+        db.Branches.Add(new Branch { Id = 3, Name = "Tercera", Address = "C", Phone1 = "3000000002" });
+        db.Customers.AddRange(new Customer { Id = 81, BranchId = 2, Name = "Cliente del chat" },
+            new Customer { Id = 82, BranchId = 2, Name = "Otro cliente" });
+        db.WhatsAppBranchSettings.AddRange(
+            new WhatsAppBranchSetting { Id = 41, BranchId = 1, PhoneNumberId = "recipient", IsActive = true, IsVerified = true },
+            new WhatsAppBranchSetting { Id = 42, BranchId = 2, PhoneNumberId = "source", IsActive = true, IsVerified = true });
+        var chat = new WhatsAppConversation { Id = 61, TenantId = 1, BranchId = 1, BranchLineId = 41,
+            CustomerId = 81, PhoneNumber = "3000000011", AttentionMode = WhatsAppAttentionMode.Human, AssignedUserId = 70 };
+        db.WhatsAppConversations.Add(chat);
+        var agreement = new WhatsAppBranchAssistance { SourceBranchId = 2, ReceivingBranchId = 1, BranchLineId = 42,
+            RequestedById = 70, Status = "active", ReceiverDispatches = true };
+        db.WhatsAppBranchAssistances.Add(agreement);
+        var clock = new Clock();
+        var draft = WhatsAppCommercialDraft.New(chat, clock.UtcNow);
+        WhatsAppCommercialDraft.Write(draft, new() { BranchId = 1, CustomerId = 81 });
+        db.WhatsAppCommerceSessions.Add(draft);
+        db.Orders.AddRange(PreviousOrder(11, 81, 2), PreviousOrder(12, 82, 2), PreviousOrder(13, 81, 3));
+        await db.SaveChangesAsync();
+
+        var user = new Actor();
+        var branch = new TestBranchContext();
+        var repository = new OrderRepository(db, clock);
+        var search = new SearchOrdersHandler(repository, Mapper(), user, db, branch);
+        var details = new GetOrderWithDetailsHandler(repository, Mapper(), user, branch, db);
+        var management = new OrderManagementService(db, user, branch, clock);
+        var history = new SearchOrdersQuery { CustomerId = 81, IncludeAssistedOrders = true };
+        Assert.Empty((await search.Handle(history, default)).Items);
+
+        WhatsAppCommercialDraft.Write(draft, new() { BranchId = 1, CustomerId = 81, WhatsAppAssistanceSourceBranchId = 2 });
+        await db.SaveChangesAsync();
+        Assert.Equal(11, Assert.Single((await search.Handle(history, default)).Items).Id);
+        Assert.Equal(11, (await details.Handle(new() { Id = 11 }, default))!.Id);
+        await Assert.ThrowsAsync<BranchScopeMismatchException>(() => details.Handle(new() { Id = 12 }, default));
+        await Assert.ThrowsAsync<BranchScopeMismatchException>(() => details.Handle(new() { Id = 13 }, default));
+        await Assert.ThrowsAsync<BranchScopeMismatchException>(() => management.GetOptions(11, default));
+
+        chat.AssignedUserId = null;
+        chat.AttentionMode = WhatsAppAttentionMode.WaitingForHuman;
+        await db.SaveChangesAsync();
+        Assert.Empty((await search.Handle(history, default)).Items);
+        chat.AssignedUserId = 70;
+        chat.AttentionMode = WhatsAppAttentionMode.Human;
+        agreement.Status = "ended";
+        await db.SaveChangesAsync();
+        Assert.Empty((await search.Handle(history, default)).Items);
+        await Assert.ThrowsAsync<BranchScopeMismatchException>(() => details.Handle(new() { Id = 11 }, default));
+
+        static Order PreviousOrder(int id, int customerId, int branchId) => new()
+        {
+            Id = id, BranchId = branchId, OriginBranchId = branchId, CustomerId = customerId,
+            TakenById = 70, Type = OrderType.Onsite, Status = OrderStatus.Delivered, StatusTimes = "{}"
+        };
+    }
+
+    [PostgreSqlIntegrationFact]
+    [Trait("Category", "PostgreSqlIntegration")]
     public async Task Editing_detached_reservation_order_after_a_cash_receipt_parent_is_tracked_succeeds()
     {
         await using var db = Db();

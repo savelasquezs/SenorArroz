@@ -31,7 +31,7 @@ public class GetOrderWithDetailsHandler : IRequestHandler<GetOrderWithDetailsQue
         if (order == null)
             return null;
 
-        await OrderAccessRules.EnsureReadAccessAsync(order, _currentUser, _branch, _db, cancellationToken);
+        await OrderAccessRules.EnsureReadAccessAsync(order, _currentUser, _branch, _db, cancellationToken, allowCustomerHistory: true);
 
         return _mapper.Map<OrderWithDetailsDto>(order);
     }

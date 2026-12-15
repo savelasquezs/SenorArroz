@@ -83,14 +83,16 @@ public class SearchOrdersHandler : IRequestHandler<SearchOrdersQuery, PagedResul
             branchFilter = _branchContext?.RequireBranch() ?? _currentUser.BranchId;
 
         IQueryable<int>? assistedOrderIds = null;
-        if (request.IncludeAssistedOrders && request.CustomerId is > 0 && !request.RemoteOnly
+        if (request.IncludeAssistedOrders && request.CustomerId is int customerId && customerId > 0 && !request.RemoteOnly
             && !request.TransferVerificationMode && OrderAccessRules.IsManagementRole(_currentUser.Role)
             && _currentUser.TenantId > 0 && _branchContext?.EffectiveBranchId is int workspace
             && workspace == branchFilter)
         {
             assistedOrderIds = WhatsAppAssistance.AccessibleOrders(_context, _currentUser.TenantId, workspace)
-                .Where(order => order.CustomerId == request.CustomerId)
-                .Select(order => order.Id);
+                .Where(order => order.CustomerId == customerId)
+                .Select(order => order.Id)
+                .Union(await WhatsAppAssistance.CustomerHistoryOrderIdsAsync(_context, _currentUser.TenantId,
+                    workspace, _currentUser.Id, customerId, cancellationToken));
         }
 
         var result = await _orderRepository.SearchOrdersAsync(

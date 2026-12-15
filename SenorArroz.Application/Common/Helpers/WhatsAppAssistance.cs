@@ -81,6 +81,47 @@ public static class WhatsAppAssistance
                 && sharedSessions.Any(session => session.BranchId == order.BranchId && session.OrderId == order.Id)));
     }
 
+    public static async Task<IQueryable<int>> CustomerHistoryOrderIdsAsync(IApplicationDbContext db, int tenantId,
+        int workspace, int userId, int customerId, CancellationToken ct)
+    {
+        var chats = await BranchInbox(db, tenantId, workspace)
+            .Where(chat => chat.CustomerId == customerId && chat.AssignedUserId == userId
+                && chat.AttentionMode == WhatsAppAttentionMode.Human)
+            .ToListAsync(ct);
+        var agreements = new HashSet<int>();
+        foreach (var chat in chats)
+        {
+            int? markedSource = null;
+            if (chat.BranchId == workspace)
+            {
+                var session = await db.WhatsAppCommerceSessions.AsNoTracking().Where(s => s.ConversationId == chat.Id)
+                    .OrderByDescending(s => s.Id).FirstOrDefaultAsync(ct);
+                if (session is not { Status: "active" }) continue;
+                var draft = WhatsAppCommercialDraft.Read(session);
+                if (draft.CustomerId != customerId || draft.WhatsAppAssistanceSourceBranchId is null) continue;
+                markedSource = draft.WhatsAppAssistanceSourceBranchId;
+            }
+
+            try
+            {
+                var route = await ResolveAsync(db, chat, workspace, markedSource, ct);
+                if (route is not null) agreements.Add(route.AgreementId);
+            }
+            catch (BusinessException)
+            {
+                continue;
+            }
+        }
+
+        var orders = db.Orders.AsNoTracking();
+        if (agreements.Count == 0) return orders.Where(_ => false).Select(order => order.Id);
+        var agreementIds = agreements.ToArray();
+        var sourceBranches = IncomingLines(db, tenantId, workspace)
+            .Where(line => agreementIds.Contains(line.AgreementId)).Select(line => line.BranchId);
+        return orders.Where(order => order.TenantId == tenantId && order.CustomerId == customerId
+            && sourceBranches.Contains(order.BranchId)).Select(order => order.Id);
+    }
+
     public static IQueryable<int> AccessibleOrderIds(IApplicationDbContext db, IQueryable<Order> candidates,
         int tenantId, int receivingBranchId, int[] agreementIds)
     {
