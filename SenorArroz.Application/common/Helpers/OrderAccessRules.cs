@@ -32,15 +32,25 @@ public static class OrderAccessRules
     }
 
     public static async Task EnsureReadAccessAsync(Order order, ICurrentUser user, IBranchContext branch,
-        IApplicationDbContext db, CancellationToken ct)
+        IApplicationDbContext db, CancellationToken ct, bool allowCustomerHistory = false)
     {
         if (IsManagementRole(user.Role) && user.TenantId > 0 && order.TenantId == user.TenantId
             && branch.EffectiveBranchId is int workspace && order.BranchId != workspace
-            && !IsOriginAccess(order, user, branch)
-            && await WhatsAppAssistance.AccessibleOrders(db, user.TenantId, workspace).AnyAsync(o => o.Id == order.Id, ct))
+            && !IsOriginAccess(order, user, branch))
         {
-            branch.EnsureAccess(workspace);
-            return;
+            var canRead = await WhatsAppAssistance.AccessibleOrders(db, user.TenantId, workspace)
+                .AnyAsync(o => o.Id == order.Id, ct);
+            if (!canRead && allowCustomerHistory && order.CustomerId is int customerId)
+            {
+                var history = await WhatsAppAssistance.CustomerHistoryOrderIdsAsync(db, user.TenantId, workspace,
+                    user.Id, customerId, ct);
+                canRead = await history.ContainsAsync(order.Id, ct);
+            }
+            if (canRead)
+            {
+                branch.EnsureAccess(workspace);
+                return;
+            }
         }
 
         EnsureAccess(order, user, branch);
