@@ -17,6 +17,8 @@ namespace SenorArroz.Application.Features.Auth.DTOs
         [MaxLength(16)] public string? MfaChannel { get; set; }
         [MaxLength(6)] public string? MfaCode { get; set; }
         [MaxLength(24)] public string? RecoveryCode { get; set; }
+        public bool TrustDevice { get; set; }
+        public string? TrustedDeviceToken { get; set; }
 
         [MaxLength(64, ErrorMessage = "El identificador del dispositivo no puede superar 64 caracteres")]
         public string? DeviceInstallationId { get; set; }

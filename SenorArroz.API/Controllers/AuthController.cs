@@ -21,6 +21,7 @@ namespace SenorArroz.API.Controllers;
 [Route("api/[controller]")]
 public class AuthController : ControllerBase
 {
+    private const string TrustedDeviceCookie = "__Host-staff-trusted-device";
     private readonly IMediator _mediator;
     private readonly IMapper _mapper;
     private readonly IDeliveryAppVersionPolicy _deliveryAppVersionPolicy;
@@ -58,9 +59,35 @@ public class AuthController : ControllerBase
         command.IpAddress = GetIpAddress();
         command.DeliveryAppVersion = DeliveryAppVersionHeaders.Read(Request);
         command.IsWebClient = DeliveryAppVersionHeaders.IsWebClient(Request);
+        if (command.IsWebClient)
+            command.TrustedDeviceToken = Request.Cookies[TrustedDeviceCookie];
 
         var result = await _mediator.Send(command);
+        if (command.IsWebClient && result.TrustedDeviceToken is { } token)
+        {
+            Response.Cookies.Append(TrustedDeviceCookie, token, new CookieOptions
+            {
+                HttpOnly = true,
+                Secure = true,
+                SameSite = SameSiteMode.Strict,
+                Path = "/",
+                MaxAge = TimeSpan.FromHours(result.TrustedDeviceHours)
+            });
+            result.TrustedDeviceToken = null;
+        }
         return result.Mfa is null ? Ok(result) : Ok(new { result.Mfa });
+    }
+
+    [HttpDelete("mfa/trusted-devices")]
+    [Authorize]
+    [EnableRateLimiting("auth-sensitive")]
+    public async Task<IActionResult> RevokeTrustedDevices([FromServices] StaffMfaService mfa,
+        [FromServices] IAuthRepository auth, CancellationToken ct)
+    {
+        var identity = await GetMfaIdentityAsync(auth, ct);
+        if (identity is not { } current) return Unauthorized();
+        await mfa.RevokeTrustedDevicesAsync(current.User, ct);
+        return NoContent();
     }
 
     [HttpGet("mfa")]

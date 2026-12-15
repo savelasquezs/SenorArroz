@@ -83,6 +83,8 @@ namespace SenorArroz.Application.Features.Auth.Commands
             var separateDeliverySession = UserSessionRules.HasSeparateDeliverySession(trackedUser);
             DateTime? mfaEnd = null;
             string[]? recoveryCodes = null;
+            string? trustedDeviceToken = null;
+            var trustedDeviceHours = 0;
             if (requiresMfa)
             {
                 if (trackedUser.PasswordHash != user.PasswordHash || trackedUser.Email != user.Email)
@@ -99,8 +101,10 @@ namespace SenorArroz.Application.Features.Auth.Commands
                 if ((isDeliveryAppLogin || isDeliveryman) && request.MfaId is not null)
                     await DeliveryRouteScope.EnsureDeliveryLoginAvailableAsync(_db, trackedUser, _clock.UtcNow, cancellationToken);
                 mfaEnd = await staffMfa.RecordSessionAsync(trackedUser, sessionId,
-                    isDeliveryAppLogin && separateDeliverySession, cancellationToken);
+                    isDeliveryAppLogin && separateDeliverySession, step.UsedTrustedDevice, cancellationToken);
                 if (step.RecoveryCodes is { Length: > 0 }) recoveryCodes = step.RecoveryCodes;
+                trustedDeviceToken = step.TrustedDeviceToken;
+                trustedDeviceHours = step.TrustedDeviceHours;
             }
             if (isDeliveryAppLogin && separateDeliverySession)
             {
@@ -162,7 +166,9 @@ namespace SenorArroz.Application.Features.Auth.Commands
                 RefreshToken = refreshToken,
                 ExpiresAt = _clock.UtcNow.AddMinutes(requiresMfa ? staffMfa!.TokenLifetimeMinutes : 720),
                 User = userInfo,
-                RecoveryCodes = recoveryCodes
+                RecoveryCodes = recoveryCodes,
+                TrustedDeviceToken = trustedDeviceToken,
+                TrustedDeviceHours = trustedDeviceHours
             };
         }
 
