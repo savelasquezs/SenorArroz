@@ -27,6 +27,7 @@ public class WhatsAppConversationConfiguration : IEntityTypeConfiguration<WhatsA
         builder.Property(x => x.Status).HasColumnName("status").HasMaxLength(20).IsRequired()
             .HasConversion(v => StatusToDb(v), v => StatusFromDb(v));
         builder.Property(x => x.LastMessageAt).HasColumnName("last_message_at");
+        builder.Property(x => x.IsPinned).HasColumnName("is_pinned").HasDefaultValue(false);
         builder.Property(x => x.LastMessagePreview).HasColumnName("last_message_preview").HasMaxLength(500);
         builder.Property(x => x.UnreadCount).HasColumnName("unread_count").HasDefaultValue(0);
         builder.Property(x => x.LastCustomerMessageAt).HasColumnName("last_customer_message_at");

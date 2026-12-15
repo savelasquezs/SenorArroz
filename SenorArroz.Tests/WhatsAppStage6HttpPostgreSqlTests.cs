@@ -104,13 +104,13 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
             var first = await db.WhatsAppConversations.SingleAsync();
             first.HumanAssignedAt = first.AttentionModeUpdatedAt = originalAssignment;
             first.LastMessageAt = first.LastCustomerMessageAt = originalAssignment;
-            for (var id = 12; id <= 16; id++)
+            for (var id = 12; id <= 17; id++)
                 db.WhatsAppConversations.Add(new WhatsAppConversation
                 {
                     Id = id, BranchId = 1, OperationalBranchId = 1, ChannelSettingId = 1, PhoneNumber = $"5730000000{id}",
                     AttentionMode = WhatsAppAttentionMode.Human, AssignedUserId = 7, AttentionModeUpdatedAt = originalAssignment,
                     HumanAssignedAt = originalAssignment, LastMessageAt = originalAssignment,
-                    IsPaymentPending = id == 12, NeedsHumanResponse = id == 14,
+                    IsPaymentPending = id == 12, NeedsHumanResponse = id == 14, IsPinned = id == 17,
                     LastCustomerMessageAt = id == 14 ? _clock.UtcNow.AddHours(-3) : originalAssignment
                 });
             db.WhatsAppCommerceSessions.Add(new WhatsAppCommerceSession
@@ -118,7 +118,7 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
             var order = await db.Orders.SingleAsync();
             order.Status = OrderStatus.Delivered;
             order.SetStatusTimes(new() { ["delivered"] = _clock.UtcNow.AddHours(-3) });
-            for (var id = 12; id <= 16; id++)
+            for (var id = 12; id <= 17; id++)
             {
                 var subsequentOrder = new Order
                 {
@@ -179,6 +179,12 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
         await Receive(11, "wamid.returned", _clock.UtcNow);
         await Receive(11, "wamid.returned", _clock.UtcNow);
         await Receive(15, "wamid.before-sweep", _clock.UtcNow);
+        await Receive(17, "wamid.pinned", _clock.UtcNow);
+        var pinned = await verify.WhatsAppConversations.AsNoTracking().SingleAsync(c => c.Id == 17);
+        Assert.True(pinned.IsPinned);
+        Assert.Equal(WhatsAppAttentionMode.Human, pinned.AttentionMode);
+        Assert.Equal(7, pinned.AssignedUserId);
+        Assert.Equal(1, pinned.UnreadCount);
         var reopened = await verify.WhatsAppConversations.AsNoTracking().Where(x => x.Id == 11 || x.Id == 15).ToArrayAsync();
         Assert.All(reopened, c =>
         {
@@ -286,6 +292,91 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
         using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         var match = Assert.Single(json.RootElement.GetProperty("data").GetProperty("items").EnumerateArray());
         Assert.Equal(12, match.GetProperty("id").GetInt32());
+    }
+
+    [PostgreSqlIntegrationFact]
+    [Trait("Category", "PostgreSqlIntegration")]
+    public async Task Pinned_chats_lead_inbox_pages_and_stay_open_until_unpinned_or_manually_closed()
+    {
+        _clock.UtcNow = new DateTime(2026, 12, 5, 20, 0, 0, DateTimeKind.Utc);
+        var old = _clock.UtcNow.AddDays(-2);
+        using (var tenant = _tenant.BeginTenantScope(1))
+        {
+            await using var db = Db();
+            await SeedManualAsync(db);
+            db.Users.Add(new User { Id = 8, BranchId = 1, Role = UserRole.Cashier, Name = "Segundo asesor", Email = "second@example.invalid" });
+            db.WhatsAppConversations.Add(new WhatsAppConversation
+            {
+                Id = 12, BranchId = 1, OperationalBranchId = 1, ChannelSettingId = 1, PhoneNumber = "573000000012",
+                AttentionMode = WhatsAppAttentionMode.Human, AssignedUserId = 7, AttentionModeUpdatedAt = _clock.UtcNow,
+                LastMessageAt = _clock.UtcNow
+            });
+            await db.SaveChangesAsync();
+            await db.WhatsAppConversations.Where(c => c.Id == 11)
+                .ExecuteUpdateAsync(set => set.SetProperty(c => c.CreatedAt, old)
+                    .SetProperty(c => c.AttentionModeUpdatedAt, old)
+                    .SetProperty(c => c.LastMessageAt, old)
+                    .SetProperty(c => c.LastCustomerMessageAt, old));
+        }
+
+        await using var app = await Stage6HttpAsync();
+        using var client = app.GetTestClient();
+        async Task<HttpResponseMessage> Pin(int id, string actor, bool isPinned)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Put, $"/api/whatsapp/conversations/{id}/pin")
+                { Content = JsonContent.Create(new { isPinned }) };
+            request.Headers.Add("X-Test-Actor", actor);
+            return await client.SendAsync(request);
+        }
+        using var denied = await Pin(11, "8", true);
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        using var otherTenant = await Pin(11, "17", true);
+        Assert.Equal(HttpStatusCode.NotFound, otherTenant.StatusCode);
+        using var pinned = await Pin(11, "7", true);
+        Assert.Equal(HttpStatusCode.OK, pinned.StatusCode);
+
+        client.DefaultRequestHeaders.Add("X-Test-Actor", "7");
+        async Task<JsonElement> Page(string? cursor = null)
+        {
+            using var response = await client.GetAsync("/api/whatsapp/conversations/page?limit=1"
+                + (cursor is null ? "" : "&cursor=" + Uri.EscapeDataString(cursor)));
+            response.EnsureSuccessStatusCode();
+            return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
+        }
+        var first = await Page();
+        var firstItem = Assert.Single(first.GetProperty("items").EnumerateArray());
+        Assert.Equal(11, firstItem.GetProperty("id").GetInt32());
+        Assert.True(firstItem.GetProperty("isPinned").GetBoolean());
+        var second = await Page(first.GetProperty("nextCursor").GetString());
+        Assert.Equal(12, Assert.Single(second.GetProperty("items").EnumerateArray()).GetProperty("id").GetInt32());
+        Assert.False(second.GetProperty("hasMore").GetBoolean());
+
+        await using var services = new ServiceCollection()
+            .AddSingleton<ITenantExecutionContext>(_tenant).AddSingleton<IClock>(_clock)
+            .AddSingleton(Mock.Of<IWhatsAppNotificationService>()).AddScoped<WhatsAppAttentionService>()
+            .AddScoped<IApplicationDbContext>(_ => Db()).BuildServiceProvider();
+        using var worker = new WhatsAppIdleAttentionWorker(services.GetRequiredService<IServiceScopeFactory>(),
+            NullLogger<WhatsAppIdleAttentionWorker>.Instance);
+        Assert.Equal(0, await worker.ScanAsync(default));
+        using var pinRecent = await Pin(12, "7", true);
+        Assert.Equal(HttpStatusCode.OK, pinRecent.StatusCode);
+        using var manualClose = await client.PostAsJsonAsync("/api/whatsapp/conversations/12/attention-actions",
+            new { action = "close", expectedVersion = 0 });
+        Assert.Equal(HttpStatusCode.OK, manualClose.StatusCode);
+        var closed = (await manualClose.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("data");
+        Assert.Equal("closed", closed.GetProperty("attentionMode").GetString());
+        Assert.False(closed.GetProperty("isPinned").GetBoolean());
+
+        using var unpinned = await Pin(11, "7", false);
+        Assert.Equal(HttpStatusCode.OK, unpinned.StatusCode);
+        Assert.Equal(1, await worker.ScanAsync(default));
+        using var tenantAfter = _tenant.BeginTenantScope(1);
+        await using var verify = Db();
+        Assert.All(await verify.WhatsAppConversations.AsNoTracking().ToListAsync(), chat =>
+        {
+            Assert.Equal(WhatsAppAttentionMode.Closed, chat.AttentionMode);
+            Assert.False(chat.IsPinned);
+        });
     }
 
     [PostgreSqlIntegrationFact]
