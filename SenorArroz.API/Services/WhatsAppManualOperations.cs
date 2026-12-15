@@ -399,12 +399,15 @@ public sealed partial class WhatsAppManualOperations : ControllerBase
         if (order.CustomerId is not int customerId || (conversation.CustomerId != customerId
             && !await TryLinkMatchingAddressCustomerAsync(conversation, session, customerId, ct)))
             return Invalid("Vincula el cliente del pedido con esta conversación antes de compartir sus direcciones.");
-        var addresses = await _db.AddressBranches.AsNoTracking()
-            .Where(x => x.BranchId == order.BranchId && x.Branch.IsActive && x.IsCovered && x.DeliveryFee >= 0
-                && x.Address.CustomerId == customerId && x.Address.Customer.Active && x.Address.AddressText.Trim() != "")
+        var workspace = _branchContext.EffectiveBranchId ?? _currentUser.BranchId;
+        var route = await WhatsAppAssistance.ResolveAsync(_db, conversation, workspace, order.WhatsAppAssistanceSourceBranchId, ct);
+        if (route is not null && route.DispatchBranchId != order.BranchId)
+            return Invalid("Actualiza la sede de despacho antes de enviar las direcciones.");
+        var addresses = await WhatsAppAssistance.CoveredAddresses(_db, TenantId, route?.SourceBranchId ?? order.BranchId)
+            .Where(x => x.Address.CustomerId == customerId && x.Address.Customer.Active && x.Address.AddressText.Trim() != "")
             .OrderByDescending(x => x.Address.IsPrimary).ThenBy(x => x.AddressId)
             .Select(x => new { x.AddressId, x.Address.AddressText, x.Address.AdditionalInfo }).ToListAsync(ct);
-        if (addresses.Count == 0) return Invalid("Este cliente no tiene direcciones con cobertura confirmada en la sucursal que prepara.");
+        if (addresses.Count == 0) return Invalid("Este cliente no tiene direcciones con cobertura confirmada en la sucursal de origen del pedido.");
         var options = addresses.Select(x =>
         {
             var label = string.Join(", ", new[] { x.AddressText.Trim(), x.AdditionalInfo?.Trim() }.Where(y => !string.IsNullOrWhiteSpace(y)));
@@ -412,7 +415,7 @@ public sealed partial class WhatsAppManualOperations : ControllerBase
         }).ToArray();
         return await SendChoicePromptAsync(conversation, session, order, setting, recipient,
             addresses.Count == 1 ? "¿Entregamos en esta dirección?" : "Elige dónde quieres recibir tu pedido.",
-            "Ver direcciones", options, null, ct);
+            "Ver direcciones", options, null, ct, addressWorkspaceBranchId: workspace, addressAssistanceAgreementId: route?.AgreementId);
     }
 
     private async Task<bool> TryLinkMatchingAddressCustomerAsync(WhatsAppConversation conversation,
@@ -454,7 +457,7 @@ public sealed partial class WhatsAppManualOperations : ControllerBase
         CreateOrderDto order, ConversationChannelCredentials setting,
         string recipient, string body, string listButton, CommercialChoice[] options, int? productGroupId, CancellationToken ct,
         WhatsAppProductChoiceSourceDto? source = null, int quantity = 1, int? takenOrderId = null, string? kitchenNote = null,
-        bool fromCatalogShortcut = false)
+        bool fromCatalogShortcut = false, int? addressWorkspaceBranchId = null, int? addressAssistanceAgreementId = null)
     {
         if (takenOrderId.HasValue)
             body = $"Tu pedido #{takenOrderId} ya fue tomado. Agregaremos la opción que elijas.\n\n{body}";
@@ -493,7 +496,8 @@ public sealed partial class WhatsAppManualOperations : ControllerBase
                 AddressIds: productGroupId.HasValue ? null : group.Select(x => x.Id).ToArray(),
                 ProductGroupId: productGroupId, ProductPrices: productGroupId.HasValue ? group.ToDictionary(x => x.Id, x => x.Price) : null,
                 ProductChoiceSource: source, Quantity: quantity, TakenOrderId: takenOrderId, KitchenNote: kitchenNote,
-                OptionOrigin: optionOrigin, OriginMessageId: originMessageId);
+                OptionOrigin: optionOrigin, OriginMessageId: originMessageId,
+                AddressWorkspaceBranchId: addressWorkspaceBranchId, AddressAssistanceAgreementId: addressAssistanceAgreementId);
             var message = new WhatsAppMessage
             {
                 ConversationId = conversation.Id,

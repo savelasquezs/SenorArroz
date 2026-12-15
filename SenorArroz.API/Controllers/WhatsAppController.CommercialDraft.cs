@@ -395,15 +395,15 @@ public partial class WhatsAppController
         if (price is not null)
         {
             facts.Add(price);
-            changes.Add($"Domicilio al cliente: ${price.BaseFee:N0}. Adicional para el domiciliario: ${price.Surcharge:N0}.");
+            changes.Add($"Domicilio ajustado: ${price.CourierFee:N0}. Descuento sobre productos: ${price.Surcharge:N0}.");
         }
         if (order.Type == OrderType.Delivery && (!order.CustomerId.HasValue || !order.AddressId.HasValue)) errors.Add("Selecciona cliente y dirección para el domicilio.");
-        if (order.AddressId.HasValue)
+        if (order.AddressId.HasValue && price is null)
         {
             var coverage = await _db.AddressBranches.AsNoTracking().SingleOrDefaultAsync(x => x.AddressId == order.AddressId && x.BranchId == order.BranchId, ct);
             facts.Add(new { coverage?.IsCovered, coverage?.DeliveryFee });
             if (coverage?.IsCovered != true) errors.Add("La dirección no tiene cobertura en la sucursal que prepara.");
-            else if (price is null && fee != coverage.DeliveryFee) errors.Add($"Actualiza el domicilio a ${coverage.DeliveryFee:N0} para esta sucursal.");
+            else if (fee != coverage.DeliveryFee) errors.Add($"Actualiza el domicilio a ${coverage.DeliveryFee:N0} para esta sucursal.");
         }
         if ((order.Type != OrderType.Onsite || order.BranchId != _branchContext.EffectiveBranchId) && string.IsNullOrWhiteSpace(order.GuestName)) errors.Add("Indica quién recibe o recoge.");
         if (order.Type == OrderType.Reservation && !order.ReservedFor.HasValue) errors.Add("Selecciona la fecha y hora de entrega.");

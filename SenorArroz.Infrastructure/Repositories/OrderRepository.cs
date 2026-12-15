@@ -845,7 +845,8 @@ public class OrderRepository : IOrderRepository
         bool appPaymentsUnsettledOnly = false,
         bool transferVerificationMode = false,
         CancellationToken cancellationToken = default, int? originBranchId = null,
-        bool activeReservationsOnly = false, int[]? transferPaymentIds = null, decimal? transferMatchAmount = null)
+        bool activeReservationsOnly = false, int[]? transferPaymentIds = null, decimal? transferMatchAmount = null,
+        IQueryable<int>? additionalOrderIds = null)
     {
         // PostgreSQL timestamp with time zone requiere UTC
         if (fromDate.HasValue && fromDate.Value.Kind != DateTimeKind.Utc)
@@ -870,7 +871,9 @@ public class OrderRepository : IOrderRepository
         query = query.ApplyOrderAppPaymentFilters(appId, appPaymentsUnsettledOnly);
 
         if (branchId.HasValue)
-            query = query.Where(o => o.BranchId == branchId);
+            query = additionalOrderIds is null
+                ? query.Where(o => o.BranchId == branchId)
+                : query.Where(o => o.BranchId == branchId || additionalOrderIds.Contains(o.Id));
 
         if (customerId.HasValue)
             query = query.Where(o => o.CustomerId == customerId);

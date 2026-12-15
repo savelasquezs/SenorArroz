@@ -159,22 +159,23 @@ public static class WhatsAppAssistance
         public int CourierFee => checked(BaseFee + Surcharge);
     }
 
+    public static IQueryable<AddressBranch> CoveredAddresses(IApplicationDbContext db, int tenantId, int branchId) =>
+        db.AddressBranches.AsNoTracking().Where(x => x.TenantId == tenantId && x.BranchId == branchId
+            && x.Branch.IsActive && x.IsCovered && x.DeliveryFee >= 0);
+
     public static async Task<DeliveryPrice?> PriceAsync(IApplicationDbContext db, int tenantId,
         CreateOrderDto order, Route? route, CancellationToken ct)
     {
         if (route is null || route.SourceBranchId == route.DispatchBranchId || order.Type == OrderType.Onsite
             || order.AddressId is not int addressId) return null;
 
-        var tariffs = await db.AddressBranches.AsNoTracking().Where(x => x.TenantId == tenantId && x.AddressId == addressId
-            && x.IsCovered && (x.BranchId == route.SourceBranchId || x.BranchId == route.DispatchBranchId))
-            .Select(x => new { x.BranchId, x.DeliveryFee }).ToListAsync(ct);
-        if (!tariffs.Any(x => x.BranchId == route.DispatchBranchId))
-            throw new BusinessException("La dirección no tiene cobertura en la sucursal que despacha.");
-        var source = tariffs.SingleOrDefault(x => x.BranchId == route.SourceBranchId)
+        var sourceFee = await CoveredAddresses(db, tenantId, route.SourceBranchId)
+            .Where(x => x.AddressId == addressId && x.Address.CustomerId == order.CustomerId)
+            .Select(x => (int?)x.DeliveryFee).SingleOrDefaultAsync(ct)
             ?? throw new BusinessException("Configura la tarifa habitual de esta dirección en la sucursal de origen.");
         if (order.OrderDetails.Sum(x => (long)x.UnitPrice * x.Quantity - x.Discount) < route.Surcharge)
             throw new BusinessException("El valor de los productos es insuficiente para compensar el adicional de domicilio.");
-        return new(source.DeliveryFee, route.Surcharge);
+        return new(sourceFee, route.Surcharge);
     }
 
     public static async Task<int?> FullReceiverAsync(IApplicationDbContext db, int tenantId, int branchId, int lineId, CancellationToken ct) =>

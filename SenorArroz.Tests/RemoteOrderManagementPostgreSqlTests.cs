@@ -114,6 +114,9 @@ public sealed class RemoteOrderManagementPostgreSqlTests : IAsyncLifetime
         });
         mapper.Setup(m => m.Map<OrderWithDetailsDto>(It.IsAny<object>()))
             .Returns((object source) => new OrderWithDetailsDto { Id = ((Order)source).Id, BranchId = ((Order)source).BranchId });
+        mapper.Setup(m => m.Map<List<OrderDto>>(It.IsAny<object>()))
+            .Returns((object source) => ((IEnumerable<Order>)source)
+                .Select(order => new OrderDto { Id = order.Id, BranchId = order.BranchId }).ToList());
         return mapper.Object;
     }
 
@@ -129,7 +132,10 @@ public sealed class RemoteOrderManagementPostgreSqlTests : IAsyncLifetime
         db.WhatsAppConversations.AddRange(
             new WhatsAppConversation { Id = 61, BranchId = 2, BranchLineId = 41, PhoneNumber = "3000000011" },
             new WhatsAppConversation { Id = 62, BranchId = 2, BranchLineId = 42, PhoneNumber = "3000000012" });
-        db.Orders.AddRange(ExistingOrder(11, 61), ExistingOrder(12, 62), ExistingOrder(13, null), ExistingOrder(14, null));
+        db.Customers.AddRange(new Customer { Id = 81, BranchId = 2, Name = "Cliente de la sucursal asistida" },
+            new Customer { Id = 82, BranchId = 2, Name = "Otro cliente" });
+        db.Orders.AddRange(ExistingOrder(11, 61), ExistingOrder(12, 62), ExistingOrder(13, null), ExistingOrder(14, null),
+            ExistingOrder(15, 61, customerId: 82), ExistingOrder(16, null, branchId: 1));
         var agreement = new WhatsAppBranchAssistance { SourceBranchId = 2, ReceivingBranchId = 1, BranchLineId = 41, RequestedById = 70 };
         db.WhatsAppBranchAssistances.Add(agreement);
         db.WhatsAppCommerceSessions.Add(new WhatsAppCommerceSession
@@ -145,14 +151,26 @@ public sealed class RemoteOrderManagementPostgreSqlTests : IAsyncLifetime
         var getOrder = new GetOrderByIdHandler(orderRepository, Mapper(), user, branch, db);
         var getDetails = new GetOrderWithDetailsHandler(orderRepository, Mapper(), user, branch, db);
         var management = new OrderManagementService(db, user, branch, new Clock());
+        var search = new SearchOrdersHandler(orderRepository, Mapper(), user, db, branch);
+        var history = new SearchOrdersQuery
+        {
+            CustomerId = 81, IncludeAssistedOrders = true, PageSize = 2, SortBy = "id", SortOrder = "asc"
+        };
 
         await Assert.ThrowsAsync<BranchScopeMismatchException>(() => getDetails.Handle(new() { Id = 11 }, default));
+        Assert.Equal(16, Assert.Single((await search.Handle(history, default)).Items).Id);
 
         agreement.Status = "active";
         await db.SaveChangesAsync();
         Assert.Equal(2, (await getOrder.Handle(new() { Id = 11 }, default))!.BranchId);
         Assert.Equal(11, (await getDetails.Handle(new() { Id = 11 }, default))!.Id);
         Assert.Equal(14, (await getDetails.Handle(new() { Id = 14 }, default))!.Id);
+        var firstPage = await search.Handle(history, default);
+        Assert.Equal(3, firstPage.TotalCount);
+        Assert.Equal(new[] { 11, 14 }, firstPage.Items.Select(order => order.Id));
+        history.Page = 2;
+        Assert.Equal(16, Assert.Single((await search.Handle(history, default)).Items).Id);
+        history.Page = 1;
         Assert.Equal(2, (await management.GetOptions(11, default)).BranchId);
         await Assert.ThrowsAsync<BranchScopeMismatchException>(() => getDetails.Handle(new() { Id = 12 }, default));
         await Assert.ThrowsAsync<BranchScopeMismatchException>(() => getDetails.Handle(new() { Id = 13 }, default));
@@ -161,16 +179,19 @@ public sealed class RemoteOrderManagementPostgreSqlTests : IAsyncLifetime
         await Assert.ThrowsAsync<BranchScopeMismatchException>(() => thirdBranch.Handle(new() { Id = 11 }, default));
         var kitchen = new GetOrderWithDetailsHandler(orderRepository, Mapper(), new Actor(Role: "Kitchen"), branch, db);
         await Assert.ThrowsAsync<BranchScopeMismatchException>(() => kitchen.Handle(new() { Id = 11 }, default));
+        var kitchenSearch = new SearchOrdersHandler(orderRepository, Mapper(), new Actor(Role: "Kitchen"), db, branch);
+        Assert.Equal(16, Assert.Single((await kitchenSearch.Handle(history, default)).Items).Id);
 
         agreement.Status = "ended";
         await db.SaveChangesAsync();
         await Assert.ThrowsAsync<BranchScopeMismatchException>(() => getDetails.Handle(new() { Id = 11 }, default));
         await Assert.ThrowsAsync<BranchScopeMismatchException>(() => management.GetOptions(11, default));
         Assert.Equal(2, (await getOrder.Handle(new() { Id = 10 }, default))!.BranchId);
+        Assert.Equal(16, Assert.Single((await search.Handle(history, default)).Items).Id);
 
-        static Order ExistingOrder(int id, int? conversationId) => new()
+        static Order ExistingOrder(int id, int? conversationId, int customerId = 81, int branchId = 2) => new()
         {
-            Id = id, BranchId = 2, OriginBranchId = 2, WhatsAppConversationId = conversationId,
+            Id = id, BranchId = branchId, OriginBranchId = branchId, WhatsAppConversationId = conversationId, CustomerId = customerId,
             TakenById = 70, Type = OrderType.Onsite, Status = OrderStatus.Delivered, StatusTimes = "{}"
         };
     }

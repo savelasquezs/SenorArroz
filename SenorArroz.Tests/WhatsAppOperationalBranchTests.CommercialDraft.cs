@@ -10,6 +10,7 @@ using SenorArroz.API.Services;
 using SenorArroz.Application.Common.Helpers;
 using SenorArroz.Application.Common.Interfaces;
 using SenorArroz.Application.Common.Models;
+using SenorArroz.Application.Common.Services;
 using SenorArroz.Application.Features.Orders.Commands;
 using SenorArroz.Application.Features.Orders.DTOs;
 using SenorArroz.Application.Features.Inventory.DTOs;
@@ -18,6 +19,7 @@ using SenorArroz.Application.Options;
 using SenorArroz.Domain.Entities;
 using SenorArroz.Domain.Enums;
 using SenorArroz.Domain.Exceptions;
+using SenorArroz.Domain.Interfaces.Repositories;
 using SenorArroz.Domain.Services;
 using SenorArroz.Infrastructure.Repositories;
 using SenorArroz.Shared.Models;
@@ -1117,18 +1119,22 @@ public sealed partial class WhatsAppOperationalBranchTests
     }
 
     [Theory]
-    [InlineData(2, null, null)]
-    [InlineData(7, null, null)]
-    [InlineData(7, "coverage", null)]
-    [InlineData(7, "old_context", null)]
-    [InlineData(7, "newer_prompt", null)]
-    [InlineData(7, "manual_address", null)]
-    [InlineData(2, null, "phone")]
-    [InlineData(2, null, "bsuid")]
-    [InlineData(2, null, "unrelated")]
-    [InlineData(2, null, "ambiguous")]
+    [InlineData(2, null, null, null)]
+    [InlineData(7, null, null, null)]
+    [InlineData(7, "coverage", null, null)]
+    [InlineData(7, "old_context", null, null)]
+    [InlineData(7, "newer_prompt", null, null)]
+    [InlineData(7, "manual_address", null, null)]
+    [InlineData(2, null, "phone", null)]
+    [InlineData(2, null, "bsuid", null)]
+    [InlineData(2, null, "unrelated", null)]
+    [InlineData(2, null, "ambiguous", null)]
+    [InlineData(2, null, null, "shared_line")]
+    [InlineData(2, null, null, "own_line")]
+    [InlineData(2, null, null, "reply_only")]
+    [InlineData(2, "ended_assistance", null, "shared_line")]
     public async Task Address_choice_uses_current_order_coverage_and_only_the_linked_prompt(int count, string? stale,
-        string? unlinked)
+        string? unlinked, string? assistance)
     {
         var recipient = unlinked == "bsuid" ? "CO.address-test" : "573121234567";
         await using var db = CreateDb();
@@ -1138,6 +1144,32 @@ public sealed partial class WhatsAppOperationalBranchTests
         conversation.WhatsAppUserId = unlinked == "bsuid" ? recipient : null;
         conversation.CustomerId = unlinked is null ? 20 : null;
         conversation.LastCustomerMessageAt = DateTime.UtcNow;
+        var dispatchBranch = assistance is "shared_line" or "own_line" ? 1 : 2;
+        var surcharge = assistance switch { "shared_line" => 4000, "own_line" => 5500, _ => 0 };
+        WhatsAppBranchAssistance? agreement = null;
+        if (assistance is not null)
+        {
+            var ownLine = assistance == "own_line";
+            conversation.BranchId = ownLine ? 1 : 2;
+            conversation.BranchLineId = ownLine ? 41 : 42;
+            conversation.ChannelSettingId = conversation.OperationalBranchId = null;
+            (await db.WhatsAppChannelSettings.SingleAsync()).PhoneNumberId = "central";
+            db.WhatsAppBranchSettings.Add(new WhatsAppBranchSetting
+            {
+                Id = 42, BranchId = 2, PhoneNumberId = ownLine ? "source" : "phone", AccessToken = "token",
+                IsActive = true, IsVerified = true, CoexistenceEnabled = true
+            });
+            if (ownLine)
+                db.WhatsAppBranchSettings.Add(new WhatsAppBranchSetting
+                {
+                    Id = 41, BranchId = 1, PhoneNumberId = "phone", AccessToken = "token",
+                    IsActive = true, IsVerified = true, CoexistenceEnabled = true
+                });
+            agreement = new WhatsAppBranchAssistance { SourceBranchId = 2, ReceivingBranchId = 1, BranchLineId = 42,
+                Status = "active", ReceiverDispatches = dispatchBranch == 1, DeliverySurcharge = surcharge };
+            db.WhatsAppBranchAssistances.Add(agreement);
+            await SeedCommercialCatalogAsync(db);
+        }
         db.Customers.Add(new Customer { Id = 20, Name = "Cliente de pruebas",
             Phone1 = unlinked == "unrelated" ? "3120000000" : "3121234567", WhatsAppUserId = conversation.WhatsAppUserId, Active = true });
         if (unlinked == "ambiguous")
@@ -1174,7 +1206,10 @@ public sealed partial class WhatsAppOperationalBranchTests
         var saved = DraftPayload(await controller.SaveCommercialDraft(11, new()
         {
             SessionId = draft.SessionId, ExpectedVersion = draft.Version,
-            Order = new() { BranchId = 2, CustomerId = 20, Type = OrderType.Delivery, Notes = "Conservar este pedido" },
+            Order = new() { BranchId = dispatchBranch, CustomerId = 20, Type = OrderType.Delivery, Notes = "Conservar este pedido",
+                WhatsAppConversationId = assistance is not null ? 11 : null,
+                WhatsAppAssistanceSourceBranchId = assistance == "own_line" ? 2 : null, GuestName = "Cliente",
+                OrderDetails = assistance is not null ? [new() { ProductId = 31, Quantity = 1, UnitPrice = 10000 }] : [] },
             Editor = JsonSerializer.SerializeToElement(new { addressId = (int?)null, orderItems = new[] { 41 } })
         }, default));
         var request = new WhatsAppDraftWriteDto { SessionId = saved.SessionId, ExpectedVersion = saved.Version };
@@ -1193,6 +1228,7 @@ public sealed partial class WhatsAppOperationalBranchTests
         Assert.NotNull(optionId);
         var clickedOption = optionId;
         var session = await db.WhatsAppCommerceSessions.SingleAsync();
+        if (stale == "ended_assistance") agreement!.Status = "ended";
         if (stale == "coverage") (await db.AddressBranches.SingleAsync(x => x.AddressId == 1)).IsCovered = false;
         if (stale == "newer_prompt") Assert.IsType<OkObjectResult>((await controller.SendCommercialAddressChoices(11, request, default)).Result);
         if (stale == "manual_address")
@@ -1234,7 +1270,45 @@ public sealed partial class WhatsAppOperationalBranchTests
         Assert.Equal(41, editor.RootElement.GetProperty("orderItems")[0].GetInt32());
         if (stale is null) Assert.Equal("Calle 1 # 1-2", editor.RootElement.GetProperty("addressDescription").GetString());
         Assert.Single(db.WhatsAppMessages.Where(x => x.Direction == WhatsAppMessageDirection.Inbound));
-        Assert.Empty(db.Orders);
+        if (assistance is null || stale is not null)
+        {
+            Assert.Empty(db.Orders);
+            return;
+        }
+        var sender = CommercialSender(db, Mock.Of<IClock>(x => x.UtcNow == DateTime.UtcNow));
+        request.ExpectedVersion = session.Version;
+        var quote = Assert.IsType<ApiResponse<WhatsAppDraftQuoteDto>>(Assert.IsType<OkObjectResult>(
+            await controller.CommercialDraftAction(11, "quote", request, sender.Object, default)).Value).Data!;
+        Assert.Empty(quote.Errors);
+        Assert.Equal(13500, quote.Total);
+        request.ReviewedFingerprint = quote.Fingerprint;
+        var confirmed = DraftPayload(await controller.CommercialDraftAction(11, "confirm", request, sender.Object, default));
+        var order = await db.Orders.Include(x => x.OrderDetails).SingleAsync(x => x.Id == confirmed.OrderId);
+        Assert.Equal((dispatchBranch, 1, 2), (order.BranchId, order.AddressId.GetValueOrDefault(), order.WhatsAppAssistanceSourceBranchId.GetValueOrDefault()));
+        Assert.Equal(3500 + surcharge, order.DeliveryFee);
+        Assert.Equal(surcharge, order.DiscountTotal);
+        Assert.Equal(13500, order.Total);
+        Assert.Equal(2800m + surcharge, DeliverymanSettlementCycleHelper.PayableDeliveryFee(order.DeliveryFee!.Value, surcharge, .8m));
+        if (dispatchBranch == 2) return;
+
+        (await db.AddressBranches.SingleAsync(x => x.AddressId == 2)).DeliveryFee = 5000;
+        await db.SaveChangesAsync();
+        var clock = Mock.Of<IClock>(x => x.UtcNow == DateTime.UtcNow);
+        var mapper = new MapperConfiguration(config => config.AddMaps(typeof(CreateOrderCommand).Assembly),
+            NullLoggerFactory.Instance).CreateMapper();
+        var orderRepository = new Mock<IOrderRepository>();
+        orderRepository.Setup(x => x.GetByIdWithDetailsAsync(order.Id, It.IsAny<CancellationToken>())).ReturnsAsync(order);
+        orderRepository.Setup(x => x.UpdateAsync(order, It.IsAny<CancellationToken>())).ReturnsAsync(order);
+        var editorHandler = new UpdateOrderHandler(orderRepository.Object, db, Mock.Of<IAddressRepository>(),
+            Mock.Of<IBankPaymentRepository>(), Mock.Of<IReservationDepositRepository>(), mapper,
+            Mock.Of<ICurrentUser>(x => x.Id == 7 && x.Role == "Cashier" && x.BranchId == dispatchBranch),
+            new OrderBusinessRulesService(clock), Mock.Of<IOrderNotificationService>(), clock);
+        var updatedOrder = await editorHandler.Handle(new() { Id = order.Id, Order = new() { AddressId = 2 } }, default);
+        Assert.Equal(2, updatedOrder.AddressId);
+        Assert.Equal(5000 + surcharge, updatedOrder.DeliveryFee);
+        Assert.Equal(surcharge, updatedOrder.DiscountTotal);
+        Assert.Equal(15000, updatedOrder.Total);
+        orderRepository.Verify(x => x.UpdateAsync(order, It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Theory]

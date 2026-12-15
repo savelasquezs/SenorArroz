@@ -82,6 +82,17 @@ public class SearchOrdersHandler : IRequestHandler<SearchOrdersQuery, PagedResul
         if (transferMatchAmount.HasValue)
             branchFilter = _branchContext?.RequireBranch() ?? _currentUser.BranchId;
 
+        IQueryable<int>? assistedOrderIds = null;
+        if (request.IncludeAssistedOrders && request.CustomerId is > 0 && !request.RemoteOnly
+            && !request.TransferVerificationMode && OrderAccessRules.IsManagementRole(_currentUser.Role)
+            && _currentUser.TenantId > 0 && _branchContext?.EffectiveBranchId is int workspace
+            && workspace == branchFilter)
+        {
+            assistedOrderIds = WhatsAppAssistance.AccessibleOrders(_context, _currentUser.TenantId, workspace)
+                .Where(order => order.CustomerId == request.CustomerId)
+                .Select(order => order.Id);
+        }
+
         var result = await _orderRepository.SearchOrdersAsync(
             request.SearchTerm,
             branchFilter,
@@ -109,7 +120,8 @@ public class SearchOrdersHandler : IRequestHandler<SearchOrdersQuery, PagedResul
             request.TransferVerificationMode, cancellationToken, originBranchId: originFilter,
             activeReservationsOnly: request.ActiveReservationsOnly,
             transferPaymentIds: request.RemoteOnly ? null : request.TransferPaymentIds,
-            transferMatchAmount: transferMatchAmount);
+            transferMatchAmount: transferMatchAmount,
+            additionalOrderIds: assistedOrderIds);
 
         var dtos = _mapper.Map<List<OrderDto>>(result.Items);
 

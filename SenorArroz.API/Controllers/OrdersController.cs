@@ -208,6 +208,7 @@ public class OrdersController : ControllerBase
             BranchId = searchDto.RemoteOnly ? searchDto.BranchId : _branchContext.ResolveOptional(searchDto.BranchId),
             RemoteOnly = searchDto.RemoteOnly,
             CustomerId = searchDto.CustomerId,
+            IncludeAssistedOrders = searchDto.IncludeAssistedOrders,
             DeliveryManId = searchDto.DeliveryManId,
             BankId = searchDto.BankId,
             AppId = searchDto.AppId,
