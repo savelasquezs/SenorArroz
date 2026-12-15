@@ -1,9 +1,13 @@
 using AutoMapper;
 using MediatR;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
+using SenorArroz.API.Controllers;
+using SenorArroz.API.Infrastructure;
 using SenorArroz.Application.Common.Helpers;
 using SenorArroz.Application.Common.Interfaces;
 using SenorArroz.Application.Common.Services;
@@ -24,6 +28,39 @@ namespace SenorArroz.Tests;
 
 public sealed class AdminApplicationSessionTests
 {
+    [Fact]
+    public async Task StaffMfa_WebReturnsTrustOnlyAsAHostScopedHttpOnlyCookie()
+    {
+        const string cookieName = "__Host-staff-trusted-device";
+        var context = new DefaultHttpContext();
+        context.Request.Headers[DeliveryAppVersionHeaders.Client] = DeliveryAppVersionHeaders.WebClient;
+        context.Request.Headers.Cookie = $"{cookieName}=previous";
+        var mediator = new Mock<IMediator>();
+        mediator.Setup(x => x.Send(It.Is<LoginCommand>(c => c.IsWebClient && c.TrustedDeviceToken == "previous"),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AuthResponseDto { TrustedDeviceToken = "registered", TrustedDeviceHours = 8 });
+        var mapper = new Mock<IMapper>();
+        mapper.Setup(x => x.Map<LoginCommand>(It.IsAny<LoginDto>()))
+            .Returns(new LoginCommand { TrustedDeviceToken = "body" });
+        var controller = new AuthController(mediator.Object, mapper.Object, Mock.Of<IDeliveryAppVersionPolicy>())
+        {
+            ControllerContext = new ControllerContext { HttpContext = context }
+        };
+
+        var response = await controller.Login(new LoginDto());
+        var payload = Assert.IsType<AuthResponseDto>(Assert.IsType<OkObjectResult>(response.Result).Value);
+        Assert.Null(payload.TrustedDeviceToken);
+        var cookie = Microsoft.Net.Http.Headers.SetCookieHeaderValue.Parse(context.Response.Headers.SetCookie.ToString());
+        Assert.Equal(cookieName, cookie.Name.Value);
+        Assert.Equal("registered", cookie.Value.Value);
+        Assert.Equal(TimeSpan.FromHours(8), cookie.MaxAge);
+        Assert.Equal("/", cookie.Path.Value);
+        Assert.False(cookie.Domain.HasValue);
+        Assert.True(cookie.HttpOnly);
+        Assert.True(cookie.Secure);
+        Assert.Equal(Microsoft.Net.Http.Headers.SameSiteMode.Strict, cookie.SameSite);
+    }
+
     [Fact]
     public async Task StaffMfa_RequiresAccountAndDeviceBoundCodeAndExpiresSessions()
     {
@@ -55,6 +92,93 @@ public sealed class AdminApplicationSessionTests
         f.Clock.UtcNow = f.Clock.UtcNow.AddMinutes(3);
         Assert.Null(await mfa.ValidateSessionAsync(1, 1, f.Jwt.GetSessionIdFromExpiredToken(loggedIn.Token), default));
         await Assert.ThrowsAsync<BusinessException>(() => f.Refresh(loggedIn, true, mfa));
+    }
+
+    [Fact]
+    public async Task StaffMfa_RemembersOnlyAfterOtpAndRejectsUntrustedClientsAndExpiredGrants()
+    {
+        await using var f = await Fixture.Create(UserRole.Admin);
+        var (mfa, getCode) = await f.EnableMfa();
+        var login = new LoginCommand { Password = "secret", DeviceInstallationId = "device-a", TrustDevice = true };
+        var first = await f.StaffLogin(mfa, login);
+        var pending = Assert.IsType<StaffMfaChallengeDto>(first.Mfa);
+        Assert.Null(first.TrustedDeviceToken);
+        Assert.Equal(24, pending.TrustedDeviceHours);
+        var verify = new LoginCommand { MfaId = pending.Id, MfaCodeId = pending.CodeId,
+            MfaCode = getCode() == "000000" ? "111111" : "000000", DeviceInstallationId = "device-a", TrustDevice = true };
+        await Assert.ThrowsAsync<BusinessException>(() => f.StaffLogin(mfa, verify));
+        using var state = System.Text.Json.JsonDocument.Parse((await f.Db.StaffMfaAccounts.SingleAsync()).StateJson);
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, state.RootElement.GetProperty("TrustedDevices").ValueKind);
+
+        verify.MfaCode = getCode();
+        var registered = await f.StaffLogin(mfa, verify);
+        var token = Assert.IsType<string>(registered.TrustedDeviceToken);
+        Assert.DoesNotContain(token, (await f.Db.StaffMfaAccounts.SingleAsync()).StateJson);
+        login.TrustedDeviceToken = token;
+        login.Password = "incorrect";
+        await Assert.ThrowsAsync<BusinessException>(() => f.StaffLogin(mfa, login));
+
+        login.Password = "secret";
+        var remembered = await f.StaffLogin(mfa, login);
+        Assert.Null(remembered.Mfa);
+        Assert.Null(remembered.TrustedDeviceToken);
+        var user = await f.Db.Users.SingleAsync();
+        var session = f.Jwt.GetSessionIdFromExpiredToken(remembered.Token)!.Value;
+        var settings = await mfa.SettingsAsync(user, session, default);
+        Assert.Equal(1, settings.TrustedDevicesCount);
+        Assert.False(settings.CanAddEmail);
+        await Assert.ThrowsAsync<BusinessException>(() => mfa.StartEmailAsync(user, session, "secret", default));
+        user.DeliveryLoginBlockedAtUtc = f.Clock.UtcNow;
+        await f.Db.SaveChangesAsync();
+        await Assert.ThrowsAsync<BusinessException>(() => f.StaffLogin(mfa, login));
+        user.DeliveryLoginBlockedAtUtc = null;
+        await f.Db.SaveChangesAsync();
+
+        f.Clock.UtcNow = f.Clock.UtcNow.AddMinutes(1);
+        login.DeviceInstallationId = "device-b";
+        Assert.NotNull((await f.StaffLogin(mfa, login)).Mfa);
+        f.Clock.UtcNow = f.Clock.UtcNow.AddMinutes(1);
+        login.IsWebClient = true;
+        Assert.NotNull((await f.StaffLogin(mfa, login)).Mfa);
+
+        login.IsWebClient = false;
+        login.DeviceInstallationId = "device-a";
+        f.Clock.UtcNow = f.Clock.UtcNow.AddHours(23);
+        Assert.Null((await f.StaffLogin(mfa, login)).Mfa);
+        f.Clock.UtcNow = f.Clock.UtcNow.AddHours(1);
+        Assert.NotNull((await f.StaffLogin(mfa, login)).Mfa);
+    }
+
+    [Fact]
+    public async Task StaffMfa_RevokeAndRecoveryRemoveTrustedDevices()
+    {
+        await using var f = await Fixture.Create(UserRole.Superadmin);
+        var (mfa, getCode) = await f.EnableMfa();
+        var login = new LoginCommand { Password = "secret", IsWebClient = true };
+        var pending = (await f.StaffLogin(mfa, login)).Mfa!;
+        Assert.Equal(8, pending.TrustedDeviceHours);
+        var registered = await f.StaffLogin(mfa, new() { MfaId = pending.Id, MfaCodeId = pending.CodeId,
+            MfaCode = getCode(), TrustDevice = true, IsWebClient = true });
+        login.TrustedDeviceToken = registered.TrustedDeviceToken;
+        Assert.NotNull(login.TrustedDeviceToken);
+        Assert.Null((await f.StaffLogin(mfa, login)).Mfa);
+
+        var user = await f.Db.Users.SingleAsync();
+        await mfa.RevokeTrustedDevicesAsync(user, default);
+        f.Clock.UtcNow = f.Clock.UtcNow.AddMinutes(1);
+        pending = (await f.StaffLogin(mfa, login)).Mfa!;
+        Assert.NotNull(pending);
+        var enrolledAgain = await f.StaffLogin(mfa, new() { MfaId = pending.Id, MfaCodeId = pending.CodeId,
+            MfaCode = getCode(), TrustDevice = true, IsWebClient = true });
+        login.TrustedDeviceToken = enrolledAgain.TrustedDeviceToken;
+        login.TrustDevice = true;
+        login.RecoveryCode = registered.RecoveryCodes![0];
+        var recovered = await f.StaffLogin(mfa, login);
+        Assert.Null(recovered.Mfa);
+        Assert.Null(recovered.TrustedDeviceToken);
+        login.RecoveryCode = null;
+        f.Clock.UtcNow = f.Clock.UtcNow.AddMinutes(1);
+        Assert.NotNull((await f.StaffLogin(mfa, login)).Mfa);
     }
 
     [Fact]

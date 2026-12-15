@@ -15,6 +15,8 @@ namespace SenorArroz.Application.Features.Auth.Commands
         public string? MfaChannel { get; set; }
         public string? MfaCode { get; set; }
         public string? RecoveryCode { get; set; }
+        public bool TrustDevice { get; set; }
+        public string? TrustedDeviceToken { get; set; }
         public string? DeviceInstallationId { get; set; }
         public string IpAddress { get; set; } = string.Empty;
         public DeliveryAppClientVersion? DeliveryAppVersion { get; set; }

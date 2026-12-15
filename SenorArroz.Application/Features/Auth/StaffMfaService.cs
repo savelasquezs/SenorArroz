@@ -12,6 +12,7 @@ using SenorArroz.Application.Common.Services;
 using SenorArroz.Application.Features.Auth.Commands;
 using SenorArroz.Application.Features.Auth.DTOs;
 using SenorArroz.Domain.Entities;
+using SenorArroz.Domain.Enums;
 using SenorArroz.Domain.Exceptions;
 using SenorArroz.Domain.Helpers;
 using SenorArroz.Domain.Interfaces.Repositories;
@@ -19,8 +20,9 @@ using SenorArroz.Domain.Interfaces.Services;
 
 namespace SenorArroz.Application.Features.Auth;
 
-public sealed record StaffMfaChallengeDto(Guid Id, Guid? CodeId, string? Channel, string[] Channels, int ExpiresIn);
-public sealed record StaffMfaSettingsDto(string[] Channels, bool CanAddEmail, int RecoveryCodesLeft);
+public sealed record StaffMfaChallengeDto(Guid Id, Guid? CodeId, string? Channel, string[] Channels, int ExpiresIn,
+    int TrustedDeviceHours = 0);
+public sealed record StaffMfaSettingsDto(string[] Channels, bool CanAddEmail, int RecoveryCodesLeft, int TrustedDevicesCount = 0);
 
 public sealed class StaffMfaService(
     IApplicationDbContext db,
@@ -35,15 +37,19 @@ public sealed class StaffMfaService(
     public const int IdleMinutes = 30;
     private const int MaxAttempts = 5;
     private const int MaxSends = 5;
+    private const int MaxTrustedDevices = 5;
     private static readonly TimeSpan CodeLifetime = TimeSpan.FromMinutes(5);
 
     private sealed record Pending(Guid Id, DateTime Expires, string PasswordMarker, bool Delivery, string? Device,
         Guid? SetupSession = null, Guid? CodeId = null, string? Channel = null, string? Destination = null,
         string? Hash = null, int Attempts = 0);
     private sealed record State(string? Phone = null, string? Email = null, string[]? Recovery = null, Pending? Challenge = null,
-        DateTime Window = default, int Sends = 0, DateTime EmailSent = default, DateTime WhatsAppSent = default);
+        DateTime Window = default, int Sends = 0, DateTime EmailSent = default, DateTime WhatsAppSent = default,
+        TrustedDevice[]? TrustedDevices = null, Guid? TrustedWebSession = null, Guid? TrustedDeliverySession = null);
+    private sealed record TrustedDevice(string TokenHash, string SecurityMarker, string Client, DateTime Expires);
     internal sealed record Step(StaffMfaChallengeDto? Challenge = null, string? Code = null, string? Destination = null,
-        string[]? RecoveryCodes = null, string? Error = null);
+        string[]? RecoveryCodes = null, string? Error = null, bool UsedTrustedDevice = false,
+        string? TrustedDeviceToken = null, int TrustedDeviceHours = 0);
 
     public static bool Required(IConfiguration configuration, int tenantId, int userId) =>
         configuration.GetValue<bool>("StaffMfa:Enabled") && configuration[$"StaffMfa:Accounts:{tenantId}:{userId}"] is not null;
@@ -65,23 +71,30 @@ public sealed class StaffMfaService(
 
         var row = await AccountAsync(user, ct);
         var state = Read(row);
+        var trustClient = input.IsWebClient ? "web" : delivery && device is not null ? $"delivery:{device}" : null;
+        var trustHours = trustClient is null ? 0 : user.Role == UserRole.Superadmin ? 8 : 24;
+        var marker = DeviceSecurityMarker(user, phone);
         if (input.RecoveryCode is not null && input.MfaId is null)
         {
             var hash = Hash(input.RecoveryCode.Trim().ToUpperInvariant());
             var codes = state.Recovery ?? [];
             var remaining = codes.Where(value => !Equal(value, hash)).ToArray();
             if (remaining.Length == codes.Length) return new(Error: "El código de respaldo no es válido.");
-            Save(row, state with { Recovery = remaining, Challenge = null });
+            Save(row, state with { Recovery = remaining, Challenge = null, TrustedDevices = null });
             return new();
         }
 
         var channels = state.Phone == phone && EmailMatches(user, state) ? new[] { "whatsapp", "email" } : ["whatsapp"];
         if (input.MfaId is null)
         {
+            if (trustClient is not null && DeviceTokenHash(input.TrustedDeviceToken) is { } hash &&
+                ActiveDevices(state, marker).Any(entry => entry.Client == trustClient && Equal(entry.TokenHash, hash)))
+                return new(UsedTrustedDevice: true);
+
             var pending = new Pending(Guid.NewGuid(), clock.UtcNow.Add(CodeLifetime), Hash(user.PasswordHash), delivery, device);
-            if (channels.Length == 1) return Issue(row, state, pending, channels, "whatsapp", phone);
+            if (channels.Length == 1) return Issue(row, state, pending, channels, "whatsapp", phone, trustHours);
             Save(row, state with { Challenge = pending });
-            return new(Describe(pending, channels));
+            return new(Describe(pending, channels, trustHours));
         }
 
         if (!Matches(state.Challenge, user, input.MfaId.Value, null, out var challenge) ||
@@ -90,7 +103,7 @@ public sealed class StaffMfaService(
         if (input.MfaCodeId is null)
         {
             if (input.MfaChannel is not { } channel || !channels.Contains(channel)) return Invalid();
-            return Issue(row, state, challenge, channels, channel, channel == "whatsapp" ? phone : user.Email);
+            return Issue(row, state, challenge, channels, channel, channel == "whatsapp" ? phone : user.Email, trustHours);
         }
         var expectedDestination = challenge.Channel == "whatsapp" ? phone : EmailMatches(user, state) ? user.Email : null;
         if (expectedDestination is null || challenge.Destination != expectedDestination ||
@@ -98,13 +111,26 @@ public sealed class StaffMfaService(
         var recovery = state.Recovery is null
             ? Enumerable.Range(0, 8).Select(_ => Convert.ToHexString(RandomNumberGenerator.GetBytes(12))).ToArray()
             : [];
+        var devices = ActiveDevices(state, marker).ToArray();
+        string? token = null;
+        if (input.TrustDevice && trustClient is not null)
+        {
+            token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+            var previousHash = DeviceTokenHash(input.TrustedDeviceToken);
+            devices = devices.Where(entry => entry.Client != trustClient ||
+                    (trustClient == "web" && (previousHash is null || !Equal(entry.TokenHash, previousHash))))
+                .Take(MaxTrustedDevices - 1)
+                .Prepend(new TrustedDevice(Hash(token), marker, trustClient, clock.UtcNow.AddHours(trustHours)))
+                .ToArray();
+        }
         Save(row, state with
         {
             Phone = challenge.Channel == "whatsapp" ? phone : state.Phone,
             Recovery = state.Recovery ?? recovery.Select(Hash).ToArray(),
-            Challenge = null
+            Challenge = null,
+            TrustedDevices = devices
         });
-        return new(RecoveryCodes: recovery);
+        return new(RecoveryCodes: recovery, TrustedDeviceToken: token, TrustedDeviceHours: trustHours);
     }
 
     internal async Task SendAsync(User user, Step step, CancellationToken ct)
@@ -138,11 +164,14 @@ public sealed class StaffMfaService(
         throw new BusinessException("No se pudo enviar el código. Inténtalo de nuevo o elige otro canal verificado.");
     }
 
-    internal async Task<DateTime> RecordSessionAsync(User user, Guid sessionId, bool separateDelivery, CancellationToken ct)
+    internal async Task<DateTime> RecordSessionAsync(User user, Guid sessionId, bool separateDelivery, bool usedTrustedDevice,
+        CancellationToken ct)
     {
         var row = await AccountAsync(user, ct);
         var now = clock.UtcNow;
         var marker = Hash(user.PasswordHash);
+        var state = Read(row);
+        Guid? trustedSession = usedTrustedDevice ? sessionId : null;
         if (row.SessionPasswordMarker is not null && !Equal(row.SessionPasswordMarker, marker))
         {
             row.WebSessionId = null;
@@ -155,11 +184,13 @@ public sealed class StaffMfaService(
         {
             row.DeliverySessionId = sessionId;
             row.DeliveryStartedAt = row.DeliverySeenAt = now;
+            Save(row, state with { TrustedDeliverySession = trustedSession });
         }
         else
         {
             row.WebSessionId = sessionId;
             row.WebStartedAt = row.WebSeenAt = now;
+            Save(row, state with { TrustedWebSession = trustedSession });
         }
         return now.AddHours(8);
     }
@@ -208,7 +239,24 @@ public sealed class StaffMfaService(
         if (row is null) return new([], false, 0);
         var state = Read(row);
         var channels = EmailMatches(user, state) ? new[] { "whatsapp", "email" } : ["whatsapp"];
-        return new(channels, RecentlyVerified(row, session, user) && !EmailMatches(user, state), state.Recovery?.Length ?? 0);
+        var phone = config[$"StaffMfa:Accounts:{user.TenantId}:{user.Id}"]!;
+        return new(channels, RecentlyVerified(row, state, session, user) && !EmailMatches(user, state),
+            state.Recovery?.Length ?? 0, ActiveDevices(state, DeviceSecurityMarker(user, phone)).Count());
+    }
+
+    public async Task RevokeTrustedDevicesAsync(User user, CancellationToken ct)
+    {
+        using var scope = tenantExecution.BeginTenantScope(user.TenantId);
+        await using var transaction = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(ct) : null;
+        await DeliveryRouteScope.LockDriversAsync(db, [user.Id], ct);
+        var row = await db.StaffMfaAccounts.SingleOrDefaultAsync(
+            x => x.UserId == user.Id && x.TenantId == user.TenantId, ct);
+        if (row is not null)
+        {
+            Save(row, Read(row) with { TrustedDevices = null });
+            await db.SaveChangesAsync(ct);
+        }
+        if (transaction is not null) await transaction.CommitAsync(ct);
     }
 
     public async Task<StaffMfaChallengeDto> StartEmailAsync(User user, Guid session, string password, CancellationToken ct)
@@ -218,10 +266,10 @@ public sealed class StaffMfaService(
         await DeliveryRouteScope.LockDriversAsync(db, [user.Id], ct);
         user = await ReloadUserAsync(user, ct);
         var row = await AccountAsync(user, ct);
-        if (!Required(user.TenantId, user.Id) || !RecentlyVerified(row, session, user) ||
+        var state = Read(row);
+        if (!Required(user.TenantId, user.Id) || !RecentlyVerified(row, state, session, user) ||
             !await auth.ValidatePasswordAsync(user, password, ct))
             throw new BusinessException("Inicia sesión nuevamente y verifica tu contraseña.");
-        var state = Read(row);
         var pending = new Pending(Guid.NewGuid(), clock.UtcNow.Add(CodeLifetime), Hash(user.PasswordHash), false, null, session);
         var step = Issue(row, state, pending, ["email"], "email", user.Email);
         if (step.Error is not null) throw new BusinessException(step.Error);
@@ -239,7 +287,7 @@ public sealed class StaffMfaService(
         user = await ReloadUserAsync(user, ct);
         var row = await AccountAsync(user, ct);
         var state = Read(row);
-        var ok = Required(user.TenantId, user.Id) && RecentlyVerified(row, session, user)
+        var ok = Required(user.TenantId, user.Id) && RecentlyVerified(row, state, session, user)
             && Matches(state.Challenge, user, id, session, out var challenge) && challenge.Channel == "email"
             && challenge.Destination == user.Email
             && Consume(row, state, challenge, codeId, code);
@@ -249,8 +297,9 @@ public sealed class StaffMfaService(
         if (!ok) throw new BusinessException(Invalid().Error!);
     }
 
-    private bool RecentlyVerified(StaffMfaAccount row, Guid session, User user)
+    private bool RecentlyVerified(StaffMfaAccount row, State state, Guid session, User user)
     {
+        if (state.TrustedWebSession == session || state.TrustedDeliverySession == session) return false;
         var start = row.WebSessionId == session ? row.WebStartedAt :
             row.DeliverySessionId == session ? row.DeliveryStartedAt : null;
         return start is { } verified && verified.AddMinutes(10) > clock.UtcNow
@@ -271,7 +320,8 @@ public sealed class StaffMfaService(
         return row;
     }
 
-    private Step Issue(StaffMfaAccount row, State state, Pending pending, string[] channels, string channel, string recipient)
+    private Step Issue(StaffMfaAccount row, State state, Pending pending, string[] channels, string channel, string recipient,
+        int trustHours = 0)
     {
         var now = clock.UtcNow;
         if (state.Window.AddMinutes(15) <= now) state = state with { Window = now, Sends = 0 };
@@ -287,7 +337,7 @@ public sealed class StaffMfaService(
             EmailSent = channel == "email" ? now : state.EmailSent,
             WhatsAppSent = channel == "whatsapp" ? now : state.WhatsAppSent
         });
-        return new(Describe(pending, channels), code, recipient);
+        return new(Describe(pending, channels, trustHours), code, recipient);
     }
 
     private bool Matches(Pending? pending, User user, Guid id, Guid? session, out Pending challenge)
@@ -316,9 +366,29 @@ public sealed class StaffMfaService(
             Encoding.UTF8.GetBytes($"{row.TenantId}:{row.UserId}:{id:N}:{code}")));
     }
 
-    private StaffMfaChallengeDto Describe(Pending pending, string[] channels) =>
+    private StaffMfaChallengeDto Describe(Pending pending, string[] channels, int trustHours) =>
         new(pending.Id, pending.CodeId, pending.Channel, channels,
-            Math.Max(0, (int)Math.Ceiling((pending.Expires - clock.UtcNow).TotalSeconds)));
+            Math.Max(0, (int)Math.Ceiling((pending.Expires - clock.UtcNow).TotalSeconds)), trustHours);
+
+    private IEnumerable<TrustedDevice> ActiveDevices(State state, string marker)
+    {
+        var now = clock.UtcNow;
+        return (state.TrustedDevices ?? []).Where(device => device.Expires > now && Equal(device.SecurityMarker, marker));
+    }
+
+    private static string? DeviceTokenHash(string? token) =>
+        token is { Length: 64 } && token.All(Uri.IsHexDigit) ? Hash(token.ToUpperInvariant()) : null;
+
+    private static string DeviceSecurityMarker(User user, string phone) => Hash(JsonSerializer.Serialize(new
+    {
+        user.PasswordHash,
+        user.Email,
+        user.Role,
+        user.BranchId,
+        user.WebAccessEnabled,
+        user.DeliveryAppEnabled,
+        Phone = phone
+    }));
 
     private static bool EmailMatches(User user, State state) =>
         state.Email is not null && string.Equals(state.Email, user.Email, StringComparison.OrdinalIgnoreCase);

@@ -10,5 +10,9 @@
         public StaffMfaChallengeDto? Mfa { get; set; }
         [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         public string[]? RecoveryCodes { get; set; }
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public string? TrustedDeviceToken { get; set; }
+        [System.Text.Json.Serialization.JsonIgnore]
+        public int TrustedDeviceHours { get; set; }
     }
 }
