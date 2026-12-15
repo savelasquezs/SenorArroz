@@ -16,6 +16,7 @@ public sealed class WhatsAppDraftWriteDto
     public string? ReviewedFingerprint { get; set; }
     public string? Note { get; set; }
     public WhatsAppProductChoiceSourceDto? ProductChoiceSource { get; set; }
+    public bool FromCatalogShortcut { get; set; }
     public int? TakenOrderId { get; set; }
 }
 

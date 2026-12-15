@@ -74,8 +74,9 @@ internal static class WhatsAppProductSuggestionSources
         var ordered = neighbors.Append(anchor).OrderBy(m => m.Timestamp).ThenBy(m => m.Id).ToArray();
         var index = Array.FindIndex(ordered, m => m.Id == anchor.Id);
         var previousInbound = ordered.Take(index).Reverse().Where(m => m.CanSuggest && !string.IsNullOrWhiteSpace(m.Text)).Take(2).ToArray();
+        var previousQuestion = index > 0 && ordered[index - 1].CanAsk ? ordered[index - 1].Text : null;
         if (WhatsAppOrderSuggestionIntent.Find(anchor.Text, anchor.Timestamp,
-            previousInbound.ElementAtOrDefault(0)?.Text, previousInbound.ElementAtOrDefault(1)?.Text) is { } intent)
+            previousInbound.ElementAtOrDefault(0)?.Text, previousInbound.ElementAtOrDefault(1)?.Text, previousQuestion) is { } intent)
         {
             if (intent.IsScheduleChange && index + 1 < ordered.Length && ordered[index + 1] is { CanSuggest: true } nextMessage
                 && WhatsAppOrderSuggestionIntent.Find(nextMessage.Text, nextMessage.Timestamp, anchor.Text) is { IsScheduleChange: true })
@@ -93,21 +94,37 @@ internal static class WhatsAppProductSuggestionSources
         var current = ordered[0];
         var start = current.Timestamp;
         var crossedQuestion = false;
+        var riceQuestion = false;
         for (var i = 1; i < ordered.Length; i++)
         {
             var next = ordered[i];
-            if (!crossedQuestion && current.CanSuggest && next.CanAsk && i + 1 < ordered.Length
-                && ordered[i + 1].CanSuggest && (WhatsAppProductSuggestions.IsRiceClarification(next.Text)
-                    || WhatsAppProductSuggestions.IsVariantContinuation(current.Text, next.Text, ordered[i + 1].Text, catalog)))
+            if (!crossedQuestion && current.CanSuggest && next.CanAsk && i + 1 < ordered.Length)
             {
-                crossedQuestion = true;
-                continue;
+                var response = ordered[i + 1];
+                if (response.CanSuggest)
+                {
+                    riceQuestion = WhatsAppProductSuggestions.IsRiceClarification(next.Text);
+                    if (riceQuestion || WhatsAppProductSuggestions.IsRiceFamilyQuestion(next.Text, response.Text, catalog)
+                        || WhatsAppProductSuggestions.IsVariantContinuation(current.Text, next.Text, response.Text, catalog))
+                    {
+                        crossedQuestion = true;
+                        continue;
+                    }
+                }
+                else if (response.CanAsk && i + 2 < ordered.Length && ordered[i + 2].CanSuggest
+                    && WhatsAppProductSuggestions.IsGreetingOnly(next.Text)
+                    && WhatsAppProductSuggestions.IsRiceClarification(response.Text))
+                {
+                    crossedQuestion = riceQuestion = true;
+                    i++;
+                    continue;
+                }
             }
             var elapsed = next.Timestamp - start;
             var merged = current.CanSuggest && next.CanSuggest && current.CartPayload is null && next.CartPayload is null
                 && elapsed <= TimeSpan.FromMinutes(WindowMinutes)
                 ? WhatsAppProductSuggestions.CompleteRice(current.Text, next.Text, catalog,
-                    allowPrice: !crossedQuestion && elapsed <= TimeSpan.FromMinutes(3))
+                    allowPrice: (!crossedQuestion || riceQuestion) && elapsed <= TimeSpan.FromMinutes(3))
                 : null;
             if (merged is not null)
             {
@@ -123,6 +140,7 @@ internal static class WhatsAppProductSuggestionSources
                 start = next.Timestamp;
             }
             crossedQuestion = false;
+            riceQuestion = false;
         }
         return current.Id == anchor.Id ? current : anchor;
     }
