@@ -377,6 +377,8 @@ public class SendWhatsAppMessageDto
 {
     public string Text { get; set; } = string.Empty;
     public int? ReplyToMessageId { get; set; }
+    public int? PreparedQuickReplyId { get; set; }
+    public int? QuickReplyMessageId { get; set; }
 }
 
 public sealed record WhatsAppMessageLocationDto(double Latitude, double Longitude, string? Name, string? Address);

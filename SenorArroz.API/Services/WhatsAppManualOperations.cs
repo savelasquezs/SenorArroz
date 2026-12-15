@@ -391,7 +391,8 @@ public sealed partial class WhatsAppManualOperations : ControllerBase
                 && productOptions.Any(x => x.ButtonLabel != x.Preview) && productOptions.All(x => x.ButtonLabel.Length <= 20))
                 body += "\n" + string.Join("\n", productOptions.Select(option => option.Preview));
             return await SendChoicePromptAsync(conversation, session, order, setting, recipient,
-                body, "Ver opciones", productOptions, productGroupId, ct, source, quantity, taken?.Id, kitchenNote);
+                body, "Ver opciones", productOptions, productGroupId, ct, source, quantity, taken?.Id, kitchenNote,
+                request.FromCatalogShortcut);
         }
 
         if (order.Type is not (OrderType.Delivery or OrderType.Reservation)) return Invalid("El pedido no requiere una dirección.");
@@ -452,12 +453,17 @@ public sealed partial class WhatsAppManualOperations : ControllerBase
         WhatsAppConversation conversation, WhatsAppCommerceSession session,
         CreateOrderDto order, ConversationChannelCredentials setting,
         string recipient, string body, string listButton, CommercialChoice[] options, int? productGroupId, CancellationToken ct,
-        WhatsAppProductChoiceSourceDto? source = null, int quantity = 1, int? takenOrderId = null, string? kitchenNote = null)
+        WhatsAppProductChoiceSourceDto? source = null, int quantity = 1, int? takenOrderId = null, string? kitchenNote = null,
+        bool fromCatalogShortcut = false)
     {
         if (takenOrderId.HasValue)
             body = $"Tu pedido #{takenOrderId} ya fue tomado. Agregaremos la opción que elijas.\n\n{body}";
         var prefix = productGroupId.HasValue ? WhatsAppCommercialDraft.ProductChoicePrefix : WhatsAppCommercialDraft.AddressChoicePrefix;
         var scope = WhatsAppCommercialDraft.ChoiceScope(prefix, productGroupId, source);
+        var optionOrigin = !productGroupId.HasValue ? null : source is not null ? "suggestion"
+            : fromCatalogShortcut ? "catalog_shortcut" : "manual_catalog";
+        var originMessageId = !productGroupId.HasValue ? null
+            : source?.MessageId ?? await ChoiceOriginMessageAsync(conversation.Id, null, ct);
         var requestId = Guid.NewGuid();
         var sent = new List<WhatsAppMessageDto>();
         var index = 0;
@@ -486,7 +492,8 @@ public sealed partial class WhatsAppManualOperations : ControllerBase
                 order.CustomerId, order.BranchId, order.Type, order.AddressId,
                 AddressIds: productGroupId.HasValue ? null : group.Select(x => x.Id).ToArray(),
                 ProductGroupId: productGroupId, ProductPrices: productGroupId.HasValue ? group.ToDictionary(x => x.Id, x => x.Price) : null,
-                ProductChoiceSource: source, Quantity: quantity, TakenOrderId: takenOrderId, KitchenNote: kitchenNote);
+                ProductChoiceSource: source, Quantity: quantity, TakenOrderId: takenOrderId, KitchenNote: kitchenNote,
+                OptionOrigin: optionOrigin, OriginMessageId: originMessageId);
             var message = new WhatsAppMessage
             {
                 ConversationId = conversation.Id,
@@ -565,6 +572,12 @@ public sealed partial class WhatsAppManualOperations : ControllerBase
         var quoted = await ResolveQuotedMessageAsync(conversationId, dto.ReplyToMessageId, cancellationToken);
         if (dto.ReplyToMessageId.HasValue && string.IsNullOrWhiteSpace(quoted))
             return BadRequest(ApiResponse<WhatsAppMessageDto>.ErrorResponse("Ya no puedes citar ese mensaje."));
+        var preparedReply = !forwarded && dto.PreparedQuickReplyId is > 0
+            ? await _db.WhatsAppQuickReplies.AsNoTracking().SingleOrDefaultAsync(reply => reply.Id == dto.PreparedQuickReplyId
+                && reply.BranchId == _branchContext.EffectiveBranchId && reply.IsActive && reply.ReplyMode != WhatsAppQuickReply.Send, cancellationToken)
+            : null;
+        var quickReplyMessageId = preparedReply is null ? null
+            : await ChoiceOriginMessageAsync(conversationId, dto.QuickReplyMessageId ?? dto.ReplyToMessageId, cancellationToken);
         var timestamp = _clock.UtcNow;
         var result = shared is { } structure
             ? await _whatsAppCloudClient.SendSharedContentAsync(setting.PhoneNumberId, setting.AccessToken, recipient,
@@ -594,6 +607,9 @@ public sealed partial class WhatsAppManualOperations : ControllerBase
                 text,
                 _pos_forwarded = forwarded,
                 _pos_client_request_id = ClientRequestId,
+                quickReplyId = preparedReply?.Id,
+                quickReplyShortcut = preparedReply?.Shortcut,
+                originMessageId = quickReplyMessageId,
                 context = quoted is null ? null : new { message_id = quoted },
                 result.Success,
                 result.WhatsAppMessageId,
@@ -838,6 +854,7 @@ public sealed partial class WhatsAppManualOperations : ControllerBase
         var quoted = await ResolveQuotedMessageAsync(conversationId, dto.ReplyToMessageId, cancellationToken);
         if (dto.ReplyToMessageId.HasValue && string.IsNullOrWhiteSpace(quoted))
             return BadRequest(ApiResponse<WhatsAppMessageDto>.ErrorResponse("Ya no puedes citar ese mensaje."));
+        var quickReplyMessageId = await ChoiceOriginMessageAsync(conversationId, dto.ReplyToMessageId, cancellationToken);
 
         var timestamp = _clock.UtcNow;
         var result = quoted is null
@@ -862,6 +879,8 @@ public sealed partial class WhatsAppManualOperations : ControllerBase
                 to = recipient,
                 text,
                 quickReplyId = quickReply.Id,
+                quickReplyShortcut = quickReply.Shortcut,
+                originMessageId = quickReplyMessageId,
                 context = quoted is null ? null : new { message_id = quoted },
                 _pos_client_request_id = ClientRequestId,
                 result.Success,
@@ -1350,6 +1369,13 @@ public sealed partial class WhatsAppManualOperations : ControllerBase
         _branchContext.EnsureAccess(branchId);
         return true;
     }
+
+    private Task<int?> ChoiceOriginMessageAsync(int conversationId, int? messageId, CancellationToken ct) =>
+        _db.WhatsAppMessages.AsNoTracking().Where(message => message.ConversationId == conversationId
+            && message.Direction == WhatsAppMessageDirection.Inbound && message.HiddenAt == null && !message.IsHistorical
+            && (messageId == null || message.Id == messageId))
+            .OrderByDescending(message => message.Timestamp).ThenByDescending(message => message.Id)
+            .Select(message => (int?)message.Id).FirstOrDefaultAsync(ct);
 
     public static string RenderQuickReplyTemplate(string template, WhatsAppConversation conversation)
     {

@@ -61,6 +61,9 @@ public sealed partial class WhatsAppOperationalBranchTests
     [InlineData("dos ropavieja super familiar com chicharron", 1, 2)]
     [InlineData("ropa vieja sin chicharrón para 7 personas", 2, 1)]
     [InlineData("ropa vieja sin chicharrón de 7 porciones", 2, 1)]
+    [InlineData("El pedido es una porción de Ropa Vieja con chicharrón para 7 personas", 1, 1)]
+    [InlineData("Una Coca-Cola 1.5", 9, 1)]
+    [InlineData("Una Coca-Cola zero 1,5", 10, 1)]
     [InlineData("Quiero un arroz ropa vieja súper, sin chicharrón, por favor.", 2, 1)]
     [InlineData("Me das un arroz ropa vieja sin chicharrón para 2 o 3 personas", 20, 1)]
     [InlineData("2 yucas x5", 7, 2)]
@@ -99,6 +102,34 @@ public sealed partial class WhatsAppOperationalBranchTests
         Assert.Equal(productId, match.Product!.Id);
         Assert.Equal(quantity, match.Quantity);
         Assert.Null(match.Reply);
+    }
+
+    [Fact]
+    public void Audited_followups_keep_both_prices_and_the_explicit_rice_capacity()
+    {
+        var menu = SuggestionCatalog.Select(product => product.Id switch
+        {
+            2 => product with { Price = 73000 },
+            1 => product with { Price = 84000 },
+            25 => product with { GroupId = 9 },
+            _ => product
+        }).Append(new(27, "Arroz ropa vieja con chicharrón Familiar", "Ropa Vieja", "rice", null, 5, 6, 66000, 9)).ToArray();
+        var items = WhatsAppProductSuggestions.Find("Para pedir una caja de arroz ropa vieja de $73.000 y una de $58.000", menu);
+        Assert.Equal(new int?[] { 2, 25 }, items.Select(item => item.Product?.Id));
+        Assert.All(items, item => Assert.Equal(1, item.Quantity));
+        var first = "El pedido sería una caja grande de esas para siete porciones.";
+        var complete = WhatsAppProductSuggestions.CompleteRice(first, "Sí, ropa vieja con chicharrón.", menu);
+        Assert.Equal(1, Assert.Single(WhatsAppProductSuggestions.Find(Assert.IsType<string>(complete), menu)).Product?.Id);
+        var price = WhatsAppProductSuggestions.CompleteRice("Un arroz ropa vieja", "De 58", menu);
+        var variant = WhatsAppProductSuggestions.CompleteRice(Assert.IsType<string>(price), "Con chicharrones", menu);
+        var offer = Assert.Single(WhatsAppProductSuggestions.Find(Assert.IsType<string>(variant), menu)).Offer;
+        Assert.True(offer?.IsChicharronPair);
+        Assert.Equal(new[] { 58000, 66000 }, offer!.Products.Select(product => product.Price));
+        var selection = WhatsAppProductSuggestions.CompleteFromOffer("66",
+            "Arroz Ropa Vieja Familiar\nCon chicharrón: $ 66.000\nSin chicharrón: $ 58.000",
+            "Con chicharrones", menu, null);
+        Assert.Equal(27, Assert.Single(WhatsAppProductSuggestions.Find(Assert.IsType<string>(selection), menu)).Product?.Id);
+        Assert.Empty(WhatsAppProductSuggestions.Find("No, así está bien. Muchas gracias por las yuquitas.", menu));
     }
 
     [Fact]
@@ -297,6 +328,20 @@ public sealed partial class WhatsAppOperationalBranchTests
         var ambiguous = WhatsAppOrderSuggestionIntent.Find("Quiero reservar un arroz para mañana a las 5", now, null);
         Assert.Null(ambiguous?.Suggestion.Schedule);
         Assert.Contains("a. m. o p. m.", ambiguous?.Suggestion.Reply);
+    }
+
+    [Fact]
+    public void Exact_delivery_reply_keeps_minutes_and_can_follow_a_staff_question()
+    {
+        var now = new DateTime(2026, 12, 12, 16, 0, 0, DateTimeKind.Utc);
+        var schedule = WhatsAppOrderSuggestionIntent.Find("12:30 pm", now, "Mañana domingo",
+            "Pero sería para mañana a las 12:30 pm", "¿Para qué hora?")?.Suggestion.Schedule;
+        Assert.Equal(new DateTime(2026, 12, 13, 17, 30, 0, DateTimeKind.Utc), schedule?.ReservedFor);
+        Assert.Equal(new DateTime(2026, 12, 13, 16, 30, 0, DateTimeKind.Utc), schedule?.PrepareAt);
+        var ambiguity = WhatsAppOrderSuggestionIntent.Find("Me los puedes mandar de 4 y media a 5", now, "Sin chicharrón",
+            "Para hacer un pedido", "¿A qué hora es que me dijiste que lo necesitabas?");
+        Assert.True(ambiguity?.Suggestion.Clarification);
+        Assert.Null(ambiguity?.Suggestion.Schedule);
     }
 
     [Fact]

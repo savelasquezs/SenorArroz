@@ -32,7 +32,9 @@ public static class WhatsAppOrderSuggestionIntent
     private const string ClockPart = $@"\b(?<hour>{ClockHour})(?::(?<minutes>[0-5]\d)|\s+y\s+(?<fraction>media|cuarto))?(?:\s*(?<period>[ap]\.?\s*m\.?|de\s+la\s+(?:manana|tarde|noche)))?(?![\p{{L}}\d]|:\d)";
     private const string TimeList = $@"(?<times>(?:{ClockPart}|mediodia)(?:\s+(?:o|y|a|hasta)\s+(?:a\s+)?(?:las\s+)?(?:{ClockPart}|mediodia))*)";
     private static readonly Regex ScheduledTime = new($@"\b(?:a|para|entre|desde)\s+las\s+{TimeList}");
+    private static readonly Regex DeliveryRange = new($@"\bde\s+(?<times>(?:{ClockPart}|mediodia)\s+(?:a|hasta)\s+(?:las\s+)?(?:{ClockPart}|mediodia))");
     private static readonly Regex TimeOnlyReply = new($@"^\s*(?:a\s+las\s+)?{TimeList}(?:[,.!\s]+(?:por favor|porfa|gracias))?[.!?\s]*$");
+    private static readonly Regex DeliveryQuestion = new(@"\b(?:a\s+que\s+hora|para\s+que\s+hora|me\s+confirmas\s+la\s+hora)\b[^.!?]{0,80}(?:\b(?:entreg\w*|recog\w*|necesit\w*|pedido)\b|[?]|$)");
     private static readonly Regex Clock = new($@"{ClockPart}|\bmediodia\b");
     private static readonly Regex RelativeDay = new(@"(?<!la )\b(?:(?:para\s+(?:el\s+)?)?(?<relative>pasado\s+manana|manana|hoy))\b");
     private static readonly Regex NumericDate = new(@"\b(?<day>\d{1,2})/(?<monthNumber>\d{1,2})(?:/(?<year>20\d{2}))?\b(?!/)");
@@ -41,7 +43,7 @@ public static class WhatsAppOrderSuggestionIntent
     private static readonly Regex UnrelatedTime = new(
         @"\b(?:sal(?:go|imos|ir)|viaj\w*|me\s+voy|nos\s+vamos|trabaj\w*|servir\w*)\b[^,.;!?]*$");
 
-    public static Intent? Find(string message, DateTime timestamp, string? previous, string? earlier = null)
+    public static Intent? Find(string message, DateTime timestamp, string? previous, string? earlier = null, string? question = null)
     {
         if (string.IsNullOrWhiteSpace(message) || message.Length > 4096) return null;
         var text = WhatsAppProductSuggestions.Normalize(message);
@@ -55,9 +57,13 @@ public static class WhatsAppOrderSuggestionIntent
                 Label: "Revisar reserva"), date ?? RequestedDate(context, today));
 
         var previousDay = RequestedDate(context, today);
-        var reservationDay = date ?? previousDay;
+        var askedDeliveryTime = question is { Length: <= 4096 } && question.Contains("hora", StringComparison.OrdinalIgnoreCase)
+            && DeliveryQuestion.IsMatch(WhatsAppProductSuggestions.Normalize(question));
+        var earlierContext = (previousDay.HasValue || askedDeliveryTime) && earlier is { Length: <= 4096 }
+            ? WhatsAppProductSuggestions.Normalize(earlier) : "";
+        var reservationDay = date ?? previousDay ?? (askedDeliveryTime ? RequestedDate(earlierContext, today) ?? today : null);
         var hasOrder = OrderCue.IsMatch(text) || OrderCue.IsMatch(context) || DeliveryCue.IsMatch(text) || DeliveryCue.IsMatch(context)
-            || previousDay.HasValue && earlier is { Length: <= 4096 } && OrderCue.IsMatch(WhatsAppProductSuggestions.Normalize(earlier));
+            || askedDeliveryTime || previousDay.HasValue && OrderCue.IsMatch(earlierContext);
         if (hasOrder && (ScheduleChange.IsMatch(text)
             || ScheduleChange.IsMatch(context) && (ScheduledTime.IsMatch(text) || TimeOnlyReply.IsMatch(text))))
         {
@@ -119,6 +125,7 @@ public static class WhatsAppOrderSuggestionIntent
     {
         var date = DateMatch(text);
         var time = ScheduledTime.Match(text);
+        if (!time.Success) time = DeliveryRange.Match(text);
         var fromPrior = false;
         if (!time.Success)
         {

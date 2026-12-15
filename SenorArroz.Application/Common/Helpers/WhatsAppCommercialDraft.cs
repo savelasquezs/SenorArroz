@@ -24,7 +24,7 @@ public static class WhatsAppCommercialDraft
         int BranchId, OrderType OrderType, int? PreviousAddressId, int[]? AddressIds = null,
         int? ProductGroupId = null, Dictionary<int, int>? ProductPrices = null,
         WhatsAppProductChoiceSourceDto? ProductChoiceSource = null, int Quantity = 1, int? TakenOrderId = null,
-        string? KitchenNote = null);
+        string? KitchenNote = null, string? OptionOrigin = null, int? OriginMessageId = null);
 
     public static IQueryable<Order> TakenOrder(IApplicationDbContext db, WhatsAppCommerceSession? session, int conversationId)
     {
