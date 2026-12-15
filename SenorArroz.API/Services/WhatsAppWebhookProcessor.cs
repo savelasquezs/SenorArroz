@@ -17,6 +17,7 @@ using SenorArroz.Application.Features.WhatsApp.DTOs;
 using SenorArroz.Application.Options;
 using SenorArroz.Domain.Entities;
 using SenorArroz.Domain.Enums;
+using SenorArroz.Domain.Exceptions;
 using SenorArroz.Domain.Interfaces.Repositories;
 using SenorArroz.Domain.Services;
 using SenorArroz.Shared.Models;
@@ -1081,6 +1082,8 @@ public sealed partial class WhatsAppWebhookProcessor
             .Concat(possiblyExpired.Select(x => x.Conversation.Id)).Distinct().Order().ToArray();
         await using var transaction = conversationIds.Length > 0 && _db.Database.IsRelational()
             ? await _db.Database.BeginTransactionAsync(ct) : null;
+        if (selections.Any(x => x.Choice?.Prefix == WhatsAppCommercialDraft.AddressChoicePrefix))
+            await WhatsAppAssistance.LockAsync(_db, TenantId, ct);
         foreach (var id in conversationIds)
             await WhatsAppCommercialDraft.LockAsync(_db, TenantId, id, ct);
 
@@ -1196,9 +1199,26 @@ public sealed partial class WhatsAppWebhookProcessor
     {
         if (prompt.AddressIds?.Contains(addressId) != true || prompt.CustomerId != conversation.CustomerId
             || order.AddressId != prompt.PreviousAddressId) return false;
-        var coverage = await _db.AddressBranches.AsNoTracking()
-            .Where(x => x.AddressId == addressId && x.BranchId == order.BranchId && x.IsCovered && x.DeliveryFee >= 0
-                && x.Branch.IsActive && x.Address.CustomerId == prompt.CustomerId && x.Address.Customer.Active)
+        var addressBranchId = order.BranchId;
+        if (prompt.AddressWorkspaceBranchId is int workspace)
+        {
+            WhatsAppAssistance.Route? route;
+            try
+            {
+                route = await WhatsAppAssistance.ResolveAsync(_db, conversation, workspace, order.WhatsAppAssistanceSourceBranchId, ct);
+            }
+            catch (BusinessException)
+            {
+                return false;
+            }
+            if (route?.AgreementId != prompt.AddressAssistanceAgreementId ||
+                route is not null && route.DispatchBranchId != order.BranchId) return false;
+            addressBranchId = route?.SourceBranchId ?? order.BranchId;
+        }
+        else if (order.WhatsAppAssistanceSourceBranchId.HasValue) return false;
+
+        var coverage = await WhatsAppAssistance.CoveredAddresses(_db, TenantId, addressBranchId)
+            .Where(x => x.AddressId == addressId && x.Address.CustomerId == prompt.CustomerId && x.Address.Customer.Active)
             .Select(x => new { x.DeliveryFee, x.Address.AddressText, x.Address.AdditionalInfo }).SingleOrDefaultAsync(ct);
         if (coverage is null) return false;
 

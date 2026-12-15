@@ -45,6 +45,7 @@ public partial class WhatsAppController
         IActionResult NoMatch() => request.ComplementMessageId.HasValue ? Stale() : Done(empty);
         try
         {
+            await WhatsAppAssistance.LockAsync(_db, TenantId, ct);
             await WhatsAppCommercialDraft.LockAsync(_db, TenantId, conversationId, ct);
             var conversation = await _db.WhatsAppConversations.SingleOrDefaultAsync(x => x.Id == conversationId, ct);
             if (conversation is null) return NotFound();
@@ -58,6 +59,9 @@ public partial class WhatsAppController
             var order = WhatsAppCommercialDraft.Read(session, conversation);
             if (order.Type != OrderType.Delivery || conversation.CustomerId is not int customerId || order.CustomerId != customerId || order.BranchId <= 0)
                 return NoMatch();
+            var route = await WhatsAppAssistance.ResolveAsync(_db, conversation, _branchContext.EffectiveBranchId ?? _currentUser.BranchId,
+                order.WhatsAppAssistanceSourceBranchId, ct);
+            if (route is not null && route.DispatchBranchId != order.BranchId) return Stale();
 
             var since = _clock.UtcNow.AddHours(-24);
             var previousCompletion = await _db.WhatsAppCommerceSessions.Where(x => x.ConversationId == conversationId
@@ -96,8 +100,8 @@ public partial class WhatsAppController
             if (matches.Length != 1) return NoMatch();
             var (selected, savedUnits) = matches[0];
             if (order.AddressId is int selectedId && selectedId != selected.Id) return NoMatch();
-            var coverage = await _db.AddressBranches.AsNoTracking().SingleOrDefaultAsync(x => x.AddressId == selected.Id
-                && x.BranchId == order.BranchId && x.IsCovered && x.Branch.IsActive, ct);
+            var coverage = await WhatsAppAssistance.CoveredAddresses(_db, TenantId, route?.SourceBranchId ?? order.BranchId)
+                .SingleOrDefaultAsync(x => x.AddressId == selected.Id, ct);
             if (coverage is null) return NoMatch();
 
             var state = JsonNode.Parse(session.StateJson) as JsonObject ?? new();

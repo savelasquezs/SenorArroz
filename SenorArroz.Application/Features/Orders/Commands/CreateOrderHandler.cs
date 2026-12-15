@@ -215,7 +215,13 @@ public class CreateOrderHandler : IRequestHandler<CreateOrderCommand, OrderDto>
         if (order.AddressId.HasValue && !await _db.Addresses.AsNoTracking().AnyAsync(
                 x => x.Id == order.AddressId && x.TenantId == branchTenantId && x.CustomerId == order.CustomerId, cancellationToken))
             throw new BusinessException("La dirección no pertenece al cliente o al restaurante actual");
-        if (order.AddressId.HasValue)
+        order.WhatsAppAssistanceSourceBranchId = assistance?.SourceBranchId;
+        if (await WhatsAppAssistance.PriceAsync(_db, branchTenantId, request.Order, assistance, cancellationToken) is { } deliveryPrice)
+        {
+            order.DeliveryFee = deliveryPrice.CourierFee;
+            order.WhatsAppAssistanceSurcharge = deliveryPrice.Surcharge;
+        }
+        else if (order.AddressId.HasValue)
         {
             var addressService = await _db.AddressBranches.AsNoTracking().FirstOrDefaultAsync(x =>
                 x.TenantId == branchTenantId && x.AddressId == order.AddressId && x.BranchId == branchId,
@@ -225,12 +231,6 @@ public class CreateOrderHandler : IRequestHandler<CreateOrderCommand, OrderDto>
             if (!addressService.IsCovered)
                 throw new BusinessException("La dirección está fuera de cobertura para la sucursal seleccionada");
             order.DeliveryFee = addressService.DeliveryFee;
-        }
-        order.WhatsAppAssistanceSourceBranchId = assistance?.SourceBranchId;
-        if (await WhatsAppAssistance.PriceAsync(_db, branchTenantId, request.Order, assistance, cancellationToken) is { } deliveryPrice)
-        {
-            order.DeliveryFee = deliveryPrice.CourierFee;
-            order.WhatsAppAssistanceSurcharge = deliveryPrice.Surcharge;
         }
         await ValidatePaymentsForBranchAsync(request.Order, branchId, cancellationToken);
         order.WhatsAppConversationId = request.Order.WhatsAppConversationId;
