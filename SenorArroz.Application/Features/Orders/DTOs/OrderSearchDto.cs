@@ -8,6 +8,7 @@ public class OrderSearchDto
     public int? BranchId { get; set; }
     public bool RemoteOnly { get; set; }
     public int? CustomerId { get; set; }
+    public bool IncludeAssistedOrders { get; set; }
     public int? DeliveryManId { get; set; }
     /// <summary>Solo pedidos que tengan al menos un pago bancario asociado a este banco.</summary>
     public int? BankId { get; set; }
