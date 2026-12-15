@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
@@ -94,6 +95,8 @@ public static class WhatsAppProductSuggestions
     private static readonly Regex SpokenOrderLead = new(@"^(?:mira[,. ]+)?(?:es\s+que\s+)?(?:yo\s+)?(?=necesito\b)");
     private static readonly Regex RiceSideSeparator = new($@"\s+con\s+(?=(?:(?:{Counts}|unos|unas)\s+)?(?:papas|yuca)\b)");
     private static readonly CultureInfo Colombian = CultureInfo.GetCultureInfo("es-CO");
+    private static readonly ConditionalWeakTable<CatalogProduct, string> CatalogNames = new();
+    private static readonly ConditionalWeakTable<CatalogProduct, string> CatalogFamilies = new();
 
     internal static bool HasPickupRequest(string normalized) => PickupTime.IsMatch(normalized);
 
@@ -136,9 +139,9 @@ public static class WhatsAppProductSuggestions
         if (riceQuestion && (!Regex.IsMatch(normalized, Capacity)
             || Regex.IsMatch(normalized, @"\b(?:ingredientes|trae|contiene|incluye\w*|cebolla|ajo|alerg\w*|combos?|domicilio|envio|direccion|pago)\b"))) return [];
 
-        var exact = catalog.Where(p => Contains(normalized, Normalize(p.Name))).ToArray();
+        var exact = catalog.Where(p => Contains(normalized, CatalogName(p))).ToArray();
         var fragments = exact.Length == 1 && !Regex.IsMatch(normalized, @"[,;\n+]")
-            && Regex.Matches(normalized, @"\by\b").Count == Regex.Matches(Normalize(exact[0].Name), @"\by\b").Count
+            && Regex.Matches(normalized, @"\by\b").Count == Regex.Matches(CatalogName(exact[0]), @"\by\b").Count
             ? new[] { normalized }
             : Regex.Split(Regex.Replace(normalized, @"\bcon\s+y\s+sin\b", "con o sin"), @"(?<!\d),|,(?!\d)|[;\n+]+|\s+y\s+");
 
@@ -610,7 +613,7 @@ public static class WhatsAppProductSuggestions
         }
         else
         {
-            products = products.Where(p => Contains(text, Normalize(p.Name))).ToArray();
+            products = products.Where(p => Contains(text, CatalogName(p))).ToArray();
         }
 
         if (offer is null && products.Length != 1) return Clarify("¿Qué presentación prefieres?");
@@ -665,7 +668,7 @@ public static class WhatsAppProductSuggestions
 
         var presentations = products.Select(product =>
         {
-            var name = NormalizeBeverageVariant(ReplaceTerm(Normalize(product.Name), family));
+            var name = NormalizeBeverageVariant(ReplaceTerm(CatalogName(product), family));
             var presentation = NormalizeBeverageVariant(Normalize(product.Presentation ?? ""));
             var description = Regex.Replace(BeverageVolume.Replace(ReplaceTerm(name, "zero"), " "), @"\s+", " ").Trim();
             return (Product: product, Detail: name + " " + presentation, Description: description);
@@ -681,12 +684,16 @@ public static class WhatsAppProductSuggestions
         return (selected.Product, remaining);
     }
 
-    private static string FamilyOf(CatalogProduct product)
+    private static string CatalogName(CatalogProduct product) => CatalogNames.GetValue(product, static value => Normalize(value.Name));
+
+    private static string FamilyOf(CatalogProduct product) => CatalogFamilies.GetValue(product, ReadFamily);
+
+    private static string ReadFamily(CatalogProduct product)
     {
-        var name = Normalize(product.Family ?? product.Name);
+        var productName = CatalogName(product);
+        var name = product.Family is null ? productName : Normalize(product.Family);
         if (product.Role == "rice")
         {
-            var productName = Normalize(product.Name);
             if (Contains(productName, "ropa vieja")) return "ropa vieja";
             if (Contains(productName, "paisa")) return "paisa";
             return Regex.Replace(Regex.Replace(name, @"\b(?:arroz|(?:con|sin)\s+chich\w*)\b", " "),
@@ -696,10 +703,10 @@ public static class WhatsAppProductSuggestions
         if (product.Role == "addition" && Contains(name, "yuca")) return "yuca";
         if (product.Role == "beverage") return product.Family is null
             ? BeverageVolume.Replace(ReplaceTerm(NormalizeBeverageVariant(name), "zero"), " ").Trim() : name;
-        return Normalize(product.Name);
+        return productName;
     }
 
-    private static bool WithChicharron(CatalogProduct p) => Regex.IsMatch(Normalize(p.Name), @"\bcon\s+chich\w*\b");
+    private static bool WithChicharron(CatalogProduct p) => Regex.IsMatch(CatalogName(p), @"\bcon\s+chich\w*\b");
     private static bool BeverageHasVolume(CatalogProduct p, string volume) =>
         Contains(Normalize($"{p.Name} {p.Presentation}"), volume);
     private static string PriceList(IEnumerable<CatalogProduct> products) =>
