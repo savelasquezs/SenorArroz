@@ -475,6 +475,28 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests(Xunit.Abstractions
 
     [PostgreSqlIntegrationFact]
     [Trait("Category", "PostgreSqlIntegration")]
+    public async Task Reservation_verification_migration_and_replies_work_on_postgresql()
+    {
+        using var scope = _tenant.BeginTenantScope(1);
+        await using var db = Db();
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE SCHEMA IF NOT EXISTS app;
+            CREATE OR REPLACE FUNCTION app.current_tenant_id() RETURNS integer LANGUAGE sql STABLE
+                AS $$ SELECT NULLIF(current_setting('app.current_tenant_id', true), '')::integer $$;
+            CREATE OR REPLACE FUNCTION app.is_system_scope() RETURNS boolean LANGUAGE sql STABLE
+                AS $$ SELECT COALESCE(current_setting('app.system_scope', true), 'off') = 'on' $$;
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_mt_order_tenant_id ON "order" (tenant_id, id);
+            DROP TABLE reservation_verification;
+            """);
+        var script = await File.ReadAllTextAsync(Path.Combine(RepositoryRoot(), "SenorArroz.Infrastructure", "Scripts",
+            "add_reservation_verification.sql"));
+        await db.Database.ExecuteSqlRawAsync(script);
+        await db.Database.ExecuteSqlRawAsync(script);
+        await WhatsAppOperationalBranchTests.VerifyReservationButtonsAsync(db);
+    }
+
+    [PostgreSqlIntegrationFact]
+    [Trait("Category", "PostgreSqlIntegration")]
     public async Task Shared_delivery_phones_resolve_gps_sessions_on_postgresql()
     {
         using var scope = _tenant.BeginTenantScope(1);

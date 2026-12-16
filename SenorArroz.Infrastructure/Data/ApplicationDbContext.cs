@@ -87,6 +87,7 @@ namespace SenorArroz.Infrastructure.Data
 
         public virtual DbSet<WhatsAppConversation> WhatsAppConversations { get; set; }
 
+        public virtual DbSet<ReservationVerification> ReservationVerifications { get; set; }
         public virtual DbSet<WhatsAppMessage> WhatsAppMessages { get; set; }
         public virtual DbSet<WhatsAppAiInvocation> WhatsAppAiInvocations { get; set; }
 
@@ -233,6 +234,21 @@ namespace SenorArroz.Infrastructure.Data
             modelBuilder.ApplyConfiguration(new WhatsAppChannelSettingConfiguration());
             modelBuilder.ApplyConfiguration(new TenantAiSettingConfiguration());
             modelBuilder.ApplyConfiguration(new WhatsAppCommerceSessionConfiguration());
+            modelBuilder.Entity<ReservationVerification>(entity =>
+            {
+                entity.ToTable("reservation_verification");
+                entity.HasKey(x => x.OrderId);
+                entity.Property(x => x.OrderId).HasColumnName("order_id").ValueGeneratedNever();
+                entity.Property(x => x.TenantId).HasColumnName("tenant_id");
+                entity.Property(x => x.Revision).HasColumnName("revision");
+                entity.Property(x => x.Status).HasColumnName("status");
+                entity.Property(x => x.OutboundMessageId).HasColumnName("outbound_message_id");
+                entity.Property(x => x.RespondedAt).HasColumnName("responded_at");
+                entity.Property(x => x.VerifiedByUserId).HasColumnName("verified_by_user_id");
+                entity.HasOne(x => x.OutboundMessage).WithMany()
+                    .HasForeignKey(x => x.OutboundMessageId).OnDelete(DeleteBehavior.SetNull);
+            });
+
             modelBuilder.Entity<WhatsAppInboxTakenReset>(builder =>
             {
                 builder.ToTable("whatsapp_inbox_taken_reset");

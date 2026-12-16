@@ -231,6 +231,7 @@ public class OrdersController : ControllerBase
             SortOrder = searchDto.SortOrder,
             ExcludeFutureReservations = searchDto.ExcludeFutureReservations,
             ActiveReservationsOnly = searchDto.ActiveReservationsOnly,
+            PendingReservationVerification = searchDto.PendingReservationVerification,
             NeighborhoodId = searchDto.NeighborhoodId,
             IncludeOnsiteActiveInAssignedHistory = searchDto.IncludeOnsiteActiveInAssignedHistory
         };

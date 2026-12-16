@@ -50,5 +50,6 @@ public class OrderSearchDto
     /// <summary>Si true, excluye reservas cuyo reservedFor es posterior a hoy (fin del día)</summary>
     public bool ExcludeFutureReservations { get; set; } = false;
     /// <summary>Solo reservas todavía activas: excluye las entregadas/canceladas ANTES de paginar.</summary>
+    public bool PendingReservationVerification { get; set; }
     public bool ActiveReservationsOnly { get; set; } = false;
 }

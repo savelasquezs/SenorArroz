@@ -275,13 +275,20 @@ public class WhatsAppCloudClient : IWhatsAppCloudClient
         }
     }
 
-    public async Task<WhatsAppCloudSendResult> SendTemplateMessageAsync(
+    public Task<WhatsAppCloudSendResult> SendTemplateMessageAsync(
+        string phoneNumberId, string accessToken, string recipient, string templateName, string language,
+        IReadOnlyList<string> parameters, CancellationToken cancellationToken = default) =>
+        SendReplyTemplateMessageAsync(phoneNumberId, accessToken, recipient, templateName, language,
+            parameters, [], cancellationToken);
+
+    public async Task<WhatsAppCloudSendResult> SendReplyTemplateMessageAsync(
         string phoneNumberId,
         string accessToken,
         string toPhoneNumber,
         string templateName,
         string language,
         IReadOnlyList<string> parameters,
+        IReadOnlyList<string> replies,
         CancellationToken cancellationToken = default)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, BuildGraphUrl($"{phoneNumberId}/messages"));
@@ -291,15 +298,21 @@ public class WhatsAppCloudClient : IWhatsAppCloudClient
             ["name"] = templateName,
             ["language"] = new { code = language }
         };
+        var components = new List<object>();
         if (parameters.Count > 0)
-            template["components"] = new[]
+            components.Add(new
             {
-                new
-                {
-                    type = "body",
-                    parameters = parameters.Select(x => new { type = "text", text = x ?? string.Empty }).ToArray()
-                }
-            };
+                type = "body",
+                parameters = parameters.Select(x => new { type = "text", text = x ?? string.Empty }).ToArray()
+            });
+        components.AddRange(replies.Select((payload, index) => new
+        {
+            type = "button",
+            sub_type = "quick_reply",
+            index = index.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            parameters = new[] { new { type = "payload", payload } }
+        }));
+        if (components.Count > 0) template["components"] = components;
         request.Content = CreateMessageContent(toPhoneNumber, "template", template);
 
         try

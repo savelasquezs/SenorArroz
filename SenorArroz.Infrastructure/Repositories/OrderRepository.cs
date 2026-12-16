@@ -846,7 +846,7 @@ public class OrderRepository : IOrderRepository
         bool transferVerificationMode = false,
         CancellationToken cancellationToken = default, int? originBranchId = null,
         bool activeReservationsOnly = false, int[]? transferPaymentIds = null, decimal? transferMatchAmount = null,
-        IQueryable<int>? additionalOrderIds = null)
+        IQueryable<int>? additionalOrderIds = null, bool pendingReservationVerification = false)
     {
         // PostgreSQL timestamp with time zone requiere UTC
         if (fromDate.HasValue && fromDate.Value.Kind != DateTimeKind.Utc)
@@ -865,6 +865,13 @@ public class OrderRepository : IOrderRepository
             query = query.Where(o => o.Type == OrderType.Reservation
                 && o.Status != OrderStatus.Delivered && o.Status != OrderStatus.Cancelled);
 
+
+        if (pendingReservationVerification)
+            query = query.Where(o => o.Type == OrderType.Reservation && o.AddressId.HasValue
+                && o.Status != OrderStatus.Delivered && o.Status != OrderStatus.Cancelled
+                && (o.ReservationVerification == null
+                    || o.ReservationVerification.Status != ReservationVerification.VerifiedWhatsApp
+                        && o.ReservationVerification.Status != ReservationVerification.VerifiedPhone));
 
         query = query.ApplyOrderSearchTermFilter(_context, searchTerm);
         query = query.ApplyOrderTotalDigitsPrefix(totalDigitsPrefix);
@@ -1019,7 +1026,11 @@ public class OrderRepository : IOrderRepository
             };
         }
 
-        var orders = await OrdersWithListDetailIncludes()
+        var orderDetails = OrdersWithListDetailIncludes();
+        if (type == OrderType.Reservation || pendingReservationVerification)
+            orderDetails = orderDetails.Include(o => o.ReservationVerification).ThenInclude(v => v!.OutboundMessage);
+
+        var orders = await orderDetails
             .Where(o => ids.Contains(o.Id))
             .AsSplitQuery()
             .AsNoTracking()

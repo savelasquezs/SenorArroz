@@ -86,7 +86,7 @@ public interface IOrderRepository
         bool transferVerificationMode = false,
         CancellationToken cancellationToken = default, int? originBranchId = null,
         bool activeReservationsOnly = false, int[]? transferPaymentIds = null, decimal? transferMatchAmount = null,
-        IQueryable<int>? additionalOrderIds = null
+        IQueryable<int>? additionalOrderIds = null, bool pendingReservationVerification = false
     );
 
     /// <summary>

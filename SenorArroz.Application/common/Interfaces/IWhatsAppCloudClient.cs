@@ -79,6 +79,10 @@ public interface IWhatsAppCloudClient
         string accessToken,
         CancellationToken cancellationToken = default);
 
+    Task<WhatsAppCloudSendResult> SendReplyTemplateMessageAsync(
+        string phoneNumberId, string accessToken, string recipient, string templateName, string language,
+        IReadOnlyList<string> parameters, IReadOnlyList<string> replies, CancellationToken cancellationToken = default);
+
     Task<WhatsAppCloudSendResult> SendTemplateMessageAsync(
         string phoneNumberId,
         string accessToken,
