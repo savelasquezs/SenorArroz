@@ -424,7 +424,7 @@ public sealed partial class WhatsAppOperationalBranchTests
 
     private static async Task SeedOrderContact(ApplicationDbContext db, string? phone, string? username = null)
     {
-        db.Customers.Add(new Customer { Id = 12, TenantId = 1, BranchId = 1, Name = "Cliente", Phone1 = "3001234567",
+        db.Customers.Add(new Customer { Id = 12, TenantId = 1, BranchId = 1, Name = "Cliente", Phone1 = phone,
             WhatsAppUsername = username, Active = true });
         db.Orders.Add(new Order { Id = 25, TenantId = 1, BranchId = 1, TakenById = 7, CustomerId = 12,
             Type = OrderType.Delivery, Status = OrderStatus.Taken });
