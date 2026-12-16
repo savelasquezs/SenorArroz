@@ -312,6 +312,13 @@ Notas:
 
 - Categorías de gasto y proveedores pertenecen a cada restaurante.
 - Facturas/headers deben ser aislados por tenant.
+- Data Gateway: `add_gateway_expenses_20261215.sql` expone proyecciones mínimas
+  `diagnostics.expense`, `diagnostics.expense_header` y `diagnostics.expense_detail`
+  sin alterar las tablas operativas. Las líneas incorporan sucursal y fecha del
+  encabezado (`expense_created_at`) por join de ID/tenant. Conserva importes numeric,
+  IVA separado y prioridad del total persistido; permite conciliar y calcular
+  categorías por período en el cliente sin duplicar medios de pago. Requiere SQL
+  validado y las tres nuevas entradas de AllowedViews; detalles en DATA_GATEWAY.md.
 
 ### Domiciliarios y rutas
 

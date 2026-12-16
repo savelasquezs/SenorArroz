@@ -22,6 +22,54 @@ Las 39 tablas autorizadas usan SELECT por columna; 40 vistas incluyen además fi
 
 Para comparar domicilios, filtrar `type=delivery`, `status=delivered`, `delivery_man_id ne null` y `delivered_at` dentro de límites UTC derivados del calendario Colombia; paginar por ID hasta `truncated=false`. Agrupar y sumar el `delivery_fee` histórico en Code Mode, conservando NULL como desconocido y señalando entregas sin fecha, sin domiciliario o sin tarifa. La suma de tarifas no demuestra una liquidación o pago al empleado. No filtrar por sucursal actual del usuario: usar la sucursal histórica del pedido. Evaluar índices tenant/fecha solo si EXPLAIN y mediciones justifican su costo.
 
+## Gastos por categoría y sucursal
+
+La ampliación `add_gateway_expenses_20261215.sql`, solicitada por el propietario,
+incorpora tres vistas de solo lectura: `diagnostics.expense` (conceptos y categoría),
+`diagnostics.expense_header` (sucursal, fecha, total e IVA) y
+`diagnostics.expense_detail` (líneas con importes exactos). Aplicar el SQL en una
+transacción mediante el procedimiento existente y comprobar sus permisos antes de
+añadir `DataGateway__AllowedViews__40=diagnostics.expense`,
+`DataGateway__AllowedViews__41=diagnostics.expense_header` y
+`DataGateway__AllowedViews__42=diagnostics.expense_detail` en Railway. No se agregan
+herramientas, endpoints, credenciales ni escrituras al MCP. Conservar las 40 entradas
+existentes y verificar que los índices nuevos estén libres antes de configurarlos.
+
+`expense_detail.branch_id` y `expense_created_at` proceden del encabezado mediante
+un join por ID **y tenant**. Para un período, filtrar `expense_header.created_at` y
+`expense_detail.expense_created_at` con los mismos límites UTC `[desde,hasta)`
+convertidos desde Colombia; una línea agregada posteriormente mantiene la fecha
+de su comprobante. Paginar cada conjunto por `id` hasta `truncated=false`, validando
+IDs únicos y todas las referencias antes de presentar un informe completo.
+
+El importe persistido `expense_detail.total` tiene prioridad sobre
+`round(quantity * amount, 2)`, que solo es respaldo cuando total es NULL. Conciliar
+por comprobante `suma de líneas + vat_amount = expense_header.total`. Para categorías
+con IVA, repartir el **IVA almacenado** proporcionalmente entre sus líneas gravadas
+(`include_vat`), ajustando centavos para conservar el total exacto. IVA sin base
+gravada, encabezados sin líneas, referencias faltantes o diferencias de conciliación
+deben aparecer como anomalías; nunca corregir datos silenciosamente ni declarar
+completo un informe parcial. Si un total de encabezado es NULL, identificarlo y
+presentar por separado el importe reconstruido.
+
+Los porcentajes se calculan en el cliente: importe de la categoría en una sucursal
+dividido por el total de **esa misma sucursal y período**. El helper puro
+`tools/data-gateway/helpers/expense-summary.js` usa centavos enteros y entrega
+totales por sede, categoría y mes, además de la conciliación. Sus pruebas se ejecutan
+con `node --test tools/data-gateway/expense-summary.test.mjs`.
+
+No sumar pagos bancarios, anticipos ni abonos a los comprobantes: pueden representar
+el mismo gasto. Los comprobantes eliminados físicamente ya están fuera de estas
+vistas; no existe un estado de anulación para filtrar. Se usa la categoría **actual**
+del concepto, sin reconstrucción histórica de reclasificaciones. Compras no equivalen
+a consumo de inventario y la nómina registrada no acredita provisiones externas.
+El informe inicial conserva todas las categorías, incluidas inversión y retribución;
+cualquier análisis de costos recurrentes debe explicar sus exclusiones aparte.
+
+La ampliación mantiene FORCE RLS, guard restrictivo del lector, tenant fijo 1,
+vistas invoker/barrier y concesiones SELECT por columna. No expone notas,
+identidades de proveedores/actores, cuentas, pagos ni claves de operación.
+
 ## Autenticación
 
 Dos vías aisladas, bajo la misma política del gateway:

@@ -71,11 +71,11 @@ La migración es transaccional, idempotente y falla ante RLS ausente, columnas d
 | `employee_leave_request` | Sí | Excluida: identidad, PII, finanzas, mensajes o payload operativo no aprobado |
 | `employee_lunch` | Sí | SELECT por columna: empleado, sucursal, intervalo UTC y versión; sin actores ni auditoría privada |
 | `entity_audit_log` | Sí | Excluida: identidad, PII, finanzas, mensajes o payload operativo no aprobado |
-| `expense` | Sí | Excluida: identidad, PII, finanzas, mensajes o payload operativo no aprobado |
+| `expense` | Sí | Ampliación de gastos 2026-12-15: SELECT por columna; diagnostics.expense |
 | `expense_bank_payment` | Sí | Excluida: identidad, PII, finanzas, mensajes o payload operativo no aprobado |
 | `expense_category` | Sí | SELECT por columna; vista diagnostics.expense_category |
-| `expense_detail` | Sí | Excluida: identidad, PII, finanzas, mensajes o payload operativo no aprobado |
-| `expense_header` | Sí | Excluida: identidad, PII, finanzas, mensajes o payload operativo no aprobado |
+| `expense_detail` | Sí | Ampliación de gastos 2026-12-15: SELECT por columna; diagnostics.expense_detail |
+| `expense_header` | Sí | Ampliación de gastos 2026-12-15: SELECT por columna; diagnostics.expense_header |
 | `expense_menu_target` | Sí | SELECT por columna; vista diagnostics.expense_menu_target |
 | `expense_unit_conversion` | Sí | SELECT por columna; vista diagnostics.expense_unit_conversion |
 | `external_delivery_order` | Sí | Excluida: identidad, PII, finanzas, mensajes o payload operativo no aprobado |
@@ -194,3 +194,25 @@ El cambio reduce columnas disponibles en consultas históricas de Actions (telé
 Ampliación autorizada de nombres: `add_gateway_user_names_20261110.sql` concede solo `id`, `name` y `tenant_id` técnico en `public."user"`. La vista `diagnostics.users` devuelve exclusivamente `id` y `name` para resolver identidades de domiciliarios por ID; incluye los usuarios del tenant, sin filtrar ni publicar roles. Correo, teléfono, hashes, sesiones, dispositivos, nómina y demás campos siguen excluidos. FORCE RLS, guard restrictivo tenant=1, invoker/barrier y comprobaciones de privilegios son obligatorios. Aplicar después de la migración base mediante el mismo workflow con SHA y respaldo verificado.
 
 Cruce de almuerzos: `add_gateway_lunch_review_20261110.sql` agrega una vista `diagnostics.employee_lunch` y extiende las dos vistas de seguimiento existentes. Conservar el orden previo de sus columnas. No concede GPS, mensajes, explicaciones, notas administrativas ni actores de corrección. Aplicar después de la migración base; agregar la nueva vista a AllowedViews únicamente después de validar SQL/RLS. Las correcciones registradas de almuerzo se consultan en su estado vigente sin alterar ni cerrar alertas.
+
+## Ampliación de gastos — 15 de diciembre de 2026
+
+`add_gateway_expenses_20261215.sql` añade tres tablas autorizadas y tres vistas
+(42 tablas / 43 vistas tras aplicarlo), conservando los permisos de las ampliaciones
+anteriores. El propietario solicitó consultar importes y porcentajes por categoría,
+período y sucursal. Solo se conceden estas columnas:
+
+| Tabla | Columnas SELECT |
+|---|---|
+| `expense` | `id, tenant_id, category_id, name, unit, created_at, updated_at` |
+| `expense_header` | `id, tenant_id, branch_id, total, vat_amount, created_at, updated_at` |
+| `expense_detail` | `id, tenant_id, header_id, expense_id, quantity, amount, total, include_vat, created_at, updated_at` |
+
+La vista de líneas añade `branch_id` y `expense_created_at` desde el encabezado,
+con igualdad de tenant en el join. Notas, proveedor, actor, domiciliario, claves de
+operación y pagos siguen excluidos. Las vistas son invoker/barrier y solo devuelven
+tenant 1 con contexto válido y system_scope apagado. No se cambia OAuth, el rol
+runtime, contraseñas ni datos del negocio. El script verifica FORCE RLS, guard
+restrictivo, rol no privilegiado y ausencia de permisos fuera de la proyección.
+Aplicar por el flujo existente con respaldo restaurable verificado; después activar
+las tres entradas de AllowedViews y comprobar desde el MCP conectado.
