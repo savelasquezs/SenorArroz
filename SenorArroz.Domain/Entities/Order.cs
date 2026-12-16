@@ -16,6 +16,7 @@ public class Order : TenantOwnedEntity
     public int? WhatsAppAssistanceSourceBranchId { get; set; }
     public int WhatsAppAssistanceSurcharge { get; set; }
     /// <summary>Version of the complete order aggregate, including payment changes.</summary>
+    public ReservationVerification? ReservationVerification { get; set; }
     public long ManagementVersion { get; set; } = 1;
     public int TakenById { get; set; }
     public int? CustomerId { get; set; }

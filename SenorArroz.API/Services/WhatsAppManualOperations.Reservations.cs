@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -15,8 +16,9 @@ namespace SenorArroz.API.Services;
 public sealed partial class WhatsAppManualOperations
 {
     internal const string ReservationConfirmationOperation = "confirm-reservation";
-    private const string ReservationPhoneNumberId = "4008724282488249";
+    internal const string ReservationPhoneNumberId = "4008724282488249";
     private const string ReservationTemplateName = "confirmacion_reserva_del_dia";
+    private const string ReservationButtonTemplateName = "confirmacion_reserva_del_dia_v2";
 
     public sealed record ReservationConfirmationBatch(DateOnly Date, int[] OrderIds);
     public sealed record ReservationConfirmationRequest(DateOnly Date);
@@ -32,7 +34,7 @@ public sealed partial class WhatsAppManualOperations
             var sender = await ResolveReservationSenderAsync(ct);
             if (sender is null)
                 return BadRequest(ApiResponse<ReservationConfirmationBatch>.ErrorResponse("La línea 301 227 4655 no está disponible desde esta sucursal."));
-            if (await GetReservationTemplateAsync(sender, ct) is null)
+            if (await GetReservationTemplateAsync(sender, ids.Any(ReservationButtonsEnabled), ct) is null)
                 return BadRequest(ApiResponse<ReservationConfirmationBatch>.ErrorResponse("La plantilla de confirmación debe estar aprobada en Meta para la línea 301 227 4655."));
         }
         return Ok(ApiResponse<ReservationConfirmationBatch>.SuccessResponse(new(date, ids)));
@@ -61,9 +63,11 @@ public sealed partial class WhatsAppManualOperations
         var sender = await ResolveReservationSenderAsync(ct);
         if (sender is null) return Result("failed", "La línea 301 227 4655 no está disponible desde esta sucursal.");
         if (order.OrderDetails.Count == 0) return Result("failed", "La reserva no tiene productos.");
-        var template = await GetReservationTemplateAsync(sender, ct);
+        var template = await GetReservationTemplateAsync(sender, ReservationButtonsEnabled(orderId), ct);
         if (template is null)
             return Result("failed", "La plantilla de confirmación no está aprobada en Meta.");
+        var withButtons = template.Name == ReservationButtonTemplateName;
+        var attempt = Guid.NewGuid();
         var parameters = ReservationConfirmationParameters(order);
         var text = BuildTemplateMessagePreview(new WhatsAppTemplate { Name = template.Name, Components = template.ComponentsJson }, parameters);
         if (text.Length > 1024)
@@ -95,9 +99,18 @@ public sealed partial class WhatsAppManualOperations
         WhatsAppMessage message;
         await using (var transaction = _db.Database.IsRelational() ? await _db.Database.BeginTransactionAsync(ct) : null)
         {
+            await LockReservationAsync(_db, TenantId, orderId, ct);
             await LockTemplateRecipientAsync(sender.PhoneNumberId, dispatchKey, ct);
             var previous = await _db.WhatsAppMessages.AsNoTracking().SingleOrDefaultAsync(x => x.AgentDispatchKey == dispatchKey, ct);
             if (previous is not null) return PreviousResult(previous);
+
+            var verification = await _db.ReservationVerifications
+                .Include(v => v.OutboundMessage)
+                .SingleOrDefaultAsync(v => v.OrderId == orderId && v.TenantId == TenantId, ct);
+            if (verification?.Status is ReservationVerification.VerifiedWhatsApp or ReservationVerification.VerifiedPhone)
+                return Result("alreadySent");
+            if (verification?.OutboundMessage is { } existing)
+                return PreviousResult(existing);
 
             await LockTemplateRecipientAsync(sender.PhoneNumberId, recipient, ct);
             var chats = _db.WhatsAppConversations.Where(x => x.TenantId == TenantId && x.ChannelSettingId == sender.ChannelId
@@ -131,27 +144,75 @@ public sealed partial class WhatsAppManualOperations
             {
                 TenantId = TenantId, Conversation = conversation, Direction = WhatsAppMessageDirection.Outbound,
                 Type = WhatsAppMessageType.Text, TextBody = text, Timestamp = _clock.UtcNow,
-                SentByUserId = _currentUser.Id, Status = WhatsAppMessageStatus.Failed, AgentDispatchKey = dispatchKey
+                SentByUserId = _currentUser.Id, Status = WhatsAppMessageStatus.Failed,
+                AgentDispatchKey = withButtons ? ReservationReply.DispatchKey(attempt) : dispatchKey
             };
+            if (withButtons)
+            {
+                if (verification is null)
+                {
+                    verification = new ReservationVerification { TenantId = TenantId, OrderId = orderId };
+                    _db.ReservationVerifications.Add(verification);
+                }
+                message.RawPayload = JsonSerializer.Serialize(new ReservationPrompt(
+                    orderId, verification.Revision, sender.PhoneNumberId, recipient, phone, userId));
+                verification.Status = ReservationVerification.AwaitingReply;
+                verification.OutboundMessage = message;
+            }
             _db.WhatsAppMessages.Add(message);
             await _db.SaveChangesAsync(ct);
             if (transaction is not null) await transaction.CommitAsync(ct);
         }
 
-        var sent = await _whatsAppCloudClient.SendTemplateMessageAsync(sender.PhoneNumberId, sender.AccessToken, recipient,
-            template.Name, template.Language, parameters, ct);
+        var sent = withButtons
+            ? await _whatsAppCloudClient.SendReplyTemplateMessageAsync(sender.PhoneNumberId, sender.AccessToken, recipient,
+                template.Name, template.Language, parameters, ReservationReply.Payloads(attempt), ct)
+            : await _whatsAppCloudClient.SendTemplateMessageAsync(sender.PhoneNumberId, sender.AccessToken, recipient,
+                template.Name, template.Language, parameters, ct);
         if (sent.OutcomeUncertain)
+        {
+            if (withButtons) await _webhookProcessor.NotifyReservationVerificationAsync(order, ct);
             return Result("review", "Meta no confirmó el envío. Revisa el historial de WhatsApp.");
+        }
         if (!sent.Success)
         {
-            _db.WhatsAppMessages.Remove(message);
-            await _db.SaveChangesAsync(ct);
+            if (withButtons)
+            {
+                var activeClaim = _db.ReservationVerifications.Where(v => v.OrderId == orderId && v.TenantId == TenantId
+                    && v.OutboundMessageId == message.Id && v.Status == ReservationVerification.AwaitingReply);
+                if (_db.Database.IsRelational())
+                    await activeClaim.ExecuteUpdateAsync(u => u.SetProperty(v => v.OutboundMessageId, (int?)null)
+                        .SetProperty(v => v.Status, ReservationVerification.ReviewSend), ct);
+                else if (await activeClaim.SingleOrDefaultAsync(ct) is { } verification)
+                {
+                    verification.OutboundMessage = null;
+                    verification.OutboundMessageId = null;
+                    verification.Status = ReservationVerification.ReviewSend;
+                    await _db.SaveChangesAsync(ct);
+                }
+                await _webhookProcessor.NotifyReservationVerificationAsync(order, ct);
+            }
+            else
+            {
+                _db.WhatsAppMessages.Remove(message);
+                await _db.SaveChangesAsync(ct);
+            }
             return Result("failed", "Meta rechazó la confirmación de esta reserva.");
         }
 
-        message.WhatsAppMessageId = sent.WhatsAppMessageId;
-        message.Status = WhatsAppMessageStatus.Sent;
-        await _db.SaveChangesAsync(ct);
+        if (withButtons && _db.Database.IsRelational())
+        {
+            await _db.WhatsAppMessages.Where(m => m.Id == message.Id && m.TenantId == TenantId && m.WhatsAppMessageId == null)
+                .ExecuteUpdateAsync(u => u.SetProperty(m => m.WhatsAppMessageId, sent.WhatsAppMessageId)
+                    .SetProperty(m => m.Status, WhatsAppMessageStatus.Sent), ct);
+            await _webhookProcessor.NotifyReservationVerificationAsync(order, ct);
+        }
+        else
+        {
+            message.WhatsAppMessageId = sent.WhatsAppMessageId;
+            message.Status = WhatsAppMessageStatus.Sent;
+            await _db.SaveChangesAsync(ct);
+        }
         var latest = _db.WhatsAppConversations.Where(x => x.Id == message.ConversationId
             && (x.LastMessageAt == null || x.LastMessageAt <= message.Timestamp));
         var preview = text[..Math.Min(500, text.Length)];
@@ -210,17 +271,91 @@ public sealed partial class WhatsAppManualOperations
             ? line : null;
     }
 
-    private async Task<WhatsAppCloudTemplate?> GetReservationTemplateAsync(ReservationSender sender, CancellationToken ct)
+    private bool ReservationButtonsEnabled(int orderId) => _whatsAppOptions.ReservationConfirmationButtonsEnabled
+        && (_whatsAppOptions.ReservationConfirmationButtonPilotOrderIds.Length == 0
+            || _whatsAppOptions.ReservationConfirmationButtonPilotOrderIds.Contains(orderId));
+
+    private async Task<WhatsAppCloudTemplate?> GetReservationTemplateAsync(
+        ReservationSender sender, bool preferButtons, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(sender.BusinessAccountId) || string.IsNullOrWhiteSpace(sender.AccessToken)) return null;
-        var cacheKey = (TenantId, sender.BusinessAccountId, ReservationTemplateName);
+        var preferred = preferButtons
+            ? ReservationButtonTemplateName : ReservationTemplateName;
+        var cacheKey = (TenantId, sender.BusinessAccountId, preferred);
         if (_cache?.TryGetValue(cacheKey, out WhatsAppCloudTemplate? cached) == true) return cached;
         var templates = await _whatsAppCloudClient.GetMessageTemplatesAsync(sender.BusinessAccountId, sender.AccessToken, ct);
-        var approved = templates.Success ? templates.Templates.FirstOrDefault(x => x.Name == ReservationTemplateName
-            && x.Language == StarterLanguage && x.Category == "UTILITY" && x.Status == "APPROVED"
-            && CountBodyTemplateParameters(x.ComponentsJson) == 5) : null;
+        if (!templates.Success) return null;
+        var available = templates.Templates.Where(x => x.Language == StarterLanguage
+            && x.Category == "UTILITY" && x.Status == "APPROVED" && CountBodyTemplateParameters(x.ComponentsJson) == 5);
+        var approved = available.FirstOrDefault(x => x.Name == preferred
+            && (preferred == ReservationTemplateName || HasReservationButtons(x.ComponentsJson)))
+            ?? available.FirstOrDefault(x => x.Name == ReservationTemplateName);
         if (approved is not null) _cache?.Set(cacheKey, approved, TimeSpan.FromMinutes(1));
         return approved;
+    }
+
+    private static bool HasReservationButtons(string? json)
+    {
+        if (json is null) return false;
+        using var document = JsonDocument.Parse(json);
+        return document.RootElement.ValueKind == JsonValueKind.Array && document.RootElement.EnumerateArray()
+            .Any(component => TryGetString(component, "type") == "BUTTONS"
+                && component.TryGetProperty("buttons", out var buttons) && buttons.ValueKind == JsonValueKind.Array
+                && buttons.GetArrayLength() == 2
+                && buttons.EnumerateArray().All(button => TryGetString(button, "type") == "QUICK_REPLY")
+                && TryGetString(buttons[0], "text") == ReservationReply.YesLabel
+                && TryGetString(buttons[1], "text") == ReservationReply.NoLabel);
+    }
+
+    public async Task<IActionResult> VerifyReservationByPhoneAsync(int orderId, long version, long revision, CancellationToken ct)
+    {
+        await using var transaction = _db.Database.IsRelational() ? await _db.Database.BeginTransactionAsync(ct) : null;
+        await LockReservationAsync(_db, TenantId, orderId, ct);
+        var order = await _db.Orders.AsNoTracking().SingleOrDefaultAsync(o => o.TenantId == TenantId && o.Id == orderId
+            && (Roles.IsSuperadmin(_currentUser.Role) || o.BranchId == _currentUser.BranchId), ct);
+        if (order is null) return NotFound();
+        if (!CanVerifyReservation(order) || order.ManagementVersion != version)
+            return Conflict(ApiResponse<object>.ErrorResponse("La reserva cambió. Recarga y verifica los datos."));
+        var verification = await _db.ReservationVerifications
+            .SingleOrDefaultAsync(v => v.TenantId == TenantId && v.OrderId == orderId, ct);
+        if ((verification?.Revision ?? 0) != revision)
+            return Conflict(ApiResponse<object>.ErrorResponse("La reserva cambió. Recarga y verifica los datos."));
+        if (verification?.Status is ReservationVerification.VerifiedPhone or ReservationVerification.VerifiedWhatsApp)
+            return NoContent();
+        if (verification is null)
+        {
+            verification = new ReservationVerification { TenantId = TenantId, OrderId = orderId };
+            _db.ReservationVerifications.Add(verification);
+        }
+        var now = _clock.UtcNow;
+        verification.Status = ReservationVerification.VerifiedPhone;
+        verification.RespondedAt = now;
+        verification.VerifiedByUserId = _currentUser.Id;
+        _db.EntityAuditLogs.Add(new EntityAuditLog
+        {
+            TenantId = TenantId, BranchId = order.BranchId, EntityType = "reservation_verification", EntityId = orderId,
+            OperationType = "updated", ChangedAt = now, ChangedByUserId = _currentUser.Id,
+            BusinessDate = ColombiaTimeHelper.GetTodayDateOnlyColombiaFromUtc(now).ToDateTime(TimeOnly.MinValue),
+            SummaryText = $"Reserva #{orderId}: verificada por llamada",
+            MetadataJson = JsonSerializer.Serialize(new { verification.Revision })
+        });
+        await _db.SaveChangesAsync(ct);
+        if (transaction is not null) await transaction.CommitAsync(ct);
+        await _webhookProcessor.NotifyReservationVerificationAsync(order, ct);
+        return NoContent();
+    }
+
+    internal static bool CanVerifyReservation(Order order) => order.Type == OrderType.Reservation
+        && order.ReservedFor.HasValue && order.AddressId.HasValue
+        && order.Status is not (OrderStatus.Delivered or OrderStatus.Cancelled);
+
+    internal static async Task LockReservationAsync(IApplicationDbContext db, int tenantId, int orderId, CancellationToken ct)
+    {
+        if (!db.Database.IsRelational()) return;
+        await db.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT id FROM \"order\" WHERE id = {orderId} AND tenant_id = {tenantId} FOR UPDATE", ct);
+        await db.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT order_id FROM reservation_verification WHERE order_id = {orderId} AND tenant_id = {tenantId} FOR UPDATE", ct);
     }
 
     private async Task<bool> CanAccessReservationConversationAsync(WhatsAppConversation conversation, CancellationToken ct)

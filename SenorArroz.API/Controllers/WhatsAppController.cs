@@ -285,6 +285,14 @@ public partial class WhatsAppController : ControllerBase
         return _manualOperations.SendReservationConfirmationAsync(orderId, request, ct);
     }
 
+    public sealed record VerifyReservationByPhoneRequest(long ManagementVersion, long VerificationRevision = 0);
+
+    [HttpPost("reservation-confirmations/{orderId:int}/phone-verification")]
+    [Authorize(Roles = "Superadmin, Admin, Cashier")]
+    public Task<IActionResult> VerifyReservationByPhone(
+        int orderId, VerifyReservationByPhoneRequest request, CancellationToken ct) =>
+        _manualOperations.VerifyReservationByPhoneAsync(orderId, request.ManagementVersion, request.VerificationRevision, ct);
+
     [HttpPost("send-template")]
     [RequestSizeLimit(32768)]
     [Authorize(Roles = "Superadmin, Admin, Cashier")]

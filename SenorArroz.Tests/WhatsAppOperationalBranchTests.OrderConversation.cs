@@ -1,3 +1,10 @@
+using System.Text.Json;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using SenorArroz.API.Services;
+using SenorArroz.Domain.Services;
+using SenorArroz.Application.Options;
+using SenorArroz.Infrastructure.Repositories;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Moq;
@@ -127,6 +134,144 @@ public sealed partial class WhatsAppOperationalBranchTests
 
         static T Read<T>(ActionResult<ApiResponse<T>> response) =>
             Assert.IsType<ApiResponse<T>>(Assert.IsType<OkObjectResult>(response.Result).Value).Data!;
+    }
+
+    [Fact]
+    public async Task Reservation_buttons_verify_only_the_matching_current_reservation()
+    {
+        await using var db = CreateDb();
+        await VerifyReservationButtonsAsync(db);
+    }
+
+    internal static async Task VerifyReservationButtonsAsync(ApplicationDbContext db)
+    {
+        await SeedCentralConversationAsync(db, 1, 7);
+        if (!db.Database.IsRelational())
+            db.Users.Add(new User { Id = 7, TenantId = 1, BranchId = 1, Role = UserRole.Cashier,
+                Name = "Caja", Email = "cashier@demo.test", Phone = "3010000007" });
+        const string line = "4008724282488249";
+        const string template = "confirmacion_reserva_del_dia_v2";
+        const string phone = "573001234567";
+        var now = new DateTime(2026, 12, 9, 1, 0, 0, DateTimeKind.Utc);
+        var clock = new Mock<IClock>();
+        clock.SetupGet(x => x.UtcNow).Returns(() => now);
+        var date = new DateOnly(2026, 12, 8);
+        db.WhatsAppBranchSettings.Add(new() { Id = 2, TenantId = 1, BranchId = 1, PhoneNumberId = line,
+            BusinessAccountId = "account", AccessToken = "token", IsActive = true, IsVerified = true, CoexistenceEnabled = true });
+        db.Customers.Add(new() { Id = 12, TenantId = 1, BranchId = 1, Name = "Cliente", Phone1 = "3001234567" });
+        db.Addresses.Add(new() { Id = 20, TenantId = 1, CustomerId = 12, AddressText = "Dirección de prueba" });
+        db.ProductCategories.Add(new() { Id = 10, TenantId = 1, BranchId = 1, Name = "Productos" });
+        db.Products.Add(new() { Id = 10, TenantId = 1, CategoryId = 10, Name = "Arroz especial" });
+        foreach (var id in new[] { 25, 30, 31 })
+            db.Orders.Add(new() { Id = id, TenantId = 1, BranchId = 1, TakenById = 7, CustomerId = 12, AddressId = 20,
+                Type = OrderType.Reservation, Status = OrderStatus.Taken, ReservedFor = now.AddMinutes(-30), Total = 61000,
+                OrderDetails = [new() { TenantId = 1, ProductId = 10, Quantity = 2 }] });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var cloud = new Mock<IWhatsAppCloudClient>(MockBehavior.Strict);
+        var body = new { type = "BODY", text = "Productos:\n{{1}}\n{{2}}\n{{3}}\nTotal {{4}}. Hoy a las {{5}}." };
+        var buttons = new { type = "BUTTONS", buttons = new[] {
+            new { type = "QUICK_REPLY", text = "Sí, está bien" }, new { type = "QUICK_REPLY", text = "No, quiero modificar" }
+        } };
+        var components = JsonSerializer.Serialize(new object[] { body, buttons });
+        cloud.Setup(x => x.GetMessageTemplatesAsync("account", "token", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new WhatsAppCloudTemplateSyncResult(true, [new("approved", template, "es_CO", "UTILITY", "APPROVED", components)], null));
+        var sends = new List<IReadOnlyList<string>>();
+        cloud.Setup(x => x.SendReplyTemplateMessageAsync(line, "token", phone, template, "es_CO",
+                It.IsAny<IReadOnlyList<string>>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string _, string _, string _, string _, string _, IReadOnlyList<string> parameters,
+                IReadOnlyList<string> replies, CancellationToken _) =>
+            {
+                Assert.Equal("2 × Arroz especial", parameters[0]);
+                Assert.Equal(5, parameters.Count);
+                Assert.Equal(2, replies.Count);
+                sends.Add(replies);
+                return sends.Count == 3
+                    ? new WhatsAppCloudSendResult(false, null, "Meta WhatsApp timeout: test")
+                    : new WhatsAppCloudSendResult(true, $"wamid.prompt{sends.Count}", null);
+            });
+
+        var controller = CreateController(db, cloud: cloud.Object, clock: clock.Object,
+            cloudOptions: new WhatsAppCloudOptions { ReservationConfirmationButtonsEnabled = true });
+        Assert.Equal("sent", await Send(25));
+        Assert.Equal("sent", await Send(30));
+        Assert.Equal("review", await Send(31));
+        Assert.Equal("review", await Send(31));
+        Assert.Equal(3, sends.Count);
+        var notifications = new Mock<IOrderNotificationService>();
+        var processor = new WhatsAppWebhookProcessor(db, clock.Object,
+            cloud.Object, Mock.Of<IWhatsAppNotificationService>(), Mock.Of<IFirebaseGcsStorage>(),
+            Options.Create(new FirebaseStorageOptions()), Options.Create(new WhatsAppAiOrchestratorOptions()),
+            NullLogger<WhatsAppWebhookProcessor>.Instance, new WhatsAppAttentionService(), Mock.Of<IWhatsAppAiWorkQueue>(),
+            Mock.Of<IWhatsAppAutomaticMessageSender>(), Mock.Of<IBranchBusinessHoursService>(), null!, null!,
+            TestTenantContext.Default, orderNotifications: notifications.Object);
+
+        var start = now;
+        await Reply("wrong-context", 0, true, "wamid.prompt2", 1);
+        await Reply("wrong-phone", 0, true, "wamid.prompt1", 2, "573001234568");
+        Assert.Equal(ReservationVerification.AwaitingReply, await State(25));
+        await Reply("yes", 0, true, "wamid.prompt1", 4);
+        await Reply("change", 1, false, "wamid.prompt2", 5);
+        await Reply("change", 1, false, "wamid.prompt2", 5);
+        await Reply("old-yes", 1, true, "wamid.prompt2", 3);
+        await Reply("accepted-after-timeout", 2, true, "wamid.recovered", 6);
+        Assert.Equal(ReservationVerification.VerifiedWhatsApp, await State(25));
+        Assert.Equal(ReservationVerification.ChangesRequested, await State(30));
+        Assert.Equal(ReservationVerification.VerifiedWhatsApp, await State(31));
+        notifications.Verify(n => n.NotifyOrderManagementChanged(25, 1, 1, It.IsAny<long>()), Times.Once);
+
+        var pending = await new OrderRepository(db, clock.Object).SearchOrdersAsync(branchId: 1, type: OrderType.Reservation,
+            pendingReservationVerification: true, page: 1, pageSize: 1);
+        Assert.Equal(1, pending.TotalCount);
+        Assert.Equal(30, Assert.Single(pending.Items).Id);
+
+        var version = (await db.Orders.AsNoTracking().SingleAsync(o => o.Id == 30)).ManagementVersion;
+        var otherCashier = CreateController(db, branchId: 2, clock: clock.Object);
+        Assert.IsType<NotFoundResult>(await otherCashier.VerifyReservationByPhone(30, new(version), default));
+        Assert.IsType<ConflictObjectResult>(await controller.VerifyReservationByPhone(30, new(version + 1), default));
+        Assert.IsType<NoContentResult>(await controller.VerifyReservationByPhone(30, new(version, 1), default));
+        Assert.Equal(ReservationVerification.VerifiedPhone, await State(30));
+        Assert.Equal(7, (await db.ReservationVerifications.AsNoTracking().SingleAsync(v => v.OrderId == 30)).VerifiedByUserId);
+
+        if (db.Database.IsRelational())
+        {
+            await db.Database.ExecuteSqlRawAsync("UPDATE order_detail SET quantity = quantity + 1 WHERE order_id = 25");
+            Assert.Equal(ReservationVerification.Reconfirm, await State(25));
+            await Reply("stale-button", 0, true, "wamid.prompt1", 8);
+            Assert.Equal(ReservationVerification.Reconfirm, await State(25));
+        }
+
+        async Task<string> Send(int id)
+        {
+            db.ChangeTracker.Clear();
+            var result = await controller.SendReservationConfirmation(id, new(date), default);
+            return Assert.IsType<ApiResponse<WhatsAppManualOperations.ReservationConfirmationResult>>(
+                Assert.IsType<OkObjectResult>(result.Result).Value).Data!.Status;
+        }
+
+        async Task<string> State(int id) =>
+            (await db.ReservationVerifications.AsNoTracking().SingleAsync(v => v.OrderId == id)).Status;
+
+        async Task Reply(string id, int send, bool yes, string context, int seconds, string sender = phone)
+        {
+            now = now.AddSeconds(1);
+            var payload = JsonSerializer.Serialize(new
+            {
+                entry = new[] { new { changes = new[] { new { field = "messages", value = new
+                {
+                    metadata = new { phone_number_id = line },
+                    messages = new[] { new
+                    {
+                        from = sender, id, type = "button", context = new { id = context },
+                        timestamp = new DateTimeOffset(start.AddSeconds(seconds)).ToUnixTimeSeconds().ToString(),
+                        button = new { payload = sends[send][yes ? 0 : 1], text = yes ? "Sí, está bien" : "No, quiero modificar" }
+                    } }
+                } } } } }
+            });
+            db.ChangeTracker.Clear();
+            await processor.ProcessAsync(new WhatsAppWebhookEvent(), payload, default);
+        }
     }
 
     [Fact]

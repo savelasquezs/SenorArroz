@@ -107,10 +107,11 @@ public sealed partial class WhatsAppWebhookProcessor
         var updatedMessages = new List<WhatsAppMessage>();
         var aiProcessingChanges = new List<WhatsAppMessage>();
         var awayMessageDispatches = new List<WhatsAppAwayMessageDispatch>();
+        var reservationReplies = new List<PendingReservationReply>();
         using var document = JsonDocument.Parse(rawPayload);
         webhookEvent.Processed = await ProcessWebhookPayloadAsync(document.RootElement, webhookEvent,
-            createdMessages, updatedMessages, aiProcessingChanges, awayMessageDispatches, cancellationToken);
-        var released = await SaveInboundWithCommercialChoicesAsync(createdMessages, cancellationToken);
+            createdMessages, updatedMessages, aiProcessingChanges, awayMessageDispatches, reservationReplies, cancellationToken);
+        var released = await SaveInboundWithCommercialChoicesAsync(createdMessages, reservationReplies, cancellationToken);
         foreach (var messageId in updatedMessages.Select(message => message.Id).Where(id => id > 0).Distinct())
             await NotifyWhatsAppMessageCreatedAsync(messageId, cancellationToken, isUpdate: true);
         foreach (var (chat, previousUser) in released)
@@ -132,7 +133,7 @@ public sealed partial class WhatsAppWebhookProcessor
                     continue;
                 }
                 if (message.Direction != WhatsAppMessageDirection.Inbound || message.AiProcessingError is WhatsAppOperationalContacts.ManualAttention
-                    or WhatsAppCatalogCart.ManualReview or "structured_message"
+                    or WhatsAppCatalogCart.ManualReview or "structured_message" or ReservationReply.Handled
                     || message.AiProcessingError is WhatsAppCommercialDraft.AddressApplied or WhatsAppCommercialDraft.ProductApplied
                         or "order_address_unavailable" or "order_product_unavailable") continue;
                 if (message.Conversation.ChannelSettingId.HasValue
@@ -262,6 +263,7 @@ public sealed partial class WhatsAppWebhookProcessor
         List<WhatsAppMessage> updatedMessages,
         List<WhatsAppMessage> aiProcessingChanges,
         List<WhatsAppAwayMessageDispatch> awayMessageDispatches,
+        List<PendingReservationReply> reservationReplies,
         CancellationToken cancellationToken)
     {
         var processedAny = false;
@@ -326,7 +328,8 @@ public sealed partial class WhatsAppWebhookProcessor
                     continue;
                 }
 
-                processedAny |= await ProcessInboundMessagesAsync(value, setting, channel?.Id, webhookEvent, createdMessages, updatedMessages, awayMessageDispatches, cancellationToken);
+                processedAny |= await ProcessInboundMessagesAsync(value, setting, channel?.Id, webhookEvent,
+                    createdMessages, updatedMessages, awayMessageDispatches, reservationReplies, cancellationToken);
                 processedAny |= await ProcessStatusesAsync(value, webhookEvent, aiProcessingChanges, cancellationToken);
             }
         }
@@ -360,6 +363,7 @@ public sealed partial class WhatsAppWebhookProcessor
         List<WhatsAppMessage> createdMessages,
         List<WhatsAppMessage> updatedMessages,
         List<WhatsAppAwayMessageDispatch> awayMessageDispatches,
+        List<PendingReservationReply> reservationReplies,
         CancellationToken cancellationToken)
     {
         if (!value.TryGetProperty("messages", out var messages) || messages.ValueKind != JsonValueKind.Array)
@@ -380,14 +384,18 @@ public sealed partial class WhatsAppWebhookProcessor
                 continue;
 
             if (!isEdit && !string.IsNullOrWhiteSpace(messageId)
-                && await _db.WhatsAppMessages.AnyAsync(x => x.WhatsAppMessageId == messageId
-                    && x.Conversation.ChannelSettingId == channelSettingId && x.Conversation.BranchLineId == branchLineId
-                    && (channelSettingId.HasValue || x.Conversation.BranchId == setting.BranchId), cancellationToken))
+                && (createdMessages.Any(x => x.WhatsAppMessageId == messageId
+                        && x.Conversation.ChannelSettingId == channelSettingId && x.Conversation.BranchLineId == branchLineId
+                        && (channelSettingId.HasValue || x.Conversation.BranchId == setting.BranchId))
+                    || await _db.WhatsAppMessages.AnyAsync(x => x.WhatsAppMessageId == messageId
+                        && x.Conversation.ChannelSettingId == channelSettingId && x.Conversation.BranchLineId == branchLineId
+                        && (channelSettingId.HasValue || x.Conversation.BranchId == setting.BranchId), cancellationToken)))
             {
                 continue;
             }
 
             var identity = WhatsAppWebhookIdentityReader.Read(value, messageElement);
+            var reservationReply = ReservationReply.Read(messageElement, typeText);
             var mediaPayload = TryGetMediaPayload(messageElement, messageType);
             var text = messageType == WhatsAppMessageType.Text
                 ? structuredLabel ?? TryGetTextBody(messageElement)
@@ -691,9 +699,17 @@ public sealed partial class WhatsAppWebhookProcessor
                 message.AudioTranscriptionStatus = WhatsAppAudioTranscriptionWorker.Pending;
                 message.AudioTranscriptionNextAt = _clock.UtcNow;
             }
+            if (reservationReply is not null)
+            {
+                message.AiProcessingStatus = WhatsAppAiProcessingStatus.NotApplicable;
+                message.AiProcessingError = ReservationReply.Handled;
+                message.AiProcessedAt = _clock.UtcNow;
+                if (!beforeClosure && !phoneIdentityMismatch && !hasIdentityConflict && !string.IsNullOrWhiteSpace(messageId))
+                    reservationReplies.Add(new(message, reservationReply, identity, setting.PhoneNumberId));
+            }
             _db.WhatsAppMessages.Add(message);
             createdMessages.Add(message);
-            if (awayClosedPeriodStartedAtUtc.HasValue && awayText is not null)
+            if (reservationReply is null && awayClosedPeriodStartedAtUtc.HasValue && awayText is not null)
                 awayMessageDispatches.Add(new WhatsAppAwayMessageDispatch(
                     message,
                     awayClosedPeriodStartedAtUtc.Value,
@@ -745,6 +761,14 @@ public sealed partial class WhatsAppWebhookProcessor
             }
 
             var previousStatus = transition.PreviousStatus;
+            if (message.AgentDispatchKey?.StartsWith(ReservationReply.DispatchPrefix, StringComparison.Ordinal) == true
+                && (status == WhatsAppMessageStatus.Failed || previousStatus == WhatsAppMessageStatus.Failed))
+            {
+                var reservation = await _db.Orders.AsNoTracking().SingleOrDefaultAsync(o => o.TenantId == TenantId
+                    && o.ReservationVerification != null && o.ReservationVerification.OutboundMessageId == message.Id
+                    && o.ReservationVerification.Status == ReservationVerification.AwaitingReply, cancellationToken);
+                if (reservation is not null) await NotifyReservationVerificationAsync(reservation, cancellationToken);
+            }
             if (message.SentByAi)
             {
                 var source = await FindAiSourceForOutboundAsync(message, cancellationToken);
@@ -1069,8 +1093,9 @@ public sealed partial class WhatsAppWebhookProcessor
     }
 
     private async Task<List<(WhatsAppConversation Chat, int PreviousUser)>> SaveInboundWithCommercialChoicesAsync(
-        List<WhatsAppMessage> messages, CancellationToken ct)
+        List<WhatsAppMessage> messages, List<PendingReservationReply> reservationReplies, CancellationToken ct)
     {
+        var reservationMatches = await MatchReservationRepliesAsync(reservationReplies, ct);
         var inbound = messages.Where(x => !x.IsHistorical && x.Direction == WhatsAppMessageDirection.Inbound).ToArray();
         var selections = inbound
             .Select(x => (Message: x, Choice: ReadCommercialChoice(x.RawPayload)))
@@ -1080,7 +1105,7 @@ public sealed partial class WhatsAppWebhookProcessor
             .Where(x => WhatsAppIdleAttention.CouldExpire(x.Conversation, x.Timestamp)).ToArray();
         var conversationIds = selections.Select(x => x.Message.Conversation.Id)
             .Concat(possiblyExpired.Select(x => x.Conversation.Id)).Distinct().Order().ToArray();
-        await using var transaction = conversationIds.Length > 0 && _db.Database.IsRelational()
+        await using var transaction = (conversationIds.Length > 0 || reservationMatches.Count > 0) && _db.Database.IsRelational()
             ? await _db.Database.BeginTransactionAsync(ct) : null;
         if (selections.Any(x => x.Choice?.Prefix == WhatsAppCommercialDraft.AddressChoicePrefix))
             await WhatsAppAssistance.LockAsync(_db, TenantId, ct);
@@ -1119,8 +1144,11 @@ public sealed partial class WhatsAppWebhookProcessor
             if (message.Timestamp == message.Conversation.LastMessageAt)
                 message.Conversation.LastMessagePreview = PreviewForMedia(message.Type, message.TextBody);
         }
+        var verifiedOrders = await ApplyReservationRepliesAsync(reservationMatches, ct);
         await _db.SaveChangesAsync(ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
+        foreach (var order in verifiedOrders)
+            await NotifyReservationVerificationAsync(order, ct);
         if (_orderNotifications is not null)
             foreach (var changes in updatedOrders.GroupBy(x => x.Order.Id))
             {
@@ -1366,6 +1394,8 @@ public sealed partial class WhatsAppWebhookProcessor
     private static string? TryGetTextBody(JsonElement message)
     {
         if(message.TryGetProperty("text",out var text))return TryGetString(text,"body");
+        if (message.TryGetProperty("button", out var button) && button.ValueKind == JsonValueKind.Object)
+            return TryGetString(button, "text");
         if(message.TryGetProperty("interactive",out var interactive)&&interactive.TryGetProperty("button_reply",out var reply))
         {
             var id=TryGetString(reply,"id");
@@ -1599,6 +1629,7 @@ public sealed partial class WhatsAppWebhookProcessor
         {
             case "text":
             case "interactive":
+            case "button":
             case "location":
             case "contacts":
                 type = WhatsAppMessageType.Text;

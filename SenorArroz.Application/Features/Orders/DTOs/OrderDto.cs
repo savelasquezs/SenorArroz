@@ -12,6 +12,7 @@ public class OrderDto
     public int Id { get; set; }
     public int BranchId { get; set; }
     public int? OriginBranchId { get; set; }
+    public ReservationVerificationDto? ReservationVerification { get; set; }
     public long ManagementVersion { get; set; }
     public string BranchName { get; set; } = string.Empty;
     public int TakenById { get; set; }
@@ -115,3 +116,5 @@ public class OrderDto
 }
 
 public sealed record PickupDrinkDto(string Name, int Quantity);
+
+public sealed record ReservationVerificationDto(string Status, DateTime? RespondedAt, long Revision);

@@ -61,6 +61,7 @@ namespace SenorArroz.Application.Common.Interfaces
 
         DbSet<WhatsAppConversation> WhatsAppConversations { get; set; }
 
+        DbSet<ReservationVerification> ReservationVerifications { get; set; }
         DbSet<WhatsAppMessage> WhatsAppMessages { get; set; }
         DbSet<WhatsAppAiInvocation> WhatsAppAiInvocations { get; set; }
 

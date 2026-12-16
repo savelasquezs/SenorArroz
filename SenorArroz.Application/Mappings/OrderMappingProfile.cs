@@ -17,6 +17,13 @@ public class OrderMappingProfile : Profile
 
         // Order -> OrderDto
         CreateMap<Order, OrderDto>()
+            .ForMember(d => d.ReservationVerification, o => o.MapFrom(s => s.ReservationVerification == null ? null
+                : new ReservationVerificationDto(
+                    s.ReservationVerification.Status == ReservationVerification.AwaitingReply
+                        && s.ReservationVerification.OutboundMessage != null
+                        && s.ReservationVerification.OutboundMessage.Status == SenorArroz.Domain.Enums.WhatsAppMessageStatus.Failed
+                        ? ReservationVerification.ReviewSend : s.ReservationVerification.Status,
+                    s.ReservationVerification.RespondedAt, s.ReservationVerification.Revision)))
             .ForMember(dest => dest.BranchName, opt => opt.MapFrom(src => src.Branch.Name))
             .ForMember(dest => dest.TakenByName, opt => opt.MapFrom(src => src.TakenBy.Name))
             .ForMember(dest => dest.CustomerName, opt => opt.MapFrom(src => src.Customer != null ? src.Customer.Name : null))
@@ -103,6 +110,7 @@ public class OrderMappingProfile : Profile
 
         // CreateOrderDto -> Order
         CreateMap<CreateOrderDto, Order>()
+            .ForMember(d => d.ReservationVerification, opt => opt.Ignore())
             .ForMember(dest => dest.WhatsAppAssistanceSourceBranchId, opt => opt.Ignore())
             .ForMember(dest => dest.WhatsAppAssistanceSurcharge, opt => opt.Ignore())
             .ForMember(dest => dest.DeliveryCompletionSource, opt => opt.Ignore())
@@ -172,6 +180,7 @@ public class OrderMappingProfile : Profile
 
         // UpdateOrderDto -> Order (para actualizaciones)
         CreateMap<UpdateOrderDto, Order>()
+            .ForMember(d => d.ReservationVerification, opt => opt.Ignore())
             .ForMember(dest => dest.WhatsAppAssistanceSourceBranchId, opt => opt.Ignore())
             .ForMember(dest => dest.WhatsAppAssistanceSurcharge, opt => opt.Ignore())
             .ForMember(dest => dest.DeliveryCompletionSource, opt => opt.Ignore())

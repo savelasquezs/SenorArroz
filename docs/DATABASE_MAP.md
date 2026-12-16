@@ -715,3 +715,9 @@ Sin cambio de esquema. Se reutilizan ExpenseHeader/ExpenseDetail/ExpenseBankPaym
 ## Acceso a Domicilios tras liquidación
 
 El script add_delivery_login_block.sql agrega user.delivery_login_blocked_at_utc. Solo una liquidación total del día operativo bloquea las nuevas sesiones de Domicilios. El bloqueo persiste hasta que caja, administración o superadministración lo retire en la sede autorizada. La migración deja las liquidaciones históricas sin bloqueo persistente. Los bloqueos diarios vigentes previos al cambio se consultan por separado.
+
+## Verificación de reservas por WhatsApp
+
+`reservation_verification` conserva el estado y la revisión vigente por pedido, con RLS por tenant. Conserva el intento de WhatsApp mediante la referencia a `whatsapp_message`. Los cambios de datos de la reserva invalidan la revisión; la confirmación telefónica registra el actor en `entity_audit_log`.
+
+Aplicar `add_reservation_verification.sql` antes de desplegar la API. El envío con botones requiere la aprobación en Meta de `confirmacion_reserva_del_dia_v2` y habilitar `WhatsAppCloud__ReservationConfirmationButtonsEnabled`. Configurar `WhatsAppCloud__ReservationConfirmationButtonPilotOrderIds__0` con el ID de la reserva controlada para limitar el piloto.

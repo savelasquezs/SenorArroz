@@ -121,6 +121,7 @@ public class SearchOrdersHandler : IRequestHandler<SearchOrdersQuery, PagedResul
             request.AppPaymentsUnsettledOnly,
             request.TransferVerificationMode, cancellationToken, originBranchId: originFilter,
             activeReservationsOnly: request.ActiveReservationsOnly,
+            pendingReservationVerification: request.PendingReservationVerification,
             transferPaymentIds: request.RemoteOnly ? null : request.TransferPaymentIds,
             transferMatchAmount: transferMatchAmount,
             additionalOrderIds: assistedOrderIds);

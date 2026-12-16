@@ -21,6 +21,8 @@ public class OrderConfiguration : IEntityTypeConfiguration<Order>
         builder.Property(o => o.OriginBranchId).HasColumnName("origin_branch_id");
         builder.Property(o => o.WhatsAppAssistanceSourceBranchId).HasColumnName("whatsapp_assistance_source_branch_id");
         builder.Property(o => o.WhatsAppAssistanceSurcharge).HasColumnName("whatsapp_assistance_surcharge").HasDefaultValue(0);
+        builder.HasOne(o => o.ReservationVerification).WithOne()
+            .HasForeignKey<ReservationVerification>(v => v.OrderId).OnDelete(DeleteBehavior.Cascade);
         builder.Property(o => o.ManagementVersion).HasColumnName("management_version").IsConcurrencyToken();
         builder.HasIndex(o => new { o.TenantId, o.OriginBranchId, o.BranchId, o.CreatedAt });
 
