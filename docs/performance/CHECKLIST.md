@@ -103,7 +103,7 @@ Versión inicial: 2026-10-12. [Inventario y normas](README.md) · [Plantilla de 
 | M20-F05 | Incidentes/evidencias/revisión | Pendiente | — | — | — | — |
 | M21-F01 | Resumen diario de domiciliarios | Pendiente | — | — | — | — |
 | M21-F02 | Registrar/modificar anticipos | Pendiente | — | — | — | — |
-| M21-F03 | Liquidación y desbloqueo | Pendiente | — | — | — | — |
+| M21-F03 | Liquidación y desbloqueo | Bloqueado | 2026-12-17 | [Informe](reviews/2026-12-17-M21-F03.md) | [API #255](https://github.com/savelasquezs/SenorArroz/pull/255) | Lectura por lote N→1 (análisis estático), SQLite sintético 500/500; xUnit, Npgsql/RLS y staging pendientes; sin SQL. |
 | M21-F04 | Consulta de recaudos y entregas | Pendiente | — | — | — | — |
 | M22-F01 | Historial filtrado por fecha | Pendiente | — | — | — | — |
 | M22-F02 | Dashboard métricas Flutter | Pendiente | — | — | — | — |
