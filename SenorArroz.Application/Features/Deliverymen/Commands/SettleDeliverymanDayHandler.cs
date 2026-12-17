@@ -347,13 +347,8 @@ public class SettleDeliverymanDayHandler : IRequestHandler<SettleDeliverymanDayC
         if (closesCurrentWorkSession)
             await NotifyWorkSessionClosedAsync(request.DeliverymanId, workSessionTokens, closedWorkSessionId, cancellationToken);
 
-        var dtos = new List<DeliverymanAdvanceDto>();
-        foreach (var id in createdIds)
-        {
-            var entity = await _advanceRepository.GetByIdAsync(id, cancellationToken);
-            if (entity != null)
-                dtos.Add(_mapper.Map<DeliverymanAdvanceDto>(entity));
-        }
+        var entities = await _advanceRepository.GetByIdsAsync(createdIds, cancellationToken);
+        var dtos = entities.Select(entity => _mapper.Map<DeliverymanAdvanceDto>(entity)).ToList();
 
         return new SettleDeliverymanDayResultDto
         {
