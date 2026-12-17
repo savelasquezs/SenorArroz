@@ -24,6 +24,9 @@ public interface IDeliverymanAdvanceRepository
     /// </summary>
     Task<DeliverymanAdvance?> GetByIdAsync(int id, CancellationToken cancellationToken = default);
 
+    /// <summary>Lee abonos por ID con las mismas relaciones de GetByIdAsync, en el orden solicitado; omite los no visibles o inexistentes.</summary>
+    Task<List<DeliverymanAdvance>> GetByIdsAsync(IReadOnlyList<int> ids, CancellationToken cancellationToken = default);
+
     /// <summary>
     /// Obtiene todos los abonos de un domiciliario en un rango de fechas
     /// </summary>

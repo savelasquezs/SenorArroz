@@ -76,6 +76,26 @@ public class DeliverymanAdvanceRepository : IDeliverymanAdvanceRepository
             .FirstOrDefaultAsync(da => da.Id == id, cancellationToken);
     }
 
+    public async Task<List<DeliverymanAdvance>> GetByIdsAsync(
+        IReadOnlyList<int> ids, CancellationToken cancellationToken = default)
+    {
+        if (ids.Count == 0)
+            return [];
+
+        var distinctIds = ids.Distinct().ToArray();
+        var byId = await _context.DeliverymanAdvances
+            .AsNoTrackingWithIdentityResolution()
+            .Include(da => da.Deliveryman)
+            .Include(da => da.Creator)
+            .Include(da => da.Branch)
+            .Include(da => da.Bank)
+            .Where(da => distinctIds.Contains(da.Id))
+            .ToDictionaryAsync(da => da.Id, cancellationToken);
+
+        // Preserve the caller's order and the old behavior of skipping missing rows.
+        return ids.Where(byId.ContainsKey).Select(id => byId[id]).ToList();
+    }
+
     public async Task<IEnumerable<DeliverymanAdvance>> GetByDeliverymanIdAsync(
         int deliverymanId,
         DateTime? fromDate = null,
