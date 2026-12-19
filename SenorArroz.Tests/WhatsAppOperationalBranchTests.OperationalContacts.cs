@@ -305,7 +305,7 @@ public sealed partial class WhatsAppOperationalBranchTests
     internal static async Task VerifyOperationalRoutesAsync(ApplicationDbContext db)
     {
         await SeedCentralConversationAsync(db, 1, null);
-        var now = DateTime.UtcNow;
+        var now = new DateTime(2026, 11, 23, 18, 0, 0, DateTimeKind.Utc);
         var session = new DeliveryWorkSession
         {
             Id = 24, DeliverymanId = 20, BranchId = 2, StartedAt = now.AddHours(-1),
@@ -316,18 +316,26 @@ public sealed partial class WhatsAppOperationalBranchTests
         (await db.WhatsAppConversations.SingleAsync()).PhoneNumber = "573000000000";
         await db.SaveChangesAsync();
 
-        db.AddRange(Route(31, 4), Route(32, 3), Route(33, 2), Route(34, 0, current: true));
+        db.AddRange(Route(30, 14), Route(35, -11), Route(31, 4), Route(32, 3), Route(33, 2), Route(34, 0, current: true));
         await db.SaveChangesAsync();
-        db.AddRange(OrderFor(51, 31), OrderFor(52, 32), OrderFor(53, 33), OrderFor(54, 34, origin: null),
+        db.AddRange(OrderFor(50, 30), OrderFor(57, 35), OrderFor(51, 31), OrderFor(52, 32), OrderFor(53, 33), OrderFor(54, 34, origin: null),
             OrderFor(55, 34), OrderFor(56, 34));
         await db.SaveChangesAsync();
-        db.AddRange(Stop(51, 31, 1), Stop(52, 32, 1), Stop(53, 33, 1), Stop(54, 34, 1),
+        db.AddRange(Stop(50, 30, 1), Stop(57, 35, 1), Stop(51, 31, 1), Stop(52, 32, 1), Stop(53, 33, 1), Stop(54, 34, 1),
             Stop(55, 34, 3), Stop(56, 34, 2));
         await db.SaveChangesAsync();
-        var controller = CreateController(db);
+        var delivered = await db.Orders.SingleAsync(o => o.Id == 51);
+        delivered.AddStatusTime(OrderStatus.Delivered, now.AddMinutes(-10));
+        // Do not expose a stop whose order is now assigned to another route.
+        db.Orders.Add(OrderFor(58, 34));
+        await db.SaveChangesAsync();
+        db.DeliveryRouteStops.Add(new() { Id = 58, OrderId = 58, DeliveryRouteId = 31, StopSequence = 2 });
+        await db.SaveChangesAsync();
+        var controller = CreateController(db, clock: Mock.Of<IClock>(c => c.UtcNow == now));
         var routes = ReadRoutes(await controller.GetConversationDeliveryRoutes(11, default));
-        Assert.Equal(new[] { 34, 33 }, routes.Select(r => r.Id));
+        Assert.Equal(new[] { 34, 33, 32, 31 }, routes.Select(r => r.Id));
         Assert.True(routes[0].IsCurrent);
+        Assert.Equal(now.AddMinutes(-10), routes.Single(r => r.Id == 31).Orders.Single().At);
         Assert.Equal(new[] { 56, 55 }, routes[0].Orders.Select(o => o.OrderId));
         Assert.All(routes[0].Orders, o => Assert.Equal(OrderStatus.Ready, o.Status));
 
@@ -335,14 +343,14 @@ public sealed partial class WhatsAppOperationalBranchTests
         session.EndedAt = now;
         await db.SaveChangesAsync();
         routes = ReadRoutes(await controller.GetConversationDeliveryRoutes(11, default));
-        Assert.Equal(new[] { 33, 32 }, routes.Select(r => r.Id));
+        Assert.Equal(new[] { 34, 33, 32, 31 }, routes.Select(r => r.Id));
         Assert.All(routes, route => Assert.False(route.IsCurrent));
 
         var openRoute = await db.DeliveryRoutes.SingleAsync(r => r.Id == 34);
         openRoute.WorkSessionId = null;
         await db.SaveChangesAsync();
         routes = ReadRoutes(await controller.GetConversationDeliveryRoutes(11, default));
-        Assert.Equal(new[] { 34, 33 }, routes.Select(r => r.Id));
+        Assert.Equal(new[] { 34, 33, 32, 31 }, routes.Select(r => r.Id));
         Assert.True(routes[0].IsCurrent);
 
         db.DeliveryWorkPhones.Add(new DeliveryWorkPhone { BranchId = 2, Phone = "573000000000", DeviceInstallationId = "route-device" });
@@ -350,7 +358,7 @@ public sealed partial class WhatsAppOperationalBranchTests
         session.EndedAt = now.AddDays(-1);
         await db.SaveChangesAsync();
         Assert.Empty(ReadRoutes(await controller.GetConversationDeliveryRoutes(11, default, expectedDeliverymanId: 21)));
-        Assert.Equal(new[] { 34, 33 }, ReadRoutes(await controller.GetConversationDeliveryRoutes(11, default, expectedDeliverymanId: 20)).Select(r => r.Id));
+        Assert.Equal(new[] { 34, 33, 32, 31 }, ReadRoutes(await controller.GetConversationDeliveryRoutes(11, default, expectedDeliverymanId: 20)).Select(r => r.Id));
 
         DeliveryRoute Route(int id, int hoursAgo, bool current = false) => new()
         {

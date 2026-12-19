@@ -91,7 +91,7 @@ public partial class WhatsAppController
         var orders = _db.Orders.AsNoTracking().Where(o => o.TenantId == TenantId
             && (o.BranchId == branch || o.OriginBranchId == branch));
         var stops = _db.DeliveryRouteStops.AsNoTracking().Where(s => s.TenantId == TenantId
-            && orders.Any(o => o.Id == s.OrderId));
+            && orders.Any(o => o.Id == s.OrderId && o.DeliveryManId == contact.Id && o.DeliveryRouteId == s.DeliveryRouteId));
         var currentId = await DeliveryRouteScope.Current(_db, driverBranch, contact.Id, now)
             .Where(r => r.TenantId == TenantId)
             .Select(r => (int?)r.Id).FirstOrDefaultAsync(ct);
@@ -107,20 +107,27 @@ public partial class WhatsAppController
                 .Select(r => (int?)r.Id).FirstOrDefaultAsync(ct);
         }
 
-        var routes = await _db.DeliveryRoutes.AsNoTracking()
+        var dayStart = ColombiaTimeHelper.GetTodayStartInUtcFromUtc(now);
+        var dayEnd = ColombiaTimeHelper.GetColombiaStartOfTomorrowUtcFromUtc(now);
+        var routeRows = await _db.DeliveryRoutes.AsNoTracking()
             .Where(r => r.TenantId == TenantId && r.DeliverymanId == contact.Id && r.Status != DeliveryRouteStatus.Cancelled
-                && stops.Any(s => s.DeliveryRouteId == r.Id)
-                && (r.Id == currentId || r.DepartedAtUtc != null || r.Status == DeliveryRouteStatus.Completed
-                    || r.Stops.Any(s => s.Order.DeliveryRouteId == r.Id && s.Order.Status == OrderStatus.Delivered)))
+                && r.LastAssignmentAtUtc >= dayStart && r.LastAssignmentAtUtc < dayEnd
+                && stops.Any(s => s.DeliveryRouteId == r.Id))
             .OrderByDescending(r => r.Id == currentId)
             .ThenByDescending(r => r.DepartedAtUtc ?? r.RouteStartedAtUtc ?? r.LastAssignmentAtUtc)
             .ThenByDescending(r => r.Id)
-            .Take(2)
-            .Select(r => new WhatsAppRecentDeliveryRouteDto(r.Id, r.Id == currentId,
-                r.DepartedAtUtc ?? r.RouteStartedAtUtc ?? r.LastAssignmentAtUtc,
-                stops.Where(s => s.DeliveryRouteId == r.Id).OrderBy(s => s.StopSequence).ThenBy(s => s.OrderId)
-                    .Select(s => new WhatsAppDeliveryRouteOrderDto(s.OrderId, s.StopSequence, s.Order.Status)).ToList()))
+            .Select(r => new
+            {
+                r.Id, IsCurrent = r.Id == currentId,
+                At = r.DepartedAtUtc ?? r.RouteStartedAtUtc ?? r.LastAssignmentAtUtc,
+                Orders = stops.Where(s => s.DeliveryRouteId == r.Id).OrderBy(s => s.StopSequence).ThenBy(s => s.OrderId)
+                    .Select(s => new { s.OrderId, s.StopSequence, s.Order.Status, s.Order.StatusTimes }).ToList()
+            })
             .ToListAsync(ct);
+        var routes = routeRows.Select(r => new WhatsAppRecentDeliveryRouteDto(r.Id, r.IsCurrent, r.At,
+            r.Orders.Select(o => new WhatsAppDeliveryRouteOrderDto(o.OrderId, o.StopSequence, o.Status,
+                Order.ParseStatusTimes(o.StatusTimes).GetValueOrDefault(o.Status.ToString().ToLowerInvariant(), r.At)))
+                .ToList())).ToList();
         return Ok(ApiResponse<IReadOnlyList<WhatsAppRecentDeliveryRouteDto>>.SuccessResponse(routes));
     }
 

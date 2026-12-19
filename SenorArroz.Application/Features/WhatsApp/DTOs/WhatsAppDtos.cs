@@ -173,7 +173,7 @@ public sealed record DeliveryWorkPhoneDeviceDto(int WorkSessionId, string? Descr
 public sealed record DeliveryWorkPhoneSettingsDto(IReadOnlyList<DeliveryWorkPhoneDto> Phones, IReadOnlyList<DeliveryWorkPhoneDeviceDto> Devices);
 public sealed record UpsertDeliveryWorkPhoneDto(string Phone, int WorkSessionId);
 
-public sealed record WhatsAppDeliveryRouteOrderDto(int OrderId, int StopSequence, OrderStatus Status);
+public sealed record WhatsAppDeliveryRouteOrderDto(int OrderId, int StopSequence, OrderStatus Status, DateTime? At = null);
 
 public sealed record WhatsAppRecentDeliveryRouteDto(int Id, bool IsCurrent, DateTime At,
     IReadOnlyList<WhatsAppDeliveryRouteOrderDto> Orders);
