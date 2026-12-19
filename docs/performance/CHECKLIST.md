@@ -105,7 +105,7 @@ Versión inicial: 2026-10-12. [Inventario y normas](README.md) · [Plantilla de 
 | M21-F02 | Registrar/modificar anticipos | Pendiente | — | — | — | — |
 | M21-F03 | Liquidación y desbloqueo | Pendiente | — | — | — | — |
 | M21-F04 | Consulta de recaudos y entregas | Pendiente | — | — | — | — |
-| M22-F01 | Historial filtrado por fecha | Pendiente | — | — | — | — |
+| M22-F01 | Historial filtrado por fecha | Bloqueado | 2026-12-19 | [Informe](reviews/2026-12-19-M22-F01.md) | [Flutter #32](https://github.com/savelasquezs/delivery_app/pull/32) | Omitir resumen obsoleto y paginación durante recarga; 2 pruebas Flutter pendientes de ejecutar, sin SQL. |
 | M22-F02 | Dashboard métricas Flutter | Pendiente | — | — | — | — |
 | M22-F03 | Ganancias, fees y tiempos | Pendiente | — | — | — | — |
 | M23-F01 | Listado y edición bancos | Pendiente | — | — | — | — |
