@@ -9,6 +9,7 @@ public interface IRefreshTokenRepository
     Task<IEnumerable<RefreshToken>> GetAllByUserIdAsync(int userId, CancellationToken cancellationToken = default);
     Task AddAsync(RefreshToken refreshToken, CancellationToken cancellationToken = default);
     Task UpdateAsync(RefreshToken refreshToken, CancellationToken cancellationToken = default);
+    Task RotateAsync(RefreshToken revokedToken, RefreshToken replacement, CancellationToken cancellationToken = default);
     Task RevokeAllByUserIdAsync(int userId, string ipAddress, CancellationToken cancellationToken = default);
     Task DeleteExpiredTokensAsync(CancellationToken cancellationToken = default);
 }

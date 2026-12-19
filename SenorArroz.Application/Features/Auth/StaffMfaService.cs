@@ -35,6 +35,7 @@ public sealed class StaffMfaService(
     ILogger<StaffMfaService> logger)
 {
     public const int IdleMinutes = 30;
+    public const int TrustedWebIdleMinutes = 120;
     private const int MaxAttempts = 5;
     private const int MaxSends = 5;
     private const int MaxTrustedDevices = 5;
@@ -45,7 +46,8 @@ public sealed class StaffMfaService(
         string? Hash = null, int Attempts = 0);
     private sealed record State(string? Phone = null, string? Email = null, string[]? Recovery = null, Pending? Challenge = null,
         DateTime Window = default, int Sends = 0, DateTime EmailSent = default, DateTime WhatsAppSent = default,
-        TrustedDevice[]? TrustedDevices = null, Guid? TrustedWebSession = null, Guid? TrustedDeliverySession = null);
+        TrustedDevice[]? TrustedDevices = null, Guid? TrustedWebSession = null, Guid? TrustedDeliverySession = null,
+        string? WebSessionTrustMarker = null);
     private sealed record TrustedDevice(string TokenHash, string SecurityMarker, string Client, DateTime Expires);
     internal sealed record Step(StaffMfaChallengeDto? Challenge = null, string? Code = null, string? Destination = null,
         string[]? RecoveryCodes = null, string? Error = null, bool UsedTrustedDevice = false,
@@ -80,7 +82,7 @@ public sealed class StaffMfaService(
             var codes = state.Recovery ?? [];
             var remaining = codes.Where(value => !Equal(value, hash)).ToArray();
             if (remaining.Length == codes.Length) return new(Error: "El código de respaldo no es válido.");
-            Save(row, state with { Recovery = remaining, Challenge = null, TrustedDevices = null });
+            Save(row, state with { Recovery = remaining, Challenge = null, TrustedDevices = null, WebSessionTrustMarker = null });
             return new();
         }
 
@@ -165,7 +167,7 @@ public sealed class StaffMfaService(
     }
 
     internal async Task<DateTime> RecordSessionAsync(User user, Guid sessionId, bool separateDelivery, bool usedTrustedDevice,
-        CancellationToken ct)
+        bool trustedWeb, CancellationToken ct)
     {
         var row = await AccountAsync(user, ct);
         var now = clock.UtcNow;
@@ -190,13 +192,17 @@ public sealed class StaffMfaService(
         {
             row.WebSessionId = sessionId;
             row.WebStartedAt = row.WebSeenAt = now;
-            Save(row, state with { TrustedWebSession = trustedSession });
+            Save(row, state with
+            {
+                TrustedWebSession = trustedSession,
+                WebSessionTrustMarker = trustedWeb ? DeviceSecurityMarker(user, config[$"StaffMfa:Accounts:{user.TenantId}:{user.Id}"]!) : null
+            });
         }
-        return now.AddHours(8);
+        return trustedWeb ? now.AddDays(7) : now.AddHours(8);
     }
 
     public async Task<DateTime?> ValidateSessionAsync(int tenantId, int userId, Guid? sessionId, CancellationToken ct,
-        bool recordActivity = true)
+        bool recordActivity = true, bool userActivity = false)
     {
         if (!Required(tenantId, userId)) return DateTime.MaxValue;
         if (sessionId is null) return null;
@@ -208,26 +214,54 @@ public sealed class StaffMfaService(
             {
                 row.WebSessionId, row.WebStartedAt, row.WebSeenAt,
                 row.DeliverySessionId, row.DeliveryStartedAt, row.DeliverySeenAt,
-                row.SessionPasswordMarker, user.PasswordHash
+                row.SessionPasswordMarker, row.StateJson, User = user
             }).SingleOrDefaultAsync(ct);
-        if (stamp?.SessionPasswordMarker is not { } marker || !Equal(marker, Hash(stamp.PasswordHash))) return null;
+        if (stamp?.SessionPasswordMarker is not { } marker || !Equal(marker, Hash(stamp.User.PasswordHash))) return null;
         var web = sessionId == stamp.WebSessionId;
         if (!web && sessionId != stamp.DeliverySessionId) return null;
         var started = web ? stamp.WebStartedAt : stamp.DeliveryStartedAt;
         var seen = web ? stamp.WebSeenAt : stamp.DeliverySeenAt;
         var now = clock.UtcNow;
-        if (started is null || seen is null || started.Value.AddHours(8) <= now || seen.Value.AddMinutes(IdleMinutes) <= now)
+        var trustedWeb = web && IsTrustedWebSession(stamp.StateJson, stamp.User, sessionId.Value);
+        var idleMinutes = trustedWeb ? TrustedWebIdleMinutes : IdleMinutes;
+        if (started is null || seen is null || seen.Value.AddMinutes(idleMinutes) <= now ||
+            (!trustedWeb && started.Value.AddHours(8) <= now))
             return null;
-        if (recordActivity && seen.Value <= now.AddSeconds(-30) && db.Database.IsRelational())
+
+        if (recordActivity && (trustedWeb ? userActivity : seen.Value <= now.AddSeconds(-30)))
         {
-            if (web)
-                await account.Where(row => row.WebSessionId == sessionId && row.WebSeenAt == seen)
-                    .ExecuteUpdateAsync(set => set.SetProperty(row => row.WebSeenAt, now), ct);
+            if (db.Database.IsRelational())
+            {
+                if (web)
+                    await account.Where(row => row.WebSessionId == sessionId && row.WebSeenAt < now)
+                        .ExecuteUpdateAsync(set => set.SetProperty(row => row.WebSeenAt, now), ct);
+                else
+                    await account.Where(row => row.DeliverySessionId == sessionId && row.DeliverySeenAt < now)
+                        .ExecuteUpdateAsync(set => set.SetProperty(row => row.DeliverySeenAt, now), ct);
+            }
             else
-                await account.Where(row => row.DeliverySessionId == sessionId && row.DeliverySeenAt == seen)
-                    .ExecuteUpdateAsync(set => set.SetProperty(row => row.DeliverySeenAt, now), ct);
+            {
+                var row = await account.SingleAsync(ct);
+                if (web) row.WebSeenAt = now;
+                else row.DeliverySeenAt = now;
+                await db.SaveChangesAsync(ct);
+            }
         }
-        return started.Value.AddHours(8);
+
+        // The persisted idle deadline still gates every refresh, regardless of token lifetime.
+        return trustedWeb ? now.AddDays(7) : started.Value.AddHours(8);
+    }
+
+    private bool IsTrustedWebSession(string stateJson, User user, Guid sessionId)
+    {
+        if (!UserSessionRules.HasSeparateDeliverySession(user)) return false;
+        var state = JsonSerializer.Deserialize<State>(stateJson) ?? new();
+        var phone = config[$"StaffMfa:Accounts:{user.TenantId}:{user.Id}"];
+        if (phone is null) return false;
+        var marker = DeviceSecurityMarker(user, phone);
+        if (state.WebSessionTrustMarker is { } sessionMarker) return Equal(sessionMarker, marker);
+        return state.TrustedWebSession == sessionId &&
+            (state.TrustedDevices ?? []).Any(device => device.Client == "web" && Equal(device.SecurityMarker, marker));
     }
 
     public async Task<StaffMfaSettingsDto> SettingsAsync(User user, Guid session, CancellationToken ct)
@@ -253,7 +287,7 @@ public sealed class StaffMfaService(
             x => x.UserId == user.Id && x.TenantId == user.TenantId, ct);
         if (row is not null)
         {
-            Save(row, Read(row) with { TrustedDevices = null });
+            Save(row, Read(row) with { TrustedDevices = null, WebSessionTrustMarker = null });
             await db.SaveChangesAsync(ct);
         }
         if (transaction is not null) await transaction.CommitAsync(ct);

@@ -38,7 +38,8 @@ public class RefreshTokenConfiguration : IEntityTypeConfiguration<RefreshToken>
 
         builder.Property(rt => rt.IsRevoked)
             .HasColumnName("is_revoked")
-            .HasDefaultValue(false);
+            .HasDefaultValue(false)
+            .IsConcurrencyToken();
 
         builder.Property(rt => rt.RevokedAt)
             .HasColumnName("revoked_at");
