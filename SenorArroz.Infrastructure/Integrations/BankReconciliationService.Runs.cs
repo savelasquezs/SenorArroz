@@ -295,7 +295,7 @@ public sealed partial class BankReconciliationService
         var ids = await dayPayments.Select(p => p.Id).OrderBy(id => id).ToArrayAsync(ct);
         foreach (var id in ids) await LockPaymentAsync(id, ct);
 
-        var payments = await (from payment in dayPayments.Include(x => x.Bank).Include(x => x.Order)
+        var payments = await (from payment in dayPayments.Include(x => x.Bank).Include(x => x.Order).Include(x => x.SourceReservationDeposit)
             join receipt in Receipts on payment.Id equals receipt.BankPaymentId into receipts
             from receipt in receipts.DefaultIfEmpty()
             where !payment.IsVerified || receipt == null || receipt.AlertId == null
@@ -356,7 +356,10 @@ public sealed partial class BankReconciliationService
             var acceptsPartialPayment = remaining is [var single] && deposits.Length == 1 &&
                 !run.ReviewPaymentIds.Contains(single.Payment.Id) &&
                 single.Receipt is null or { MessageId: null, ReadingJson: null, RequiresManualConfirmation: false };
-            if (remaining.Length != deposits.Length || available.Any(x => !x.Assignable) ||
+            var includesReservation = remaining.Any(x => x.Payment.Order.Type == OrderType.Reservation ||
+                x.Payment.Order.ReservedFor != null || x.Payment.SourceReservationDepositId != null);
+            if (remaining.Length != deposits.Length || (includesReservation && remaining.Length != 1) ||
+                available.Any(x => !x.Assignable) ||
                 remaining.Any(x => (!x.FullOrder && !acceptsPartialPayment) || x.Payment.IsVerified ||
                     x.Payment.Id > run.LastPaymentId ||
                     !Eligible(x.Payment) || !SupportsAmountGroup(x.Receipt, deposits, account, run.PaymentDate, run.ReprocessExact)))
@@ -426,15 +429,14 @@ public sealed partial class BankReconciliationService
     private IQueryable<BankPayment> ScopedBankPayments(BankReconciliationRun run)
     {
         var from = ColombiaTimeHelper.ConvertColombiaToUtc(run.PaymentDate.ToDateTime(TimeOnly.MinValue));
-        var until = ColombiaTimeHelper.ConvertColombiaToUtc(run.PaymentDate.AddDays(1).ToDateTime(TimeOnly.MinValue));
+        var until = ColombiaTimeHelper.ConvertColombiaToUtc(run.PaymentDate.AddDays(1).ToDateTime(TimeOnly.MinValue)).AddTicks(-1);
         return db.BankPayments.AsNoTracking().Where(p => p.BankId == run.BankId &&
             p.Bank.BranchId == run.BranchId && p.Bank.Active && p.Bank.Type == BankType.Normal &&
-            p.Order.BranchId == run.BranchId && p.CreatedAt >= from && p.CreatedAt < until);
+            p.Order.BranchId == run.BranchId).WithTransferRegistrationDate(from, until);
     }
 
     private IQueryable<BankPayment> RunPayments(BankReconciliationRun run) => ScopedBankPayments(run)
-        .Where(p => !p.IsAppSettlement && p.SourceReservationDepositId == null &&
-            p.Order.Type != OrderType.Reservation && p.Order.Status != OrderStatus.Cancelled);
+        .Where(EligiblePayment);
 
     private async Task<BankReconciliationRunStatus> RunStatusAsync(BankReconciliationRun run, CancellationToken ct)
     {

@@ -287,6 +287,8 @@ El mapping reside exclusivamente en `WompiPaymentConfigurations.cs` mediante Flu
 | CashClosureInformalLoan | Sí | Desde cierre de caja o préstamo |
 | CashVaultMovement | Sí | Desde `Branch.TenantId` |
 
+La conciliación bancaria usa `ReservationDeposit.ReceivedAt` cuando `BankPayment.SourceReservationDepositId` está vinculado y `BankPayment.CreatedAt` para los pagos directos. El abono de reserva y su representación bancaria corresponden a un único pago conciliable.
+
 Notas:
 
 - Bancos y apps serán propios de cada tenant.

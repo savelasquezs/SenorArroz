@@ -620,6 +620,84 @@ public sealed class BankReconciliationPostgreSqlTests
     }
 
     [BankReconciliationPostgreSqlFact]
+    public async Task Reservation_payments_use_the_transfer_day_and_only_unique_amount_pairs_are_confirmed()
+    {
+        await using var database = await CreateDatabaseAsync();
+        await using var db = database.Context();
+        using var http = new HttpClient();
+        await SeedAsync(db);
+        var service = Service(db, http, automatic: false);
+        var day = new DateOnly(2026, 12, 3);
+        var orders = new (int Id, int Total, decimal Amount, bool Linked, DateTime ReceivedAt, DateTime PaymentCreatedAt, OrderType Type, OrderStatus Status)[]
+        {
+            (40, 153000, 153000, false, Now, Now, OrderType.Reservation, OrderStatus.Taken),
+            (41, 290000, 100000, true, Now, Now.AddDays(1), OrderType.Reservation, OrderStatus.Taken),
+            (42, 80000, 80000, true, Now.AddDays(-1), Now, OrderType.Reservation, OrderStatus.Taken),
+            (43, 45000, 45000, false, Now, Now, OrderType.Reservation, OrderStatus.Taken),
+            (44, 45000, 45000, false, Now, Now, OrderType.Onsite, OrderStatus.Taken),
+            (45, 65000, 65000, false, Now, Now, OrderType.Reservation, OrderStatus.Cancelled),
+            (46, 72000, 72000, false, Now, Now, OrderType.Reservation, OrderStatus.Taken)
+        };
+        foreach (var entry in orders)
+        {
+            db.Orders.Add(new Order { Id = entry.Id, BranchId = 1, TakenById = 1, Total = entry.Total,
+                Type = entry.Type, Status = entry.Status, StatusTimes = "{}", CreatedAt = Now.AddDays(-2),
+                ReservedFor = entry.Type == OrderType.Reservation ? Now.AddDays(2) : null });
+            var depositId = entry.Linked ? entry.Id + 100 : (int?)null;
+            if (depositId.HasValue)
+                db.ReservationDeposits.Add(new ReservationDeposit { Id = depositId.Value, OrderId = entry.Id,
+                    BranchId = 1, BankId = 1, Amount = entry.Amount, ReceivedAt = entry.ReceivedAt, ReceivedById = 1 });
+            db.BankPayments.Add(new BankPayment { Id = entry.Id, BankId = 1, OrderId = entry.Id,
+                Amount = entry.Amount, CreatedAt = entry.PaymentCreatedAt, SourceReservationDepositId = depositId });
+        }
+        var amounts = new[] { 153000m, 100000m, 80000m, 45000m, 45000m, 65000m, 72000m };
+        for (var i = 0; i < amounts.Length; i++)
+            db.Set<BankTransferAlert>().Add(new BankTransferAlert { MessageKey = $"reserve-{i}", Format = "direct",
+                Account = "1234", Amount = amounts[i], OperationDate = day, Minute = (short)(720 + i) });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var pending = await service.GetRunAsync(1, day, default);
+        Assert.Contains(40, pending.PaymentIds["pending"]);
+        Assert.Contains(41, pending.PaymentIds["pending"]);
+        Assert.DoesNotContain(42, pending.PaymentIds["pending"]);
+        Assert.DoesNotContain(45, pending.PaymentIds["pending"]);
+
+        var orderRepository = new SenorArroz.Infrastructure.Repositories.OrderRepository(db, new TestClock(), TestTenantContext.Default);
+        var from = Now.Date.AddHours(5);
+        var to = from.AddDays(1).AddTicks(-1);
+        var matching = await orderRepository.SearchOrdersAsync(branchId: 1, bankId: 1, fromDate: from, toDate: to,
+            transferVerificationMode: true, transferMatchAmount: 100000m);
+        Assert.Equal(41, Assert.Single(matching.Items).Id);
+        matching = await orderRepository.SearchOrdersAsync(branchId: 1, bankId: 1, fromDate: from, toDate: to,
+            transferVerificationMode: true, transferMatchAmount: 80000m);
+        Assert.Empty(matching.Items);
+        Assert.Equal(100000m, Assert.Single((await service.DetailAsync(41, default))!.Candidates).Amount);
+        Assert.Empty((await service.DetailAsync(42, default))!.Candidates);
+        Assert.Empty((await service.DetailAsync(45, default))!.Candidates);
+
+        var manual = Assert.Single((await service.DetailAsync(46, default))!.Candidates);
+        await service.ConfirmAsync(46, manual.Id, default);
+        await service.RequestRunAsync(1, day, default, confirmMatches: true, confirmAmountGroups: true);
+        await service.ProcessAsync(default);
+        await service.ProcessAsync(default);
+
+        var result = await service.GetRunAsync(1, day, default);
+        Assert.False(result.Confirming);
+        Assert.Equal([40, 41, 46], result.PaymentIds["verified"]);
+        Assert.Contains(43, result.PaymentIds["pending"]);
+        Assert.Contains(44, result.PaymentIds["pending"]);
+        Assert.Equal(4, (await service.ListUnassignedAsync(1, day, 1, default)).TotalCount);
+        Assert.Equal(2, await db.Set<BankReconciliationAudit>().CountAsync(a => a.Action == "manualAmountGroup"));
+        Assert.Equal(2, await db.ReservationDeposits.CountAsync());
+
+        var payments = new SenorArroz.Infrastructure.Repositories.BankPaymentRepository(db);
+        Assert.Equal(3, (await payments.GetPagedAsync(bankId: 1, verified: true, fromDate: from, toDate: to)).TotalCount);
+        Assert.Equal(3, await payments.UnverifyPaymentsForBankInPeriodAsync(1, from, to));
+        Assert.Empty((await service.GetRunAsync(1, day, default)).PaymentIds["verified"]);
+    }
+
+    [BankReconciliationPostgreSqlFact]
     public async Task Processing_a_day_uses_readable_fields_when_a_direct_receipt_status_is_unreadable()
     {
         await using var database = await CreateDatabaseAsync();

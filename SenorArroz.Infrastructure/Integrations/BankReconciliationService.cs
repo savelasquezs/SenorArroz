@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
@@ -260,7 +261,8 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
     {
         await LockPaymentAsync(id, ct);
         var payment = await PaymentAsync(id, ct);
-        if (payment is null || payment.IsVerified || !Eligible(payment) || Account(payment) is null) return false;
+        if (payment is null || payment.IsVerified || !Eligible(payment) || Account(payment) is null ||
+            payment.Order.Type == OrderType.Reservation || payment.SourceReservationDepositId != null) return false;
         var receipt = await Receipts.SingleOrDefaultAsync(x => x.BankPaymentId == id, ct);
         if (receipt is { MessageId: not null } or { AlertId: not null } or { AutoBlocked: true }) return false;
 
@@ -304,7 +306,7 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
     {
         if (payment.Order.WhatsAppConversationId is not int conversationId) return null;
         if (await db.BankPayments.AnyAsync(other => other.Id != payment.Id && other.OrderId == payment.OrderId &&
-            !other.IsAppSettlement && other.SourceReservationDepositId == null, ct))
+            !other.IsAppSettlement, ct))
             return null;
         var day = ColombiaTimeHelper.ConvertUtcToColombiaCalendarDate(payment.Order.CreatedAt);
         var start = ColombiaTimeHelper.ConvertColombiaToUtc(day);
@@ -313,7 +315,14 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
         var competingOrders = db.Orders.AsNoTracking().Where(o => o.Id != payment.OrderId &&
             o.WhatsAppConversationId == conversationId && o.Status != OrderStatus.Cancelled &&
             o.Type != OrderType.Reservation && o.CreatedAt >= start);
-        if (await competingOrders.AnyAsync(o => o.CreatedAt < nextDay, ct)) return null;
+        var competingReservationPayments = db.BankPayments.AsNoTracking().Where(p => p.OrderId != payment.OrderId &&
+            p.Order.WhatsAppConversationId == conversationId && p.Order.Status != OrderStatus.Cancelled &&
+            !p.IsAppSettlement && (p.Order.Type == OrderType.Reservation || p.SourceReservationDepositId != null));
+        Task<bool> HasCompetitorAsync(DateTime before) => competingOrders.Where(o => o.CreatedAt < before)
+            .Select(o => o.Id)
+            .Union(competingReservationPayments.WithTransferRegistrationDate(start, before.AddTicks(-1)).Select(p => p.OrderId))
+            .AnyAsync(ct);
+        if (await HasCompetitorAsync(nextDay)) return null;
 
         var images = db.WhatsAppMessages.AsNoTracking().Where(x => x.ConversationId == conversationId &&
             x.HiddenAt == null &&
@@ -321,7 +330,7 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
             !x.Conversation.IsSupplier && (x.Conversation.OperationalBranchId ?? x.Conversation.BranchId) == payment.Order.BranchId);
         var candidates = await images.Where(x => x.Timestamp >= start && x.Timestamp < nextDay)
             .OrderBy(x => x.Id).Take(2).ToListAsync(ct);
-        if (candidates.Count == 0 && !await competingOrders.AnyAsync(o => o.CreatedAt < followingDay, ct))
+        if (candidates.Count == 0 && !await HasCompetitorAsync(followingDay))
         {
             candidates = await images.Where(x => x.Timestamp >= nextDay && x.Timestamp < followingDay)
                 .OrderBy(x => x.Id).Take(2).ToListAsync(ct);
@@ -543,15 +552,15 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
         var start = ColombiaTimeHelper.ConvertColombiaToUtc(day.ToDateTime(TimeOnly.MinValue));
         var end = start.AddDays(1);
         var dayText = day.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
-        var possible = await (from other in db.BankPayments.AsNoTracking()
+        var dayPaymentIds = db.BankPayments.AsNoTracking().WithTransferRegistrationDate(start, end.AddTicks(-1))
+            .Select(p => p.Id);
+        var possible = await (from other in db.BankPayments.AsNoTracking().Where(EligiblePayment)
             join otherReceipt in Receipts.AsNoTracking() on other.Id equals otherReceipt.BankPaymentId into evidence
             from otherReceipt in evidence.DefaultIfEmpty()
             where other.Id != payment.Id && !other.IsVerified && other.Amount == payment.Amount &&
-                accountBankIds.Contains(other.BankId) && other.Bank.Active && other.Bank.Type == BankType.Normal &&
-                other.Bank.BranchId == other.Order.BranchId && !other.IsAppSettlement && other.SourceReservationDepositId == null &&
-                other.Order.Status != OrderStatus.Cancelled && other.Order.Type != OrderType.Reservation &&
+                accountBankIds.Contains(other.BankId) &&
                 ((otherReceipt != null && otherReceipt.ReadingJson != null && otherReceipt.ReadingJson.Contains(dayText)) ||
-                    (other.CreatedAt >= start && other.CreatedAt < end) ||
+                    dayPaymentIds.Contains(other.Id) ||
                     (other.Order.CreatedAt >= start && other.Order.CreatedAt < end))
             select new
             {
@@ -680,7 +689,7 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
 
     private IQueryable<BankTransferAlert> ManualCandidates(BankPayment payment, ReceiptReading? reading, ReconciliationAccount account)
     {
-        var paymentDate = DateOnly.FromDateTime(ColombiaTimeHelper.ConvertUtcToColombiaCalendarDate(payment.CreatedAt));
+        var paymentDate = DateOnly.FromDateTime(ColombiaTimeHelper.ConvertUtcToColombiaCalendarDate(ReservationReceiptHelper.TransferRegistrationDate(payment)));
         var receiptDate = reading?.Amount == payment.Amount ? reading.OperationDate : null;
         return AssignableAlerts().Where(alert => alert.Account == account.LastFour && alert.Amount == payment.Amount &&
             (alert.OperationDate == paymentDate || alert.OperationDate == receiptDate));
@@ -703,7 +712,10 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
             order.CustomerId is not null && order.CustomerId == conversation.CustomerId);
     }
 
-    private Task<BankPayment?> PaymentAsync(int id, CancellationToken ct, bool track = true) => (track ? db.BankPayments.AsTracking() : db.BankPayments.AsNoTracking()).Include(x => x.Bank).Include(x => x.Order).SingleOrDefaultAsync(x => x.Id == id, ct);
+    private Task<BankPayment?> PaymentAsync(int id, CancellationToken ct, bool track = true) =>
+        (track ? db.BankPayments.AsTracking() : db.BankPayments.AsNoTracking())
+            .Include(x => x.Bank).Include(x => x.Order).Include(x => x.SourceReservationDeposit)
+            .SingleOrDefaultAsync(x => x.Id == id, ct);
 
     private void EnsureAccess(BankPayment payment)
     {
@@ -718,10 +730,19 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
         return account?.LastFour is { Length: 4 } lastFour && lastFour.All(char.IsAsciiDigit) ? account : null;
     }
 
-    private static bool Eligible(BankPayment payment) => !payment.IsAppSettlement &&
-        payment.SourceReservationDepositId is null && payment.Order.Type != OrderType.Reservation &&
-        payment.Order.Status != OrderStatus.Cancelled && payment.Bank.Active &&
-        payment.Bank.Type == BankType.Normal && payment.Bank.BranchId == payment.Order.BranchId;
+    private static readonly Expression<Func<BankPayment, bool>> EligiblePayment = payment =>
+        !payment.IsAppSettlement && payment.Order.Status != OrderStatus.Cancelled && payment.Bank.Active &&
+        payment.Bank.Type == BankType.Normal && payment.Bank.BranchId == payment.Order.BranchId &&
+        (payment.SourceReservationDepositId == null ||
+            (payment.SourceReservationDeposit != null &&
+                payment.SourceReservationDeposit.TenantId == payment.TenantId &&
+                payment.SourceReservationDeposit.OrderId == payment.OrderId &&
+                payment.SourceReservationDeposit.BranchId == payment.Bank.BranchId &&
+                payment.SourceReservationDeposit.BankId == payment.BankId &&
+                payment.SourceReservationDeposit.Amount == payment.Amount &&
+                !payment.SourceReservationDeposit.IsEffective && payment.SourceReservationDeposit.AppId == null));
+
+    private static readonly Func<BankPayment, bool> Eligible = EligiblePayment.Compile();
 
     private static ReceiptReading? Reading(BankPaymentReceipt? receipt) => receipt?.ReadingJson is string json
         ? JsonSerializer.Deserialize<ReceiptReading>(json) : null;

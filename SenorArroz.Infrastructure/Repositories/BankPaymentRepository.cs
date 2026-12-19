@@ -1,5 +1,6 @@
 // SenorArroz.Infrastructure/Repositories/BankPaymentRepository.cs
 using Microsoft.EntityFrameworkCore;
+using SenorArroz.Application.Common.Helpers;
 using SenorArroz.Domain.Entities;
 using SenorArroz.Domain.Interfaces.Repositories;
 using SenorArroz.Infrastructure.Common;
@@ -64,17 +65,10 @@ public class BankPaymentRepository : IBankPaymentRepository
                 query = query.Where(bp => !bp.IsVerified);
         }
 
-        if (fromDate.HasValue)
-        {
-            var fromUtc = AsUtcQueryParameter(fromDate.Value);
-            query = query.Where(bp => bp.CreatedAt >= fromUtc);
-        }
-
-        if (toDate.HasValue)
-        {
-            var toUtc = AsUtcQueryParameter(toDate.Value);
-            query = query.Where(bp => bp.CreatedAt <= toUtc);
-        }
+        if (fromDate.HasValue || toDate.HasValue)
+            query = query.WithTransferRegistrationDate(
+                AsUtcQueryParameter(fromDate ?? DateTime.MinValue),
+                AsUtcQueryParameter(toDate ?? DateTime.MaxValue));
 
         query = sortBy.ToLower() switch
         {
@@ -200,10 +194,8 @@ public class BankPaymentRepository : IBankPaymentRepository
         var to = AsUtcQueryParameter(toUtc);
 
         var query = _context.BankPayments
-            .Where(bp => bp.BankId == bankId
-                && bp.IsVerified
-                && bp.CreatedAt >= from
-                && bp.CreatedAt <= to);
+            .Where(bp => bp.BankId == bankId && bp.IsVerified)
+            .WithTransferRegistrationDate(from, to);
 
         if (restrictToBankBranchId.HasValue)
             query = query.Where(bp => bp.Bank.BranchId == restrictToBankBranchId.Value);
