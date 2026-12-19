@@ -404,10 +404,11 @@ public sealed partial class BankReconciliationService
         ReconciliationAccount account, DateOnly date, bool canReconfirm)
     {
         if (receipt is null) return true;
-        if (ChangedPayment(receipt)) return alerts.Length == 1;
-        if (receipt.AutoBlocked || (receipt.RequiresManualConfirmation && !canReconfirm) || receipt.AlertId != null) return false;
+        var changed = ChangedPayment(receipt);
+        if (!changed && (receipt.AutoBlocked || (receipt.RequiresManualConfirmation && !canReconfirm) || receipt.AlertId != null))
+            return false;
         if (receipt.MessageId is null) return true;
-        if (receipt.Status is not ("proposed" or "review" or "waitingAlert") ||
+        if ((!changed && receipt.Status is not ("proposed" or "review" or "waitingAlert")) ||
             Reading(receipt) is not { Status: "completed" } reading ||
             reading.OperationDate != date || reading.Amount != alerts[0].Amount) return false;
 
