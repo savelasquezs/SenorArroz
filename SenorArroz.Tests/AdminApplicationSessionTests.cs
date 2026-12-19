@@ -149,6 +149,142 @@ public sealed class AdminApplicationSessionTests
         Assert.NotNull((await f.StaffLogin(mfa, login)).Mfa);
     }
 
+    [Theory]
+    [InlineData(UserRole.Admin, false)]
+    [InlineData(UserRole.Admin, true)]
+    [InlineData(UserRole.Superadmin, false)]
+    [InlineData(UserRole.Superadmin, true)]
+    public async Task StaffMfa_TrustedWebSessionUsesSlidingIdleDeadline(UserRole role, bool useRememberedDevice)
+    {
+        await using var f = await Fixture.Create(role);
+        var (mfa, getCode) = await f.EnableMfa();
+        var pending = (await f.StaffLogin(mfa, new() { Password = "secret", IsWebClient = true })).Mfa!;
+        var loggedIn = await f.StaffLogin(mfa, new() { MfaId = pending.Id, MfaCodeId = pending.CodeId,
+            MfaCode = getCode(), TrustDevice = true, IsWebClient = true });
+        if (useRememberedDevice)
+            loggedIn = await f.StaffLogin(mfa, new() { Password = "secret", IsWebClient = true,
+                TrustedDeviceToken = loggedIn.TrustedDeviceToken });
+        var session = f.Jwt.GetSessionIdFromExpiredToken(loggedIn.Token);
+        var user = await f.Db.Users.SingleAsync();
+        Assert.Equal(!useRememberedDevice, (await mfa.SettingsAsync(user, session!.Value, default)).CanAddEmail);
+
+        for (var hour = 0; hour < 30; hour++)
+        {
+            f.Clock.UtcNow = f.Clock.UtcNow.AddHours(1);
+            loggedIn = await f.Refresh(loggedIn, false, mfa);
+            Assert.NotNull(await mfa.ValidateSessionAsync(1, 1, session, default, userActivity: true));
+        }
+
+        f.Clock.UtcNow = f.Clock.UtcNow.AddMinutes(119);
+        loggedIn = await f.Refresh(loggedIn, false, mfa);
+        Assert.NotNull(await mfa.ValidateSessionAsync(1, 1, session, default));
+        f.Clock.UtcNow = f.Clock.UtcNow.AddMinutes(1);
+        Assert.Null(await mfa.ValidateSessionAsync(1, 1, session, default, userActivity: true));
+        await Assert.ThrowsAsync<BusinessException>(() => f.Refresh(loggedIn, false, mfa));
+    }
+
+    [Fact]
+    public async Task StaffMfa_ExistingRememberedWebSessionGetsSlidingDeadline()
+    {
+        await using var f = await Fixture.Create(UserRole.Admin);
+        var (mfa, getCode) = await f.EnableMfa();
+        var pending = (await f.StaffLogin(mfa, new() { Password = "secret", IsWebClient = true })).Mfa!;
+        var registered = await f.StaffLogin(mfa, new() { MfaId = pending.Id, MfaCodeId = pending.CodeId,
+            MfaCode = getCode(), TrustDevice = true, IsWebClient = true });
+        var loggedIn = await f.StaffLogin(mfa, new() { Password = "secret", IsWebClient = true,
+            TrustedDeviceToken = registered.TrustedDeviceToken });
+        var row = await f.Db.StaffMfaAccounts.SingleAsync();
+        var legacy = System.Text.Json.Nodes.JsonNode.Parse(row.StateJson)!.AsObject();
+        legacy.Remove("WebSessionTrustMarker");
+        row.StateJson = legacy.ToJsonString();
+        await f.Db.SaveChangesAsync();
+
+        f.Clock.UtcNow = f.Clock.UtcNow.AddMinutes(119);
+        var session = f.Jwt.GetSessionIdFromExpiredToken(loggedIn.Token);
+        Assert.NotNull(await mfa.ValidateSessionAsync(1, 1, session, default, userActivity: true));
+        Assert.NotEmpty((await f.Refresh(loggedIn, false, mfa)).Token);
+    }
+
+    [Fact]
+    public async Task StaffMfa_TrustedWebSessionRevertsToOrdinaryDeadlineAfterTrustRevocation()
+    {
+        await using var f = await Fixture.Create(UserRole.Admin);
+        var (mfa, getCode) = await f.EnableMfa();
+        var pending = (await f.StaffLogin(mfa, new() { Password = "secret", IsWebClient = true })).Mfa!;
+        var loggedIn = await f.StaffLogin(mfa, new() { MfaId = pending.Id, MfaCodeId = pending.CodeId,
+            MfaCode = getCode(), TrustDevice = true, IsWebClient = true });
+        var session = f.Jwt.GetSessionIdFromExpiredToken(loggedIn.Token);
+        await mfa.RevokeTrustedDevicesAsync(await f.Db.Users.SingleAsync(), default);
+        f.Clock.UtcNow = f.Clock.UtcNow.AddMinutes(31);
+        Assert.Null(await mfa.ValidateSessionAsync(1, 1, session, default));
+        await Assert.ThrowsAsync<BusinessException>(() => f.Refresh(loggedIn, false, mfa));
+    }
+
+    [Fact]
+    public async Task StaffMfa_UntrustedWebSessionRetainsIdleAndAbsoluteDeadlines()
+    {
+        await using var f = await Fixture.Create(UserRole.Superadmin);
+        var (mfa, getCode) = await f.EnableMfa();
+        var pending = (await f.StaffLogin(mfa, new() { Password = "secret", IsWebClient = true })).Mfa!;
+        var loggedIn = await f.StaffLogin(mfa, new() { MfaId = pending.Id, MfaCodeId = pending.CodeId,
+            MfaCode = getCode(), IsWebClient = true });
+        var session = f.Jwt.GetSessionIdFromExpiredToken(loggedIn.Token);
+        for (var step = 0; step < 23; step++)
+        {
+            f.Clock.UtcNow = f.Clock.UtcNow.AddMinutes(20);
+            Assert.NotNull(await mfa.ValidateSessionAsync(1, 1, session, default, userActivity: true));
+        }
+        f.Clock.UtcNow = f.Clock.UtcNow.AddMinutes(20);
+        Assert.Null(await mfa.ValidateSessionAsync(1, 1, session, default, userActivity: true));
+    }
+
+    [PostgreSqlIntegrationFact]
+    public async Task StaffMfa_TrustedWebActivityAndRefreshPersistInPostgreSql()
+    {
+        var source = Environment.GetEnvironmentVariable("STAFF_MFA_TEST_POSTGRES");
+        await using var postgres = string.IsNullOrWhiteSpace(source)
+            ? new PostgreSqlBuilder("postgres:16-alpine").Build() : null;
+        if (postgres is not null) await postgres.StartAsync();
+        var connection = new Npgsql.NpgsqlConnectionStringBuilder(source ?? postgres!.GetConnectionString());
+        if (postgres is null && connection.Host is not ("localhost" or "127.0.0.1" or "::1"))
+            throw new InvalidOperationException("Staff MFA tests require an isolated local PostgreSQL server.");
+        connection.Database = $"staff_mfa_test_{Guid.NewGuid():N}";
+        connection.Pooling = false;
+        var options = new DbContextOptionsBuilder<ApplicationDbContext>().UseNpgsql(connection.ConnectionString).Options;
+        await using var f = await Fixture.Create(UserRole.Superadmin, options);
+        try
+        {
+            var (mfa, getCode) = await f.EnableMfa();
+            var pending = (await f.StaffLogin(mfa, new() { Password = "secret", IsWebClient = true })).Mfa!;
+            var loggedIn = await f.StaffLogin(mfa, new() { MfaId = pending.Id, MfaCodeId = pending.CodeId,
+                MfaCode = getCode(), TrustDevice = true, IsWebClient = true });
+            var session = f.Jwt.GetSessionIdFromExpiredToken(loggedIn.Token);
+            f.Clock.UtcNow = f.Clock.UtcNow.AddMinutes(119);
+            await using var concurrentDb = new ApplicationDbContext(options,
+                currentTenant: TestTenantContext.Default, tenantExecutionContext: TestTenantContext.Default);
+            var concurrentRepository = new RefreshTokenRepository(concurrentDb, f.Clock);
+            var concurrentToken = (await concurrentRepository.GetByTokenAsync(loggedIn.RefreshToken))!;
+            var refreshed = await f.Refresh(loggedIn, false, mfa);
+            Assert.NotEqual(loggedIn.RefreshToken, refreshed.RefreshToken);
+            Assert.True((await f.Db.RefreshTokens.AsNoTracking().SingleAsync(x => x.Token == loggedIn.RefreshToken)).IsRevoked);
+            concurrentToken.Revoke("127.0.0.1", f.Clock.UtcNow);
+            await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => concurrentRepository.RotateAsync(
+                concurrentToken, new RefreshToken { TenantId = 1, UserId = 1, SessionId = session,
+                    Token = "concurrent", ExpiresAt = f.Clock.UtcNow.AddDays(7) }));
+            Assert.False(await f.Db.RefreshTokens.AsNoTracking().AnyAsync(x => x.Token == "concurrent"));
+            Assert.NotNull(await mfa.ValidateSessionAsync(1, 1, session, default, userActivity: true));
+
+            f.Clock.UtcNow = f.Clock.UtcNow.AddMinutes(119);
+            Assert.NotNull(await mfa.ValidateSessionAsync(1, 1, session, default));
+            f.Clock.UtcNow = f.Clock.UtcNow.AddMinutes(1);
+            Assert.Null(await mfa.ValidateSessionAsync(1, 1, session, default, userActivity: true));
+        }
+        finally
+        {
+            await f.Db.Database.EnsureDeletedAsync();
+        }
+    }
+
     [Fact]
     public async Task StaffMfa_RevokeAndRecoveryRemoveTrustedDevices()
     {

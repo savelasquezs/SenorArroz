@@ -90,6 +90,10 @@ public class AuthController : ControllerBase
         return NoContent();
     }
 
+    [HttpPost("activity")]
+    [Authorize(Roles = "Admin,Superadmin")]
+    public IActionResult RecordActivity() => NoContent();
+
     [HttpGet("mfa")]
     [Authorize]
     public async Task<ActionResult<StaffMfaSettingsDto>> GetMfa([FromServices] StaffMfaService mfa,

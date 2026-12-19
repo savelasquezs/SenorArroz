@@ -329,7 +329,9 @@ public static class ApiHost
                     if (StaffMfaService.Required(builder.Configuration, tenantId, userId) &&
                         await context.HttpContext.RequestServices.GetRequiredService<StaffMfaService>()
                             .ValidateSessionAsync(tenantId, userId, sessionId, context.HttpContext.RequestAborted,
-                                recordActivity: !context.Request.Path.Equals("/api/auth/refresh", StringComparison.OrdinalIgnoreCase)) is null)
+                                recordActivity: !context.Request.Path.Equals("/api/auth/refresh", StringComparison.OrdinalIgnoreCase),
+                                userActivity: HttpMethods.IsPost(context.Request.Method) &&
+                                    context.Request.Path.Equals("/api/auth/activity", StringComparison.OrdinalIgnoreCase)) is null)
                         context.Fail("MFA_SESSION_EXPIRED");
                 },
                 OnAuthenticationFailed = context =>

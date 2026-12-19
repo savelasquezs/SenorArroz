@@ -100,8 +100,10 @@ namespace SenorArroz.Application.Features.Auth.Commands
                 }
                 if ((isDeliveryAppLogin || isDeliveryman) && request.MfaId is not null)
                     await DeliveryRouteScope.EnsureDeliveryLoginAvailableAsync(_db, trackedUser, _clock.UtcNow, cancellationToken);
+                var trustedWeb = request.IsWebClient && separateDeliverySession &&
+                    (step.UsedTrustedDevice || step.TrustedDeviceToken is not null);
                 mfaEnd = await staffMfa.RecordSessionAsync(trackedUser, sessionId,
-                    isDeliveryAppLogin && separateDeliverySession, step.UsedTrustedDevice, cancellationToken);
+                    isDeliveryAppLogin && separateDeliverySession, step.UsedTrustedDevice, trustedWeb, cancellationToken);
                 if (step.RecoveryCodes is { Length: > 0 }) recoveryCodes = step.RecoveryCodes;
                 trustedDeviceToken = step.TrustedDeviceToken;
                 trustedDeviceHours = step.TrustedDeviceHours;

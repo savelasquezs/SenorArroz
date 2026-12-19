@@ -162,9 +162,8 @@ public sealed class MultitenantCoreTests
         RefreshToken? replacement = null;
         var refreshTokens = new Mock<IRefreshTokenRepository>();
         refreshTokens.Setup(x => x.GetByTokenAsync("refresh", It.IsAny<CancellationToken>())).ReturnsAsync(current);
-        refreshTokens.Setup(x => x.UpdateAsync(current, It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
-        refreshTokens.Setup(x => x.AddAsync(It.IsAny<RefreshToken>(), It.IsAny<CancellationToken>()))
-            .Callback<RefreshToken, CancellationToken>((token, _) => replacement = token)
+        refreshTokens.Setup(x => x.RotateAsync(current, It.IsAny<RefreshToken>(), It.IsAny<CancellationToken>()))
+            .Callback<RefreshToken, RefreshToken, CancellationToken>((_, token, _) => replacement = token)
             .Returns(Task.CompletedTask);
         var auth = new Mock<IAuthRepository>();
         auth.Setup(x => x.GetUserByIdWithBranchAsync(user.Id, It.IsAny<CancellationToken>())).ReturnsAsync(user);

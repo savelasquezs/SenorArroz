@@ -92,10 +92,6 @@ namespace SenorArroz.Application.Features.Auth.Commands
                 mfaEnd = await _staffMfa.ValidateSessionAsync(tenantId, userId, sessionId, cancellationToken, recordActivity: false)
                     ?? throw new BusinessException("La sesión de verificación venció. Inicia sesión nuevamente.");
 
-            // Revocar el refresh token usado
-            refreshToken.Revoke(request.IpAddress, _clock.UtcNow);
-            await _refreshTokenRepository.UpdateAsync(refreshToken, cancellationToken);
-
             // Generar nuevos tokens
             var newAccessToken = isDeliveryAppClient && user.Role != Domain.Enums.UserRole.Deliveryman
                 ? _jwtService.GenerateAccessToken(user, sessionId, deviceInstallationId, "Deliveryman")
@@ -113,7 +109,8 @@ namespace SenorArroz.Application.Features.Auth.Commands
                 ExpiresAt = mfaEnd ?? _clock.UtcNow.AddDays(7)
             };
 
-            await _refreshTokenRepository.AddAsync(newRefreshTokenEntity, cancellationToken);
+            refreshToken.Revoke(request.IpAddress, _clock.UtcNow);
+            await _refreshTokenRepository.RotateAsync(refreshToken, newRefreshTokenEntity, cancellationToken);
 
             // Mapear respuesta
             var userInfo = _mapper.Map<UserInfoDto>(user);
