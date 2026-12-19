@@ -13,6 +13,16 @@ namespace SenorArroz.Application.Common.Helpers;
 /// </summary>
 public static class ReservationReceiptHelper
 {
+    public static IQueryable<BankPayment> WithTransferRegistrationDate(this IQueryable<BankPayment> payments,
+        DateTime from, DateTime toInclusive) =>
+        payments.Where(p =>
+            (p.SourceReservationDepositId == null && p.CreatedAt >= from && p.CreatedAt <= toInclusive) ||
+            (p.SourceReservationDeposit != null && p.SourceReservationDeposit.ReceivedAt >= from &&
+                p.SourceReservationDeposit.ReceivedAt <= toInclusive));
+
+    public static DateTime TransferRegistrationDate(BankPayment payment) =>
+        payment.SourceReservationDeposit?.ReceivedAt ?? payment.CreatedAt;
+
     public static decimal CoveredAmount(Order order)
     {
         var bank = order.BankPayments.Where(p => !p.IsAppSettlement).Sum(p => p.Amount);

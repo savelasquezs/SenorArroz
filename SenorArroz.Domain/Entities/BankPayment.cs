@@ -19,4 +19,5 @@ public class BankPayment : TenantOwnedEntity
     // Navigation Properties
     public virtual Order Order { get; set; } = null!;
     public virtual Bank Bank { get; set; } = null!;
+    public virtual ReservationDeposit? SourceReservationDeposit { get; set; }
 }

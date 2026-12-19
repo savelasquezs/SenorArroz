@@ -39,7 +39,7 @@ public class BankPaymentConfiguration : IEntityTypeConfiguration<BankPayment>
             .HasForeignKey(bp => bp.BankId)
             .OnDelete(DeleteBehavior.Restrict);
 
-        builder.HasOne<ReservationDeposit>()
+        builder.HasOne(bp => bp.SourceReservationDeposit)
             .WithMany()
             .HasForeignKey(bp => bp.SourceReservationDepositId)
             .OnDelete(DeleteBehavior.Restrict);

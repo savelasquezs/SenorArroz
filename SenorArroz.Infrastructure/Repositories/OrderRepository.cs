@@ -950,48 +950,40 @@ public class OrderRepository : IOrderRepository
 
         var filterTransfers = transferVerificationMode && transferPaymentIds is not null;
         var selectedTransfers = transferPaymentIds ?? [];
-        var matchTransfer = transferVerificationMode && transferMatchAmount is > 0 && branchId is > 0 &&
-            bankId.HasValue && fromDate.HasValue && toDate.HasValue;
+        var datedTransfers = transferVerificationMode && bankId.HasValue && fromDate.HasValue && toDate.HasValue
+            ? _context.BankPayments.AsNoTracking().Where(p => p.BankId == bankId.Value)
+                .WithTransferRegistrationDate(fromDate.Value, toDate.Value)
+            : null;
+        var matchTransfer = datedTransfers is not null && transferMatchAmount is > 0 && branchId is > 0;
+        var visibleTransfers = datedTransfers?.Where(p => filterTransfers ? selectedTransfers.Contains(p.Id) : !p.IsVerified);
         if (matchTransfer)
         {
             var amount = transferMatchAmount!.Value;
             var from = fromDate!.Value;
             var to = toDate!.Value;
-            var bank = bankId!.Value;
-            query = query.Where(o => o.Status != OrderStatus.Cancelled && o.Type != OrderType.Reservation &&
-                (o.BankPayments.Any(p => p.BankId == bank && !p.IsVerified && !p.IsAppSettlement &&
-                    p.SourceReservationDepositId == null && p.Amount == amount && p.CreatedAt >= from && p.CreatedAt <= to)
-                || (o.Total == amount && o.CreatedAt >= from && o.CreatedAt <= to && !o.BankPayments.Any(p => p.IsVerified))));
+            var matchingPayments = datedTransfers!.Where(p => !p.IsVerified && !p.IsAppSettlement && p.Amount == amount);
+            query = query.Where(o => o.Status != OrderStatus.Cancelled &&
+                (matchingPayments.Any(p => p.OrderId == o.Id)
+                || (o.Type != OrderType.Reservation && o.Total == amount && o.CreatedAt >= from && o.CreatedAt <= to &&
+                    !o.BankPayments.Any(p => p.IsVerified))));
+        }
+        else if (visibleTransfers is not null)
+        {
+            query = query.Where(o => visibleTransfers.Any(p => p.OrderId == o.Id));
         }
         else if (bankId.HasValue)
         {
-            if (transferVerificationMode && fromDate.HasValue && toDate.HasValue)
-            {
-                query = query.Where(o => o.BankPayments.Any(bp =>
-                    bp.BankId == bankId.Value
-                    && (filterTransfers ? selectedTransfers.Contains(bp.Id) : !bp.IsVerified)
-                    && bp.CreatedAt >= fromDate.Value
-                    && bp.CreatedAt <= toDate.Value));
-            }
-            else
-            {
-                query = query.Where(o => o.BankPayments.Any(bp => bp.BankId == bankId.Value));
-            }
+            query = query.Where(o => o.BankPayments.Any(bp => bp.BankId == bankId.Value));
         }
 
         if (neighborhoodId.HasValue)
             query = query.Where(o => o.Address != null && o.Address.NeighborhoodId == neighborhoodId.Value);
 
-        if (!matchTransfer && transferVerificationMode && bankId.HasValue && fromDate.HasValue && toDate.HasValue)
+        if (!matchTransfer && visibleTransfers is not null)
         {
             query = query
-                .OrderBy(o => o.BankPayments
-                    .Where(bp => bp.BankId == bankId.Value
-                        && (filterTransfers ? selectedTransfers.Contains(bp.Id) : !bp.IsVerified)
-                        && bp.CreatedAt >= fromDate.Value
-                        && bp.CreatedAt <= toDate.Value)
-                    .Select(bp => (decimal?)bp.Amount)
-                    .Max() ?? 0m)
+                .OrderBy(o => visibleTransfers.Where(p => p.OrderId == o.Id)
+                    .Select(p => (decimal?)p.Amount).Max() ?? 0m)
                 .ThenBy(o => o.Id);
         }
         else
