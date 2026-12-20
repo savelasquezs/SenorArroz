@@ -286,6 +286,45 @@ public sealed class BankReconciliationPostgreSqlTests
     }
 
     [BankReconciliationPostgreSqlFact]
+    public async Task Batch_replaces_a_stale_assignment_only_when_the_current_amount_is_unique()
+    {
+        await using var database = await CreateDatabaseAsync();
+        await using var db = database.Context();
+        await SeedAsync(db);
+        using var http = new HttpClient();
+        var service = Service(db, http, automatic: true);
+        var day = new DateOnly(2026, 12, 3);
+        await db.Orders.Where(o => o.Id == 10).ExecuteUpdateAsync(s => s.SetProperty(o => o.Total, 29500));
+        await db.BankPayments.Where(p => p.Id == 10).ExecuteUpdateAsync(s => s.SetProperty(p => p.Amount, 28500m));
+        await service.LinkAsync(10, 20, default);
+        await StoreReadingAsync(db, 10);
+        await AddAlertAsync(db, "old", 850);
+        var old = await db.Set<BankTransferAlert>().SingleAsync();
+        old.Amount = 28500m;
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        await service.ConfirmAsync(10, old.Id, default);
+        db.ChangeTracker.Clear();
+        await db.BankPayments.Where(p => p.Id == 10).ExecuteUpdateAsync(s => s.SetProperty(p => p.Amount, 29500m));
+        await AddAlertAsync(db, "current", 729);
+        db.ChangeTracker.Clear();
+        var candidate = Assert.Single((await service.DetailAsync(10, default))!.Candidates);
+        await service.RequestRunAsync(1, day, default, confirmMatches: true, confirmAmountGroups: true);
+        await service.ProcessAsync(default);
+        Assert.False((await service.DetailAsync(10, default))!.IsVerified);
+        Assert.Equal(old.Id, (await db.Set<BankPaymentReceipt>().SingleAsync()).AlertId);
+        db.ChangeTracker.Clear();
+        await db.BankPayments.Where(p => p.Id == 11).ExecuteUpdateAsync(s => s.SetProperty(p => p.Amount, 28500m));
+        await service.RequestRunAsync(1, day, default, confirmMatches: true, confirmAmountGroups: true);
+        await service.ProcessAsync(default);
+        db.ChangeTracker.Clear();
+        Assert.True((await service.DetailAsync(10, default))!.IsVerified);
+        Assert.Equal(candidate.Id, (await db.Set<BankPaymentReceipt>().SingleAsync()).AlertId);
+        Assert.Equal(old.Id, Assert.Single((await service.DetailAsync(11, default))!.Candidates).Id);
+        Assert.True(await db.Set<BankReconciliationAudit>().AnyAsync(a => a.Action == "paymentChanged" && a.AlertId == old.Id));
+    }
+
+    [BankReconciliationPostgreSqlFact]
     public async Task Cashier_can_assign_a_changed_payment_using_its_current_amount_without_automatic_verification()
     {
         await using var database = await CreateDatabaseAsync();

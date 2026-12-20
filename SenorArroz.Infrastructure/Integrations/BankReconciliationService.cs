@@ -107,7 +107,7 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
             else if (customer is not null && (hash is null || hash != NormalizeHash(customer.MediaSha256)))
                 status = "courierReview";
         }
-        var candidates = payment.IsVerified || !Eligible(payment) || receipt?.AlertId is not null
+        var candidates = payment.IsVerified || !Eligible(payment) || await HasCurrentAssignmentAsync(payment, receipt, account, ct)
             ? [] : await CandidatesAsync(payment, receipt?.AutoBlocked == true ? null : reading, account, ct);
         return new(true, status, receipt?.Rule,
             receipt?.ConversationId ?? payment.Order.WhatsAppConversationId, receipt?.MessageId,
@@ -191,7 +191,7 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
         if (account is null || !Eligible(payment))
             throw new BusinessException("El pago no tiene evidencia bancaria lista para confirmar.");
         if (payment.IsVerified && receipt?.AlertId == alertId) return Change(payment);
-        if (payment.IsVerified || receipt?.AlertId is not null)
+        if (payment.IsVerified || await HasCurrentAssignmentAsync(payment, receipt, account, ct))
             throw new BusinessException("Este pago ya tiene una decisión registrada.");
         if (receipt?.ReceiptDeliverymanId is not null && !await ReceiptStillAppliesAsync(payment, receipt, ct))
             throw new BusinessException("Vuelve a revisar el vínculo con el comprobante del domiciliario.");
@@ -686,6 +686,19 @@ public sealed partial class BankReconciliationService(ApplicationDbContext db, I
         alert.Reference != null || !Alerts.Any(other => other.Id != alert.Id && other.Reference == null &&
             other.Account == alert.Account && other.Amount == alert.Amount && other.OperationDate == alert.OperationDate &&
             other.Minute == alert.Minute && other.Payer.ToUpper() == alert.Payer.ToUpper()));
+
+    private static bool ChangedPayment(BankPaymentReceipt? receipt) =>
+        receipt is { Status: "paymentChanged", AutoBlocked: true, RequiresManualConfirmation: false };
+
+    private async Task<bool> HasCurrentAssignmentAsync(BankPayment payment, BankPaymentReceipt? receipt,
+        ReconciliationAccount account, CancellationToken ct)
+    {
+        if (receipt?.AlertId is not int id) return false;
+        if (!ChangedPayment(receipt)) return true;
+        var date = DateOnly.FromDateTime(ColombiaTimeHelper.ConvertUtcToColombiaCalendarDate(ReservationReceiptHelper.TransferRegistrationDate(payment)));
+        return await Alerts.AnyAsync(a => a.Id == id && a.Account == account.LastFour &&
+            a.OperationDate == date && a.Amount == payment.Amount, ct);
+    }
 
     private IQueryable<BankTransferAlert> ManualCandidates(BankPayment payment, ReceiptReading? reading, ReconciliationAccount account)
     {

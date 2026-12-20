@@ -353,6 +353,11 @@ public sealed partial class BankReconciliationService
             var remaining = paymentGroup.Where(x => x.Receipt?.AlertId is not int id || !assigned.Contains(id)).ToArray();
             var available = bankGroup.Where(x => !assigned.Contains(x.Alert.Id)).ToArray();
             var deposits = available.Select(x => x.Alert).ToArray();
+            if (remaining.Any(x => ChangedPayment(x.Receipt)))
+            {
+                if (remaining is not [var edited] || deposits.Length != 1 ||
+                    await HasCurrentAssignmentAsync(edited.Payment, edited.Receipt, account, ct)) continue;
+            }
             var acceptsPartialPayment = remaining is [var single] && deposits.Length == 1 &&
                 !run.ReviewPaymentIds.Contains(single.Payment.Id) &&
                 single.Receipt is null or { MessageId: null, ReadingJson: null, RequiresManualConfirmation: false };
@@ -399,9 +404,11 @@ public sealed partial class BankReconciliationService
         ReconciliationAccount account, DateOnly date, bool canReconfirm)
     {
         if (receipt is null) return true;
-        if (receipt.AutoBlocked || (receipt.RequiresManualConfirmation && !canReconfirm) || receipt.AlertId != null) return false;
+        var changed = ChangedPayment(receipt);
+        if (!changed && (receipt.AutoBlocked || (receipt.RequiresManualConfirmation && !canReconfirm) || receipt.AlertId != null))
+            return false;
         if (receipt.MessageId is null) return true;
-        if (receipt.Status is not ("proposed" or "review" or "waitingAlert") ||
+        if ((!changed && receipt.Status is not ("proposed" or "review" or "waitingAlert")) ||
             Reading(receipt) is not { Status: "completed" } reading ||
             reading.OperationDate != date || reading.Amount != alerts[0].Amount) return false;
 
