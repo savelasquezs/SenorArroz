@@ -214,6 +214,55 @@ public class DeliveryPerformanceAnalyticsTests
         Assert.Equal(0, (await BuildAsync(db, 2, 7, Start.AddDays(-1), Start.AddHours(1), CancellationToken.None)).Current.AssignedCount);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EvolutionKeepsEmptyBucketsAndSeparatesDriverAndTeam(bool excludeWednesdays)
+    {
+        await using var db = TestDatabase();
+        var branch = new Branch { Id = 1, TenantId = 1, Name = "Test branch" };
+        var from = Start.AddDays(-1).Date.AddHours(5); // Wednesday midnight in Colombia
+        var to = from.AddDays(3).AddTicks(-1);
+        foreach (var id in new[] { 7, 8 })
+        {
+            var driver = new User { Id = id, TenantId = 1, BranchId = 1, Branch = branch,
+                Name = $"D{id}", Role = UserRole.Deliveryman };
+            for (var day = 0; day < 2; day++)
+            {
+                var time = from.AddDays(day).AddHours(12);
+                db.Orders.Add(new Order { Id = id * 10 + day, TenantId = 1, BranchId = 1,
+                    Branch = branch, DeliveryManId = id, DeliveryMan = driver,
+                    Type = OrderType.Delivery, Status = OrderStatus.Delivered,
+                    CreatedAt = time.AddMinutes(-15), UpdatedAt = time,
+                    StatusTimes = System.Text.Json.JsonSerializer.Serialize(new {
+                        ontheway = time.AddMinutes(-10), delivered = time }) });
+            }
+            var pendingTime = from.AddDays(1).AddHours(13);
+            db.Orders.Add(new Order { Id = id * 10 + 2, TenantId = 1, BranchId = 1,
+                Branch = branch, DeliveryManId = id, DeliveryMan = driver,
+                Type = OrderType.Delivery, Status = OrderStatus.OnTheWay,
+                CreatedAt = pendingTime, UpdatedAt = pendingTime,
+                StatusTimes = System.Text.Json.JsonSerializer.Serialize(new { ontheway = pendingTime }) });
+        }
+        await db.SaveChangesAsync();
+
+        var result = await BuildAsync(db, 1, 7, from, to, CancellationToken.None,
+            excludeWednesdays: excludeWednesdays);
+        var expectedDelivered = excludeWednesdays ? new[] { 1, 0 } : new[] { 1, 1, 0 };
+        var expectedPending = excludeWednesdays ? new[] { 1, 0 } : new[] { 0, 1, 0 };
+        Assert.Equal(expectedDelivered, result.Evolution.Select(x => x.DeliveredCount).ToArray());
+        Assert.Equal(expectedPending, result.Evolution.Select(x => x.PendingCount).ToArray());
+        Assert.Equal(expectedDelivered, result.TeamEvolution!.Select(x => x.DeliveredCount).ToArray());
+        Assert.Equal(expectedPending, result.TeamEvolution!.Select(x => x.PendingCount).ToArray());
+        Assert.Equal(result.Labels.Count, result.Evolution.Count);
+        Assert.Null(result.Evolution.Last().AvgOrderMinutes);
+
+        var self = await BuildAsync(db, 1, 7, from, to, CancellationToken.None,
+            ownOnly: true, excludeWednesdays: excludeWednesdays);
+        Assert.Equal(expectedDelivered, self.Evolution.Select(x => x.DeliveredCount).ToArray());
+        Assert.Null(self.Team);
+    }
+
     private static DeliveryRoute Route(int id = 1, int minutes = 20) => new()
     {
         Id = id, DeliverymanId = 7, WorkSessionId = 3, DepartedAtUtc = Start,
