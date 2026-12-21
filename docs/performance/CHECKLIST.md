@@ -107,7 +107,7 @@ Versión inicial: 2026-10-12. [Inventario y normas](README.md) · [Plantilla de 
 | M21-F04 | Consulta de recaudos y entregas | Pendiente | — | — | — | — |
 | M22-F01 | Historial filtrado por fecha | Pendiente | — | — | — | — |
 | M22-F02 | Dashboard métricas Flutter | Pendiente | — | — | — | — |
-| M22-F03 | Ganancias, fees y tiempos | Pendiente | — | — | — | — |
+| M22-F03 | Ganancias, fees y tiempos | Bloqueado | 2026-12-21 | [Informe](reviews/2026-12-21-M22-F03.md) | [API #266](https://github.com/savelasquezs/SenorArroz/pull/266) | Agrupación por intervalo; 1000/1000 equivalencias sintéticas JS; xUnit/CI y staging pendientes; sin SQL. |
 | M23-F01 | Listado y edición bancos | Pendiente | — | — | — | — |
 | M23-F02 | Configuración de aplicaciones | Pendiente | — | — | — | — |
 | M23-F03 | Consulta de saldos y movimientos | Pendiente | — | — | — | — |
