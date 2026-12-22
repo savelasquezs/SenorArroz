@@ -48,7 +48,7 @@ public class DeliveryAlertEvidenceRegressionTests
         Assert.Equal(DeliveryIncidentReviewStatus.Pending, db.DeliveryTrackingIncidents.Single().ReviewStatus);
         Assert.Equal(DeliveryInterruptionCertainty.ConfirmedByDevice, db.DeliveryTrackingIncidents.Single().InterruptionCertainty);
         notifications.Verify(x => x.NotifyDeliveryTrackingAlert(7, alert.Id, 1,
-            It.IsAny<string>(), It.IsAny<string>()), Times.Once);
+            It.IsAny<string>(), It.IsAny<string>()), Times.Never);
     }
 
     [Fact]

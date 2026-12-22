@@ -136,6 +136,8 @@ namespace SenorArroz.Infrastructure.Data
 
         public virtual DbSet<DeliveryStay> DeliveryStays { get; set; }
 
+        public virtual DbSet<DeliveryCaseAccess> DeliveryCaseAccesses { get; set; }
+        public virtual DbSet<DeliveryCaseContact> DeliveryCaseContacts { get; set; }
         public virtual DbSet<DeliveryTrackingIncident> DeliveryTrackingIncidents { get; set; }
 
         public virtual DbSet<DeliveryTrackingAlert> DeliveryTrackingAlerts { get; set; }
@@ -362,6 +364,48 @@ namespace SenorArroz.Infrastructure.Data
             modelBuilder.ApplyConfiguration(new DeliveryDeviceEventConfiguration());
             modelBuilder.ApplyConfiguration(new DeliveryAuthorizedPlaceConfiguration());
             modelBuilder.ApplyConfiguration(new DeliveryStayConfiguration());
+            modelBuilder.Entity<DeliveryCaseContact>(b =>
+            {
+                b.ToTable("delivery_case_contact");
+                b.HasKey(x => new { x.TenantId, x.UserId });
+                b.Property(x => x.UserId).HasColumnName("user_id");
+                b.Property(x => x.PhoneTag).HasColumnName("phone_tag");
+                b.Property(x => x.VerifiedAt).HasColumnName("verified_at");
+                b.Property(x => x.Challenge).HasColumnName("challenge");
+                b.Property(x => x.SentAt).HasColumnName("sent_at");
+                b.Property(x => x.Attempts).HasColumnName("attempts");
+                b.Property(x => x.Sends).HasColumnName("sends");
+                b.Property(x => x.Revision).HasColumnName("revision").IsConcurrencyToken();
+            });
+            modelBuilder.Entity<DeliveryCaseAccess>(b =>
+            {
+                b.ToTable("delivery_case_access");
+                b.HasKey(x => x.Id);
+                b.Property(x => x.Id).HasColumnName("id");
+                b.Property(x => x.TenantId).HasColumnName("tenant_id");
+                b.Property(x => x.IncidentId).HasColumnName("incident_id");
+                b.Property(x => x.BranchId).HasColumnName("branch_id");
+                b.Property(x => x.DeliverymanId).HasColumnName("deliveryman_id");
+                b.Property(x => x.ReferredAt).HasColumnName("referred_at");
+                b.Property(x => x.ExpiresAt).HasColumnName("expires_at");
+                b.Property(x => x.RevokedAt).HasColumnName("revoked_at");
+                b.Property(x => x.ReadAt).HasColumnName("read_at");
+                b.Property(x => x.LastAccessAt).HasColumnName("last_access_at");
+                b.Property(x => x.Views).HasColumnName("views");
+                b.Property(x => x.PhoneTag).HasColumnName("phone_tag");
+                b.Property(x => x.Challenge).HasColumnName("challenge");
+                b.Property(x => x.CodeUntil).HasColumnName("code_until");
+                b.Property(x => x.SentAt).HasColumnName("sent_at");
+                b.Property(x => x.Attempts).HasColumnName("attempts");
+                b.Property(x => x.Sends).HasColumnName("sends");
+                b.Property(x => x.State).HasColumnName("state");
+                b.Property(x => x.Retries).HasColumnName("retries");
+                b.Property(x => x.NextAttempt).HasColumnName("next_attempt");
+                b.Property(x => x.MessageId).HasColumnName("message_id");
+                b.Property(x => x.Revision).HasColumnName("revision").IsConcurrencyToken();
+                b.HasOne(x => x.Incident).WithMany().HasForeignKey(x => x.IncidentId).OnDelete(DeleteBehavior.Cascade);
+                b.HasIndex(x => new { x.TenantId, x.IncidentId }).IsUnique().HasFilter("revoked_at IS NULL");
+            });
             modelBuilder.ApplyConfiguration(new DeliveryTrackingIncidentConfiguration());
             modelBuilder.ApplyConfiguration(new DeliveryTrackingAlertConfiguration());
             modelBuilder.ApplyConfiguration(new DeliveryIncidentLocationEvidenceConfiguration());

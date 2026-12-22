@@ -723,3 +723,9 @@ El script add_delivery_login_block.sql agrega user.delivery_login_blocked_at_utc
 `reservation_verification` conserva el estado y la revisión vigente por pedido, con RLS por tenant. Conserva el intento de WhatsApp mediante la referencia a `whatsapp_message`. Los cambios de datos de la reserva invalidan la revisión; la confirmación telefónica registra el actor en `entity_audit_log`.
 
 Aplicar `add_reservation_verification.sql` antes de desplegar la API. El envío con botones requiere la aprobación en Meta de `confirmacion_reserva_del_dia_v2` y habilitar `WhatsAppCloud__ReservationConfirmationButtonsEnabled`. Configurar `WhatsAppCloud__ReservationConfirmationButtonPilotOrderIds__0` con el ID de la reserva controlada para limitar el piloto.
+
+## Consulta privada de recorridos
+
+`delivery_case_access` referencia a `delivery_tracking_incident`. Una remisión vigente por empresa e incidente reúne el acceso del titular, su lectura, la cola de WhatsApp y el desafío protegido. No duplica ubicaciones. La revocación conserva trazabilidad. La bandeja, los despachos y las confirmaciones de Meta tienen índices propios. RLS forzada y concurrencia por revisión. Instalación con `SenorArroz.Infrastructure/Scripts/add_delivery_case_access.sql`.
+
+`delivery_case_contact` almacena por empresa y usuario la huella del móvil confirmado, el desafío protegido y los límites de reenvío. Comparte el script y las políticas de aislamiento de `delivery_case_access`.

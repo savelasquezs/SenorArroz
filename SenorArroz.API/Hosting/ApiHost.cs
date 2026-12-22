@@ -173,6 +173,11 @@ public static class ApiHost
         builder.Services.AddHttpClient<SenorArroz.API.Services.WhatsAppFlowImageService>(client => client.Timeout = TimeSpan.FromSeconds(3))
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         builder.Services.AddScoped<SenorArroz.API.Services.WhatsAppCommerceFlowService>();
+        builder.Services.AddScoped<SenorArroz.API.Services.DeliveryCaseMessenger>();
+        builder.Services.AddDataProtection();
+        if (builder.Configuration.GetValue<bool>("DeliveryCases:DispatchEnabled") &&
+            builder.Configuration.GetValue("DeliveryCases:LinksEnabled", true))
+            builder.Services.AddHostedService<SenorArroz.API.Services.DeliveryCaseWorker>();
         builder.Services.AddHostedService<SenorArroz.API.Services.WhatsAppCommerceOutboxWorker>();
         if (!whatsappWorker)
             builder.Services.AddHostedService<SenorArroz.API.Services.WhatsAppIdleAttentionWorker>();

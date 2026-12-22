@@ -53,7 +53,7 @@ public class DeliveryTrackingIncidentConfiguration : IEntityTypeConfiguration<De
         builder.Property(x => x.SourceUpdatedAt).HasColumnName("source_updated_at").IsRequired();
         builder.Property(x => x.EvidenceCapturedAt).HasColumnName("evidence_captured_at").IsRequired();
         builder.Property(x => x.EvidenceComplete).HasColumnName("evidence_complete").IsRequired();
-        builder.Property(x => x.ReviewStatus).HasColumnName("review_status").HasMaxLength(50)
+        builder.Property(x => x.ReviewStatus).IsConcurrencyToken().HasColumnName("review_status").HasMaxLength(50)
             .HasConversion(value => ToSnakeCase(value.ToString()), value => Parse<DeliveryIncidentReviewStatus>(value))
             .IsRequired();
         builder.Property(x => x.FinalClassification).HasColumnName("final_classification").HasMaxLength(40)

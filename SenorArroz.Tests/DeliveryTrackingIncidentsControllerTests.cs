@@ -1,6 +1,8 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Moq;
+using Microsoft.Extensions.Configuration;
+using SenorArroz.API.Services;
 using SenorArroz.API.Controllers;
 using SenorArroz.Application.Common.Interfaces;
 using SenorArroz.Domain.Entities;
@@ -10,10 +12,27 @@ using SenorArroz.Shared.Models;
 
 namespace SenorArroz.Tests;
 
-public class DeliveryTrackingIncidentsControllerTests
+public class DeliveryTrackingIncidentsControllerTests(Xunit.Abstractions.ITestOutputHelper output)
 {
     private static readonly DateTime BaseTime =
         new(2026, 7, 20, 18, 0, 0, DateTimeKind.Utc);
+
+    [Fact]
+    public async Task PendingListAndCounterExcludeRetractedCases()
+    {
+        await using var db = CreateDb();
+        SeedNames(db);
+        var retracted = Incident(2, 7, 11);
+        retracted.ClassificationReason = SenorArroz.Application.Common.Helpers.DeliveryTrackingEvidencePolicy.RetractedStay;
+        db.DeliveryTrackingIncidents.AddRange(Incident(1, 7, 11), retracted);
+        await db.SaveChangesAsync();
+        var controller = Controller(db, role: "admin", branchId: 7);
+        var action = await controller.GetAll(reviewStatus: "pending");
+        var response = Assert.IsType<ApiResponse<PagedResult<DeliveryTrackingIncidentListItemDto>>>(Assert.IsType<OkObjectResult>(action.Result).Value);
+        Assert.Equal(1, Assert.Single(response.Data!.Items).Id);
+        var count = Assert.IsType<OkObjectResult>(await controller.PendingCount(7, default));
+        Assert.Equal(1, System.Text.Json.JsonSerializer.SerializeToElement(count.Value).GetProperty("count").GetInt32());
+    }
 
     [Fact]
     public async Task GetAll_AdminOnlyReceivesOwnBranch()
@@ -239,6 +258,175 @@ public class DeliveryTrackingIncidentsControllerTests
         Assert.Equal(BaseTime.AddMinutes(12), response.Data.EndedAt);
         Assert.Equal(3, response.Data.PointCount);
         Assert.Equal(720, response.Data.DurationSeconds);
+    }
+
+    [Fact]
+    public async Task Referral_IsPrivateExpiresExactlyOnceAndCanBeRevoked()
+    {
+        await using var db = CreateDb();
+        SeedNames(db);
+        db.DeliveryTrackingIncidents.Add(Incident(1, 7, 11));
+        db.DeliveryWorkSessions.Add(new DeliveryWorkSession { Id = 30, DeliverymanId = 11, BranchId = 7,
+            StartedAt = BaseTime.AddHours(-1), EndedAt = BaseTime.AddHours(1), AutoCloseAt = BaseTime.AddHours(1) });
+        foreach (var seconds in new[] { -301, -300, 0, 720, 1020, 1021 })
+            db.DeliverymanLocations.Add(new DeliverymanLocation { DeliverymanId = 11, WorkSessionId = 30,
+                Latitude = 4m, Longitude = -74m, RecordedAt = BaseTime.AddSeconds(seconds) });
+        await db.SaveChangesAsync();
+        var decision = new ReviewDeliveryTrackingIncidentRequest { ReviewStatus = DeliveryIncidentReviewStatus.ReferredToDisciplinaryProcess };
+        await Controller(db, "admin", 7).Review(1, decision, default);
+        await Controller(db, "admin", 7, now: BaseTime.AddDays(6)).Review(1, decision, default);
+        var row = Assert.Single(db.DeliveryCaseAccesses);
+        Assert.Equal(BaseTime.AddHours(169), row.ExpiresAt);
+        DeliveryCasesController As(int owner, DateTime now) => new(db, Mock.Of<ICurrentUser>(x => x.Id == owner && x.BranchId == 7),
+            TestTenantContext.Default, new FakeClock(now), null!, new Microsoft.AspNetCore.DataProtection.EphemeralDataProtectionProvider());
+        Assert.IsType<NotFoundResult>(await As(12, BaseTime.AddDays(2)).Open(row.Id, default));
+        var api = As(11, row.ExpiresAt.AddSeconds(-1));
+        Assert.IsType<OkObjectResult>(await api.Summary(default));
+        Assert.IsType<OkObjectResult>(await api.Inbox());
+        var response = Assert.IsType<OkObjectResult>(await api.Open(row.Id, default));
+        var json = System.Text.Json.JsonSerializer.SerializeToElement(response.Value);
+        Assert.Equal(4, json.GetProperty("points").GetArrayLength());
+        Assert.False(json.TryGetProperty("AdminNotes", out _));
+        Assert.NotNull(row.ReadAt);
+        Assert.IsType<NotFoundResult>(await As(11, row.ExpiresAt).Open(row.Id, default));
+        await Controller(db, "admin", 7).Review(1, new() { ReviewStatus = DeliveryIncidentReviewStatus.Justified }, default);
+        Assert.NotNull(row.RevokedAt);
+        Assert.IsType<NotFoundResult>(await api.Open(row.Id, default));
+    }
+
+    [Fact]
+    public async Task DeliveryCase_HotPathsMeasureSeparatelyAndKeepTheInboxLight()
+    {
+        await using var db = CreateDb();
+        SeedNames(db);
+        db.DeliveryWorkSessions.Add(new DeliveryWorkSession { Id = 30, DeliverymanId = 11, BranchId = 7,
+            StartedAt = BaseTime.AddHours(-1), EndedAt = BaseTime.AddHours(1), AutoCloseAt = BaseTime.AddHours(1) });
+        for (var i = 0; i < 25; i++)
+        {
+            var incident = Incident(i + 1, 7, 11);
+            incident.ReviewStatus = DeliveryIncidentReviewStatus.ReferredToDisciplinaryProcess;
+            db.DeliveryTrackingIncidents.Add(incident);
+            db.DeliveryCaseAccesses.Add(new DeliveryCaseAccess { IncidentId = incident.Id, DeliverymanId = 11, BranchId = 7,
+                ReferredAt = BaseTime.AddMinutes(i), ExpiresAt = BaseTime.AddDays(7), NextAttempt = BaseTime });
+        }
+        for (var i = -300; i <= 1020; i += 15)
+            db.DeliverymanLocations.Add(new DeliverymanLocation { DeliverymanId = 11, WorkSessionId = 30,
+                Latitude = 4m, Longitude = -74m, RecordedAt = BaseTime.AddSeconds(i) });
+        await db.SaveChangesAsync();
+        var id = db.DeliveryCaseAccesses.First().Id;
+        var api = new DeliveryCasesController(db, Mock.Of<ICurrentUser>(x => x.Id == 11 && x.BranchId == 7),
+            TestTenantContext.Default, new FakeClock(BaseTime.AddHours(2)), null!, null!);
+        async Task Measure(string name, Func<Task<IActionResult>> query)
+        {
+            var result = Assert.IsType<OkObjectResult>(await query());
+            var body = System.Text.Json.JsonSerializer.SerializeToElement(result.Value);
+            if (name == "inbox")
+            {
+                Assert.Equal(20, body.GetProperty("items").GetArrayLength());
+                Assert.True(body.GetProperty("hasMore").GetBoolean());
+                Assert.DoesNotContain("Latitude", body.ToString());
+            }
+            if (name == "case") Assert.Equal(89, body.GetProperty("points").GetArrayLength());
+            var samples = new List<double>();
+            for (var i = 0; i < 30; i++)
+            {
+                db.ChangeTracker.Clear();
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                var response = Assert.IsType<OkObjectResult>(await query());
+                System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(response.Value);
+                samples.Add(watch.Elapsed.TotalMilliseconds);
+            }
+            samples.Sort();
+            output.WriteLine($"GPS {name} n=30 p50={samples[14]:F3}ms p95={samples[28]:F3}ms");
+        }
+        await Measure("summary", () => api.Summary(default));
+        await Measure("inbox", () => api.Inbox());
+        await Measure("case", () => api.Open(id, default));
+    }
+
+    [Fact]
+    public async Task PrivateLink_RequiresRequestedOneUseCodeAndPreservesSettlement()
+    {
+        await using var db = CreateDb();
+        SeedNames(db);
+        db.Tenants.Add(new Tenant { Id = 1, Name = "Prueba", Slug = "prueba" });
+        var owner = db.Users.Local.Single(x => x.Id == 11);
+        owner.Phone = "3000000000";
+        owner.DeliveryLoginBlockedAtUtc = BaseTime;
+        db.WhatsAppBranchSettings.Add(new WhatsAppBranchSetting { BranchId = 7, PhoneNumberId = "sender",
+            AccessToken = "fixture", IsVerified = true, IsActive = true });
+        db.DeliveryTrackingIncidents.Add(Incident(1, 7, 11));
+        db.DeliveryWorkSessions.Add(new DeliveryWorkSession { Id = 30, DeliverymanId = 11, BranchId = 7,
+            StartedAt = BaseTime.AddHours(-1), EndedAt = BaseTime.AddHours(1), AutoCloseAt = BaseTime.AddHours(1) });
+        await db.SaveChangesAsync();
+        await Controller(db,"admin",7).Review(1,new() { ReviewStatus=DeliveryIncidentReviewStatus.ReferredToDisciplinaryProcess }, default);
+        var row = Assert.Single(db.DeliveryCaseAccesses);
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>
+        {
+            ["DeliveryCases:LinkTemplate"] = "case_link",
+            ["StaffMfa:Accounts:1:11"] = "+573000000000", ["StaffMfa:WhatsAppTemplate"] = "otp",
+            ["StaffMfa:SenderBranchId"] = "7", ["StaffMfa:SenderNumberId"] = "sender",
+            ["StaffMfa:SenderTokenSha256"] = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData("fixture"u8))
+        }).Build();
+        var cloud = new Mock<IWhatsAppCloudClient>();
+        var otp = "";
+        cloud.Setup(x => x.SendAuthenticationTemplateMessageAsync("sender","fixture","573000000000","otp","es_CO",
+                It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Callback((string _, string _, string _, string _, string _, string value, CancellationToken _) => otp=value)
+            .ReturnsAsync(new WhatsAppCloudSendResult(true,"test-message",null));
+        cloud.Setup(x => x.SendPrivateLinkAsync("sender", "fixture", "573000000000", "case_link", "es_CO",
+            row.Id.ToString("D"), It.IsAny<CancellationToken>())).ReturnsAsync(new WhatsAppCloudSendResult(true, "test-link", null));
+        var messenger = new DeliveryCaseMessenger(db,config,cloud.Object);
+        Assert.True((await messenger.SendAsync(row, null, default)).Success);
+        var api = new DeliveryCasesController(db, Mock.Of<ICurrentUser>(), TestTenantContext.Default,
+            new FakeClock(BaseTime.AddHours(2)), messenger,
+            new Microsoft.AspNetCore.DataProtection.EphemeralDataProtectionProvider());
+        Assert.Empty(otp);
+        Assert.IsType<NoContentResult>(await api.Code(new(row.Id,null), default));
+        Assert.Equal(6,otp.Length);
+        Assert.Equal(429, Assert.IsType<StatusCodeResult>(await api.Code(new(row.Id,null),default)).StatusCode);
+        Assert.IsType<BadRequestResult>(await api.Verify(new(row.Id,"abcdef"),default));
+        config["DeliveryCases:LinksEnabled"] = "false";
+        Assert.IsType<NotFoundResult>(await api.Verify(new(row.Id,otp),default));
+        config["DeliveryCases:LinksEnabled"] = "true";
+        Assert.IsType<OkObjectResult>(await api.Verify(new(row.Id,otp),default));
+        Assert.IsType<BadRequestResult>(await api.Verify(new(row.Id,otp),default));
+        Assert.Null(owner.ActiveDeliverySessionId);
+        Assert.Equal(BaseTime,owner.DeliveryLoginBlockedAtUtc);
+        config["StaffMfa:Accounts:1:11"] = null;
+        Assert.False(await messenger.ValidRecipientAsync(row, default));
+        var self = new DeliveryCasesController(db, Mock.Of<ICurrentUser>(x=> x.Id == 11 && x.BranchId == 7 && x.TenantId == 1),
+            TestTenantContext.Default, new FakeClock(BaseTime.AddHours(3)), messenger, new Microsoft.AspNetCore.DataProtection.EphemeralDataProtectionProvider());
+        row.State = "unverified";
+        await db.SaveChangesAsync();
+        Assert.IsType<NoContentResult>(await self.Contact(new(null), default));
+        Assert.Equal(429, Assert.IsType<StatusCodeResult>(await self.Contact(new(null), default)).StatusCode);
+        Assert.IsType<BadRequestResult>(await self.Contact(new("abcdef"), default));
+        Assert.False(await messenger.ValidRecipientAsync(row,default));
+        Assert.IsType<NoContentResult>(await self.Contact(new(otp), default));
+        Assert.Equal("pending", row.State);
+        Assert.True(await messenger.ValidRecipientAsync(row, default));
+        Assert.IsType<ConflictResult>(await self.Contact(new(otp), default));
+        var other = db.Users.Local.Single(x=>x.Id==12);
+        other.Phone = owner.Phone;
+        await db.SaveChangesAsync();
+        Assert.False(await messenger.ValidRecipientAsync(row, default));
+        Assert.IsType<ConflictResult>(await self.Contact(new(null), default));
+        other.Phone = "3000000002";
+        owner.Phone="3000000001";
+        await db.SaveChangesAsync();
+        Assert.IsType<NotFoundResult>(await api.Code(new(row.Id,null),default));
+    }
+
+    [Fact]
+    public void Coverage_DoesNotJoinMissingMinutesAndRecoversAfterLateSamples()
+    {
+        var samples = Enumerable.Range(0, 21).Select(n => (BaseTime.AddSeconds(30 * n), (DeliveryTrackingMode?)DeliveryTrackingMode.ActiveDelivery)).ToArray();
+        var partial = SenorArroz.Application.Common.Helpers.TrackingCoverage.Calculate(BaseTime, BaseTime.AddMinutes(10),
+            samples.Where((_, i) => i <= 2 || i >= 10), 30, 300);
+        Assert.Single(partial.Gaps);
+        Assert.Equal(60, partial.Percent);
+        Assert.Equal(100, SenorArroz.Application.Common.Helpers.TrackingCoverage.Calculate(BaseTime, BaseTime.AddMinutes(10), samples, 30, 300).Percent);
     }
 
     private static DeliveryTrackingIncident Incident(long id, int branchId, int deliverymanId) => new()
