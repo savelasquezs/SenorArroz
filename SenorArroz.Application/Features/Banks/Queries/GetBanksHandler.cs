@@ -47,6 +47,8 @@ public class GetBanksHandler : IRequestHandler<GetBanksQuery, PagedResult<BankDt
             request.SortBy,
             request.SortOrder);
 
+        var appCounts = await _bankRepository.GetAppCountsAsync(
+            pagedBanks.Items.Select(bank => bank.Id).ToArray(), cancellationToken);
         var bankDtos = new List<BankDto>();
 
         foreach (var bank in pagedBanks.Items)
@@ -54,8 +56,9 @@ public class GetBanksHandler : IRequestHandler<GetBanksQuery, PagedResult<BankDt
             var bankDto = _mapper.Map<BankDto>(bank);
 
             // Add additional data
-            bankDto.TotalApps = await _bankRepository.GetTotalAppsAsync(bank.Id, cancellationToken);
-            bankDto.ActiveApps = await _bankRepository.GetActiveAppsAsync(bank.Id, cancellationToken);
+            var counts = appCounts.GetValueOrDefault(bank.Id);
+            bankDto.TotalApps = counts.Total;
+            bankDto.ActiveApps = counts.Active;
             bankDto.CurrentBalance = await _bankRepository.GetCurrentBalanceAsync(bank.Id, cancellationToken);
 
             bankDtos.Add(bankDto);

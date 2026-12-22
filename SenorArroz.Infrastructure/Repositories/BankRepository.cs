@@ -158,6 +158,21 @@ public class BankRepository : IBankRepository
             (!excludeId.HasValue || b.Id != excludeId.Value), cancellationToken);
     }
 
+    public async Task<Dictionary<int, (int Total, int Active)>> GetAppCountsAsync(
+        int[] bankIds, CancellationToken cancellationToken = default)
+    {
+        if (bankIds.Length == 0)
+            return new();
+
+        var counts = await _context.Apps
+            .Where(a => bankIds.Contains(a.BankId))
+            .GroupBy(a => a.BankId)
+            .Select(g => new { BankId = g.Key, Total = g.Count(), Active = g.Count(a => a.Active) })
+            .ToListAsync(cancellationToken);
+
+        return counts.ToDictionary(x => x.BankId, x => (x.Total, x.Active));
+    }
+
     public async Task<int> GetTotalAppsAsync(int bankId, CancellationToken cancellationToken = default)
     {
         return await _context.Apps.CountAsync(a => a.BankId == bankId, cancellationToken);

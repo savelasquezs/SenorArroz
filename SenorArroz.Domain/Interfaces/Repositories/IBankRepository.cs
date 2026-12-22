@@ -28,6 +28,7 @@ public interface IBankRepository
     Task<bool> TypeExistsInBranchAsync(SenorArroz.Domain.Enums.BankType type, int branchId, int? excludeId = null, CancellationToken cancellationToken = default);
 
     // Statistics
+    Task<Dictionary<int, (int Total, int Active)>> GetAppCountsAsync(int[] bankIds, CancellationToken cancellationToken = default);
     Task<int> GetTotalAppsAsync(int bankId, CancellationToken cancellationToken = default);
     Task<int> GetActiveAppsAsync(int bankId, CancellationToken cancellationToken = default);
     Task<decimal> GetTotalBankPaymentsAsync(int bankId, CancellationToken cancellationToken = default);
