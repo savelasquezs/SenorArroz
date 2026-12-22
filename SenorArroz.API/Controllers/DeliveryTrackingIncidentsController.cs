@@ -1,3 +1,5 @@
+using Microsoft.AspNetCore.SignalR;
+using SenorArroz.API.Hubs;
 using System.ComponentModel.DataAnnotations;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -18,17 +20,43 @@ public class DeliveryTrackingIncidentsController : ControllerBase
     private readonly ICurrentUser _currentUser;
     private readonly IBranchContext _branchContext;
     private readonly IClock _clock;
+    private readonly IHubContext<OrderHub>? _hub;
 
     public DeliveryTrackingIncidentsController(
         IApplicationDbContext db,
         ICurrentUser currentUser,
         IBranchContext branchContext,
-        IClock clock)
+        IClock clock, IHubContext<OrderHub>? hub = null)
     {
         _db = db;
         _currentUser = currentUser;
         _branchContext = branchContext;
         _clock = clock;
+        _hub = hub;
+    }
+
+    [HttpGet("pending-count")]
+    public async Task<IActionResult> PendingCount([FromQuery] int? branchId, CancellationToken ct)
+    {
+        var branch = _branchContext.RequireBranch(branchId);
+        var count = await _db.DeliveryTrackingIncidents.AsNoTracking().CountAsync(x =>
+            x.BranchId == branch && x.ReviewStatus == DeliveryIncidentReviewStatus.Pending
+            && x.ClassificationReason != DeliveryTrackingEvidencePolicy.RetractedStay, ct);
+        return Ok(new { count });
+    }
+
+    [HttpGet("{id:long}/dispatch")]
+    public async Task<IActionResult> Dispatch(long id, CancellationToken ct)
+    {
+        var entry = await _db.DeliveryCaseAccesses.AsNoTracking()
+            .Where(x => x.IncidentId == id)
+            .OrderByDescending(x => x.ReferredAt)
+            .Select(x => new { x.BranchId, x.State, x.ExpiresAt, x.LastAccessAt,
+                retracted = x.Incident.ClassificationReason == DeliveryTrackingEvidencePolicy.RetractedStay })
+            .FirstOrDefaultAsync(ct);
+        if (entry == null) return NotFound();
+        if (!CanAccessBranch(entry.BranchId)) return Forbid();
+        return Ok(entry);
     }
 
     [HttpGet]
@@ -61,6 +89,8 @@ public class DeliveryTrackingIncidentsController : ControllerBase
             query = query.Where(x => x.IncidentType == parsedIncidentType.Value);
         if (parsedReviewStatus.HasValue)
             query = query.Where(x => x.ReviewStatus == parsedReviewStatus.Value);
+        if (parsedReviewStatus == DeliveryIncidentReviewStatus.Pending)
+            query = query.Where(x => x.ClassificationReason != DeliveryTrackingEvidencePolicy.RetractedStay);
         if (from.HasValue)
             query = query.Where(x => x.StartedAt >= ColombiaTimeHelper.EnsureUtc(from.Value));
         if (to.HasValue)
@@ -158,6 +188,8 @@ public class DeliveryTrackingIncidentsController : ControllerBase
             query = query.Where(x => x.BranchId == resolvedBranchId.Value);
         if (parsedReviewStatus.HasValue)
             query = query.Where(x => x.ReviewStatus == parsedReviewStatus.Value);
+        if (parsedReviewStatus == DeliveryIncidentReviewStatus.Pending)
+            query = query.Where(x => x.ClassificationReason != DeliveryTrackingEvidencePolicy.RetractedStay);
         if (from.HasValue)
             query = query.Where(x => x.StartedAt >= ColombiaTimeHelper.EnsureUtc(from.Value));
         if (to.HasValue)
@@ -309,6 +341,27 @@ public class DeliveryTrackingIncidentsController : ControllerBase
         if (!CanAccessBranch(incident.BranchId))
             return Forbid();
 
+        const DeliveryIncidentReviewStatus referred = DeliveryIncidentReviewStatus.ReferredToDisciplinaryProcess;
+        var now = ColombiaTimeHelper.EnsureUtc(_clock.UtcNow);
+        var changed = (incident.ReviewStatus == referred) != (request.ReviewStatus == referred);
+        if (request.ReviewStatus == referred && incident.ReviewStatus != referred)
+        {
+            if (incident.ClassificationReason == DeliveryTrackingEvidencePolicy.RetractedStay)
+                return Conflict(ApiResponse.Error("La evidencia del caso fue retractada."));
+            var phone = await _db.Users.Where(x => x.Id == incident.DeliverymanId && x.BranchId == incident.BranchId && x.Active)
+                .Select(x => x.Phone).SingleOrDefaultAsync(cancellationToken);
+            _db.DeliveryCaseAccesses.Add(new SenorArroz.Domain.Entities.DeliveryCaseAccess
+            {
+                TenantId = incident.TenantId, BranchId = incident.BranchId, IncidentId = incident.Id,
+                DeliverymanId = incident.DeliverymanId, ReferredAt = now, ExpiresAt = now.AddDays(7),
+                NextAttempt = now, PhoneTag = Services.DeliveryCaseMessenger.PhoneTag(phone)
+            });
+        }
+        else if (request.ReviewStatus != referred && incident.ReviewStatus == referred)
+        {
+            var access = await _db.DeliveryCaseAccesses.SingleOrDefaultAsync(x => x.IncidentId == id && x.RevokedAt == null, cancellationToken);
+            access?.Revoke(now);
+        }
         incident.ReviewStatus = request.ReviewStatus;
         incident.FinalClassification = incident.IncidentType == DeliveryTrackingIncidentType.Stay
             ? request.FinalClassification
@@ -318,8 +371,21 @@ public class DeliveryTrackingIncidentsController : ControllerBase
         incident.ReviewedByUserId = _currentUser.Id;
         incident.ReviewedAt = ColombiaTimeHelper.EnsureUtc(_clock.UtcNow);
         incident.UpdatedAt = incident.ReviewedAt.Value;
-        await _db.SaveChangesAsync(cancellationToken);
+        try { await _db.SaveChangesAsync(cancellationToken); }
+        catch (DbUpdateConcurrencyException) { return Conflict(ApiResponse.Error("El caso cambió. Actualiza la revisión.")); }
+        catch (DbUpdateException ex) when (ex.InnerException is Npgsql.PostgresException { ConstraintName: "ux_case_current" })
+        { return Conflict(ApiResponse.Error("El caso ya fue remitido.")); }
 
+        if (changed && _hub != null)
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+            try
+            {
+                await _hub.Clients.Group(EmployeeLeaveRealtime.UserGroup(incident.TenantId, incident.DeliverymanId))
+                    .SendAsync("DeliveryInboxChanged", new { }, timeout.Token);
+            }
+            catch (Exception) { /* La bandeja se recupera al reanudar la app. */ }
+        }
         return await GetById(id, cancellationToken);
     }
 

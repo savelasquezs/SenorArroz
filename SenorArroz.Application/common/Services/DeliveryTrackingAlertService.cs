@@ -15,10 +15,6 @@ public class DeliveryTrackingAlertService : IDeliveryTrackingAlertService
     private const int ReviewOfflineDurationSeconds = 600;
     private readonly IApplicationDbContext _db;
     private readonly IClock _clock;
-    private readonly IFcmPushService _fcm;
-    private readonly ILogger<DeliveryTrackingAlertService> _logger;
-    private readonly List<DeliveryTrackingAlert> _newReviewAlerts = [];
-    private readonly IOrderNotificationService? _notifications;
 
     public DeliveryTrackingAlertService(
         IApplicationDbContext db,
@@ -29,14 +25,10 @@ public class DeliveryTrackingAlertService : IDeliveryTrackingAlertService
     {
         _db = db;
         _clock = clock;
-        _fcm = fcm;
-        _logger = logger;
-        _notifications = notifications;
     }
 
     public async Task<int> ProcessAsync(CancellationToken cancellationToken = default)
     {
-        _newReviewAlerts.Clear();
         var nowUtc = ColombiaTimeHelper.EnsureUtc(_clock.UtcNow);
         var changes = 0;
         changes += await RevalidateLegacyLocationAlertsAsync(nowUtc, cancellationToken);
@@ -49,7 +41,6 @@ public class DeliveryTrackingAlertService : IDeliveryTrackingAlertService
         incidentChanges += await ProcessTrackingInterruptionIncidentsAsync(nowUtc, cancellationToken);
         if (incidentChanges > 0)
             await _db.SaveChangesAsync(cancellationToken);
-        await NotifyDeliverymenAsync(_newReviewAlerts, cancellationToken);
         return changes + incidentChanges;
     }
 
@@ -66,90 +57,6 @@ public class DeliveryTrackingAlertService : IDeliveryTrackingAlertService
     private void AddAlert(DeliveryTrackingAlert alert)
     {
         _db.DeliveryTrackingAlerts.Add(alert);
-        QueueReviewNotification(alert);
-    }
-
-    private void QueueReviewNotification(DeliveryTrackingAlert alert)
-    {
-        if (alert.Status != DeliveryTrackingAlertStatus.Active
-            || alert.AlertType == DeliveryTrackingAlertType.UnexpectedStay // reported after the shift, no push
-            || !DeliveryTrackingReviewPolicy.Includes(alert.AlertType)
-            || alert.Severity == DeliveryTrackingAlertSeverity.Informational
-            || (alert.AlertType == DeliveryTrackingAlertType.NoCommunication
-                && alert.Severity != DeliveryTrackingAlertSeverity.RequiresReview)
-            || _newReviewAlerts.Contains(alert))
-            return;
-        _newReviewAlerts.Add(alert);
-    }
-
-    private async Task NotifyDeliverymenAsync(
-        IReadOnlyCollection<DeliveryTrackingAlert> alerts,
-        CancellationToken cancellationToken)
-    {
-        if (alerts.Count == 0)
-            return;
-
-        var deliverymanIds = alerts.Select(alert => alert.DeliverymanId).Distinct().ToList();
-        var tokensByDeliveryman = (await _db.UserDeviceTokens.AsNoTracking()
-                .Where(token => deliverymanIds.Contains(token.UserId))
-                .Select(token => new { token.UserId, token.Token })
-                .ToListAsync(cancellationToken))
-            .GroupBy(token => token.UserId)
-            .ToDictionary(
-                group => group.Key,
-                group => (IReadOnlyList<string>)group.Select(token => token.Token).Distinct().ToList());
-
-        foreach (var alert in alerts.Where(x => x.Status == DeliveryTrackingAlertStatus.Active))
-        {
-            // Persisted administrative alert is authoritative; push is only a
-            // best-effort notification and is never presented as a read receipt.
-            try
-            {
-                if (_notifications != null)
-                    await _notifications.NotifyDeliveryTrackingAlert(alert.BranchId,
-                        alert.Id, alert.DeliverymanId, alert.Title, alert.Message);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-            catch (Exception exception)
-            {
-                _logger.LogWarning(exception, "Administrative tracking alert {AlertId} remains available in history; realtime dispatch failed.", alert.Id);
-            }
-            if (!tokensByDeliveryman.TryGetValue(alert.DeliverymanId, out var tokens)
-                || tokens.Count == 0)
-            {
-                continue;
-            }
-
-            try
-            {
-                await _fcm.SendToTokensAsync(
-                    tokens,
-                    DeliveryTrackingReviewPolicy.NotificationTitle,
-                    DeliveryTrackingReviewPolicy.NotificationBody(alert.AlertType),
-                    new Dictionary<string, string>
-                    {
-                        ["type"] = DeliveryTrackingReviewPolicy.NotificationType,
-                        ["alertId"] = alert.Id.ToString(CultureInfo.InvariantCulture),
-                        ["alertType"] = DeliveryTrackingReviewPolicy.AlertTypeCode(alert.AlertType),
-                        ["deliverymanId"] = alert.DeliverymanId.ToString(CultureInfo.InvariantCulture),
-                    },
-                    cancellationToken,
-                    $"tracking-review-{alert.Id}",
-                    DeliveryTrackingReviewPolicy.NotificationChannelId);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception exception)
-            {
-                _logger.LogWarning(
-                    exception,
-                    "No fue posible enviar el aviso de revisión de seguimiento {AlertId} al domiciliario {DeliverymanId}.",
-                    alert.Id,
-                    alert.DeliverymanId);
-            }
-        }
     }
 
     private async Task<int> RevalidateLegacyLocationAlertsAsync(DateTime nowUtc, CancellationToken cancellationToken)
@@ -307,7 +214,6 @@ public class DeliveryTrackingAlertService : IDeliveryTrackingAlertService
                         existingInterruption.ResolvedAt = null;
                         existingInterruption.ResolutionReason = null;
                         existingInterruption.Title = "Detención solicitada por el usuario, reportada por Android";
-                        QueueReviewNotification(existingInterruption);
                     }
                     existingInterruption.UpdatedAt = nowUtc;
                     changes++;
@@ -1071,7 +977,6 @@ public class DeliveryTrackingAlertService : IDeliveryTrackingAlertService
                     ? $"{activeInterruption.Message} La interrupción superó 10 minutos y requiere revisión administrativa."
                     : "La interrupción de seguimiento superó 10 minutos y requiere revisión administrativa.";
                 activeInterruption.UpdatedAt = nowUtc;
-                QueueReviewNotification(activeInterruption);
                 changes++;
             }
 

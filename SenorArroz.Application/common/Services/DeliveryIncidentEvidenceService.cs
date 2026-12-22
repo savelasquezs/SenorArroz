@@ -97,6 +97,7 @@ public class DeliveryIncidentEvidenceService : IDeliveryIncidentEvidenceService
             .ToDictionaryAsync(x => x.Id, cancellationToken);
 
         var nowUtc = ColombiaTimeHelper.EnsureUtc(_clock.UtcNow);
+        var retractedIds = new List<long>();
         var processed = 0;
         foreach (var stay in stays)
         {
@@ -104,6 +105,7 @@ public class DeliveryIncidentEvidenceService : IDeliveryIncidentEvidenceService
             if (stay.ClassificationReason == DeliveryTrackingEvidencePolicy.RetractedStay
                 && incidents.TryGetValue(stay.Id, out var retracted))
             {
+                retractedIds.Add(retracted.Id);
                 retracted.StayClassification = stay.Classification;
                 retracted.ClassificationReason = stay.ClassificationReason;
                 retracted.SourceUpdatedAt = stay.UpdatedAt;
@@ -169,6 +171,13 @@ public class DeliveryIncidentEvidenceService : IDeliveryIncidentEvidenceService
             processed++;
         }
 
+        if (retractedIds.Count > 0)
+        {
+            var accesses = await _db.DeliveryCaseAccesses
+                .Where(x => retractedIds.Contains(x.IncidentId) && x.RevokedAt == null)
+                .ToListAsync(cancellationToken);
+            foreach (var access in accesses) access.Revoke(nowUtc);
+        }
         if (processed > 0)
             await _db.SaveChangesAsync(cancellationToken);
         return processed;

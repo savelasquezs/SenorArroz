@@ -281,7 +281,16 @@ public class WhatsAppCloudClient : IWhatsAppCloudClient
         SendReplyTemplateMessageAsync(phoneNumberId, accessToken, recipient, templateName, language,
             parameters, [], cancellationToken);
 
-    public async Task<WhatsAppCloudSendResult> SendReplyTemplateMessageAsync(
+    public Task<WhatsAppCloudSendResult> SendPrivateLinkAsync(string phoneNumberId, string accessToken,
+        string recipient, string templateName, string language, string suffix, CancellationToken ct) =>
+        SendTemplateCoreAsync(phoneNumberId, accessToken, recipient, templateName, language, [], [], suffix, ct);
+
+    public Task<WhatsAppCloudSendResult> SendReplyTemplateMessageAsync(
+        string phoneNumberId, string accessToken, string toPhoneNumber, string templateName, string language,
+        IReadOnlyList<string> parameters, IReadOnlyList<string> replies, CancellationToken cancellationToken = default) =>
+        SendTemplateCoreAsync(phoneNumberId, accessToken, toPhoneNumber, templateName, language, parameters, replies, null, cancellationToken);
+
+    private async Task<WhatsAppCloudSendResult> SendTemplateCoreAsync(
         string phoneNumberId,
         string accessToken,
         string toPhoneNumber,
@@ -289,6 +298,7 @@ public class WhatsAppCloudClient : IWhatsAppCloudClient
         string language,
         IReadOnlyList<string> parameters,
         IReadOnlyList<string> replies,
+        string? urlSuffix,
         CancellationToken cancellationToken = default)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, BuildGraphUrl($"{phoneNumberId}/messages"));
@@ -305,6 +315,9 @@ public class WhatsAppCloudClient : IWhatsAppCloudClient
                 type = "body",
                 parameters = parameters.Select(x => new { type = "text", text = x ?? string.Empty }).ToArray()
             });
+        if (urlSuffix != null)
+            components.Add(new { type = "button", sub_type = "url", index = "0",
+                parameters = new[] { new { type = "text", text = urlSuffix } } });
         components.AddRange(replies.Select((payload, index) => new
         {
             type = "button",

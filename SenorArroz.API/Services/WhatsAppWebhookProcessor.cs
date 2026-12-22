@@ -749,7 +749,23 @@ public sealed partial class WhatsAppWebhookProcessor
                         : _db.WhatsAppBranchSettings.Any(c => c.BranchId == x.Conversation.BranchId && c.PhoneNumberId == phoneNumberId
                             && (x.Conversation.BranchLineId == null ? !c.CoexistenceEnabled : c.Id == x.Conversation.BranchLineId))), cancellationToken);
             if (message is null)
+            {
+                if (status is WhatsAppMessageStatus.Delivered or WhatsAppMessageStatus.Read or WhatsAppMessageStatus.Failed)
+                {
+                    var access = await _db.DeliveryCaseAccesses.FirstOrDefaultAsync(x =>
+                        x.TenantId == TenantId && x.MessageId == messageId && x.RevokedAt == null, cancellationToken);
+                    if (access != null)
+                    {
+                        if (access.State != "delivered")
+                            access.State = status == WhatsAppMessageStatus.Failed ? "failed" : "delivered";
+                        processed = true;
+                        webhookEvent.EventType = "status";
+                        webhookEvent.WhatsAppMessageId ??= messageId;
+                        await _db.SaveChangesAsync(cancellationToken);
+                    }
+                }
                 continue;
+            }
 
             var transition = await TryApplyOutboundStatusAsync(message.Id, status, cancellationToken);
             if (!transition.Applied)

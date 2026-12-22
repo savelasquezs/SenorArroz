@@ -129,22 +129,9 @@ public class DeliveryTrackingAlertTests
             x => x.IncidentType == DeliveryTrackingIncidentType.TrackingInterruption);
         Assert.Equal("stop_cause_not_determined", interruption.ClassificationReason);
         Assert.Equal(205, interruption.SourceDeviceEventId);
-        Assert.Equal(3, fcm.Sends.Count);
-        Assert.All(fcm.Sends, send => Assert.Equal(["deliveryman-token"], send.Tokens));
-        Assert.All(fcm.Sends, send =>
-        {
-            Assert.Equal(DeliveryTrackingReviewPolicy.NotificationTitle, send.Title);
-            Assert.Equal(DeliveryTrackingReviewPolicy.NotificationType, send.Data!["type"]);
-            Assert.Equal("1", send.Data["deliverymanId"]);
-            Assert.Equal(DeliveryTrackingReviewPolicy.NotificationChannelId, send.AndroidChannelId);
-        });
-        Assert.Contains(fcm.Sends, send => send.Data!["alertType"] == "gps_disabled");
-        Assert.Contains(fcm.Sends, send => send.Data!["alertType"] == "location_permission_revoked");
-        Assert.DoesNotContain(fcm.Sends, send => send.Data!["alertType"] == "unexpected_stay");
-        Assert.Contains(fcm.Sends, send => send.Data!["alertType"] == "no_communication");
-        Assert.Contains(fcm.Sends, send => send.Body.Contains("ubicación desactivada"));
+        Assert.Empty(fcm.Sends);
         Assert.Equal(0, await service.ProcessAsync());
-        Assert.Equal(3, fcm.Sends.Count);
+        Assert.Empty(fcm.Sends);
 
         var incident = db.DeliveryTrackingIncidents.Single(
             x => x.IncidentType == DeliveryTrackingIncidentType.Stay);
@@ -265,7 +252,7 @@ public class DeliveryTrackingAlertTests
         Assert.Single(db.DeliveryTrackingAlerts);
         Assert.Equal(DeliveryTrackingAlertType.GpsDisabled, db.DeliveryTrackingAlerts.Single().AlertType);
         Assert.Single(db.DeliveryTrackingIncidents);
-        Assert.Single(fcm.Sends);
+        Assert.Empty(fcm.Sends);
     }
 
     [Fact]
@@ -371,14 +358,14 @@ public class DeliveryTrackingAlertTests
         var service = CreateService(db, clock, fcm);
 
         await service.ProcessAsync();
-        Assert.Single(fcm.Sends);
+        Assert.Empty(fcm.Sends);
 
         db.DeliveryWorkSessions.Single().LastCommunicationAt = BaseTime.AddMinutes(11);
         db.DeliveryDeviceEvents.Add(DeviceEvent(201, DeliveryDeviceEventType.InternetRecovered, 11));
         await db.SaveChangesAsync();
         clock.UtcNow = BaseTime.AddMinutes(11);
         await service.ProcessAsync();
-        Assert.Single(fcm.Sends);
+        Assert.Empty(fcm.Sends);
 
         var stopped = DeviceEvent(202, eventType, 11, "detected_on_next_launch");
         stopped.RecordedAt = BaseTime.AddMinutes(11).AddSeconds(30);
@@ -389,7 +376,7 @@ public class DeliveryTrackingAlertTests
 
         Assert.Single(db.DeliveryTrackingAlerts);
         Assert.Single(db.DeliveryTrackingIncidents);
-        Assert.Single(fcm.Sends);
+        Assert.Empty(fcm.Sends);
         Assert.Equal(DeliveryInterruptionCause.NotDetermined,
             db.DeliveryTrackingIncidents.Single().InterruptionCause);
         Assert.Equal(0, await service.ProcessAsync());

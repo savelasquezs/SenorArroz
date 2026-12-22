@@ -22,12 +22,24 @@ Sin comunicación: aviso a los 3 min en modo activo; con cadencia de 5 min, no a
 
 Un error de transporte/API no se llama ausencia de Internet. El campo InternetAvailable desconocido permanece null. Las recuperaciones genéricas cierran el episodio y conservan historial; GPS/permisos y detención manual respaldada siguen pendientes de revisión aunque se recupere el servicio. No se deduce una falta a partir de repetición de cortes cortos.
 
-El evento se guarda antes de notificar. El canal administrativo usa SignalR aislado por tenant/sucursal y la app recibe FCM por su usuario. Un push enviado no prueba recepción o lectura: el texto dice que administración tiene el evento registrado. Ante un fallo de push, la evidencia queda disponible en el listado y el error se registra; no se pierde la alerta ni se inventa una confirmación de entrega.
+- Las detecciones automáticas de seguimiento se registran en silencio. Solo administración y superadministración pueden revisar casos y ver el contador de pendientes en las sucursales autorizadas. Se conserva el correo del primer cierre de caja por sucursal y fecha de Colombia.
+- Al remitir un caso a proceso disciplinario se crea un acceso personal de solo lectura por 168 horas y un único envío privado pendiente. La campanita muestra remisiones y novedades de permisos. La consulta por WhatsApp exige un código solicitado por el titular y funciona tras la liquidación sin abrir jornada. La evidencia se limita al caso y cinco minutos por lado, dentro del día y la jornada. Si se revierte la decisión o se retracta la evidencia se revoca el acceso.
 
 ## Compatibilidad y pruebas
 
-Sin cambios de esquema PostgreSQL, retenciones ni infraestructura. Se conserva el aislamiento EF/RLS y la autorización de sucursal. Probar GPS 59/60 s, error de lectura, permiso independiente, salida técnica/manual, recuperación genérica, aviso con cadencia liviana, 90% de acuerdo, saltos GPS, huecos de captura, sede exenta, destino >20 min y reconstrucción que invalida una permanencia. Pruebas de integración y compilación no sustituyen validación en dispositivos físicos.
+La consulta privada agrega delivery_case_access con aislamiento por empresa. Se conservan las retenciones y la autorización de sucursal.
 
 ## Orden de publicación
 
 Validar el head final sin archivos de transferencia ni workflows con permisos de escritura. Publicar primero la API compatible, después administración y finalmente la app por Google Play interno. No desinstalar la aplicación ni borrar su historial local para probar la actualización. Confirmar GPS apagado/encendido, permiso preciso, pantalla bloqueada, recuperación de comunicación y cierre de jornada en teléfonos reales antes de atribuir un caso a una persona.
+
+## Activación controlada
+
+1. Ejecutar `add_delivery_case_access.sql` antes de la API. Desplegar primero sin envíos. Comprobar la retención de los márgenes y el aislamiento por empresa. Las remisiones históricas quedan fuera.
+2. Publicar el panel con la clave de Maps restringida al dominio. Verificar la ruta pública HTTPS `/mi-caso`. Para omitir la consulta del contador compilar con `VITE_DELIVERY_PENDING_COUNT=false`.
+3. Validar la línea de autenticación de StaffMfa y las claves de Data Protection. Desde la campanita el titular puede confirmar el móvil de su ficha mediante un código de WhatsApp de cinco minutos. Se rechazan números compartidos y líneas operativas. La confirmación no activa MFA para el inicio de sesión. Solo recupera envíos pendientes por falta de verificación que conservan el mismo número y siguen vigentes. También se admiten teléfonos confirmados en `DeliveryCases:VerifiedPhones:{tenant}:{user}` o `StaffMfa:Accounts:{tenant}:{user}` si coinciden con la ficha.
+4. Meta aprobó `consulta_caso_domiciliario` como utilidad en es_CO. Configurar `DeliveryCases:LinkTemplate` y `DeliveryCases:Language`. El botón «Consultar caso» usa `https://senorarroz.up.railway.app/mi-caso#{{1}}`. El código emplea `StaffMfa:WhatsAppTemplate`, caduca en cinco minutos, admite cinco intentos y exige 45 segundos entre envíos.
+5. Revisar la cola pendiente y habilitar `DeliveryCases:DispatchEnabled=true` solo en el entorno piloto autorizado. La opción es global al proceso. Probar primero con datos ficticios. Confirmar entrega mediante webhook. Una aceptación de Meta aún no demuestra recepción. Conciliar estados inciertos sin reenviar automáticamente.
+6. Distribuir Flutter por prueba interna. Usar `--dart-define=DELIVERY_INBOX=false` para ocultar la campanita. Los permisos siguen accesibles en la cuenta. Mantener la frecuencia GPS de la sucursal y comparar 15 y 30 segundos en recorridos equivalentes con pantalla apagada y sin cargador.
+
+Para pausar envíos, desactivar DispatchEnabled y reiniciar el servicio. Para suspender también la consulta por enlace, establecer `DeliveryCases:LinksEnabled=false`. Revertir la remisión invalida ambos canales. Conservar la tabla, las revisiones y las ubicaciones pendientes. Antes de reactivar, revisar qué remisiones siguen vigentes. El acceso temporal no afecta la retención administrativa.
