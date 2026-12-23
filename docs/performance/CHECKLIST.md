@@ -109,7 +109,7 @@ Versión inicial: 2026-10-12. [Inventario y normas](README.md) · [Plantilla de 
 | M22-F02 | Dashboard métricas Flutter | Pendiente | — | — | — | — |
 | M22-F03 | Ganancias, fees y tiempos | Pendiente | — | — | — | — |
 | M23-F01 | Listado y edición bancos | Pendiente | — | — | — | — |
-| M23-F02 | Configuración de aplicaciones | Pendiente | — | — | — | — |
+| M23-F02 | Configuración de aplicaciones | Bloqueado | 2026-12-23 | [Informe](reviews/2026-12-23-M23-F02.md) | [API #271](https://github.com/savelasquezs/SenorArroz/pull/271) | Agregados tras editar 4 → 1; 500/500 equivalencias SQLite; xUnit/Npgsql/RLS y staging pendientes; sin SQL. |
 | M23-F03 | Consulta de saldos y movimientos | Pendiente | — | — | — | — |
 | M24-F01 | Registrar y editar pago bancario | Pendiente | — | — | — | — |
 | M24-F02 | Verificar/desverificar transferencias | Pendiente | — | — | — | — |
