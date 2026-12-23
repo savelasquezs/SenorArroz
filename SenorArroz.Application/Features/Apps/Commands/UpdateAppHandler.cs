@@ -66,10 +66,11 @@ public class UpdateAppHandler : IRequestHandler<UpdateAppCommand, AppDto>
         var appDto = _mapper.Map<AppDto>(updatedApp);
 
         // Add current statistics
-        appDto.TotalPayments = await _appRepository.GetTotalAppPaymentsAsync(updatedApp.Id, cancellationToken);
-        appDto.UnsettledPayments = await _appRepository.GetUnsettledAppPaymentsAsync(updatedApp.Id, cancellationToken);
-        appDto.TotalPaymentsCount = await _appRepository.GetTotalAppPaymentsCountAsync(updatedApp.Id, cancellationToken);
-        appDto.UnsettledPaymentsCount = await _appRepository.GetUnsettledAppPaymentsCountAsync(updatedApp.Id, cancellationToken);
+        var stats = await _appRepository.GetPaymentStatsAsync(updatedApp.Id, cancellationToken);
+        appDto.TotalPayments = stats.Total;
+        appDto.UnsettledPayments = stats.Unsettled;
+        appDto.TotalPaymentsCount = stats.TotalCount;
+        appDto.UnsettledPaymentsCount = stats.UnsettledCount;
 
         return appDto;
     }
