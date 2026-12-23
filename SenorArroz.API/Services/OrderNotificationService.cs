@@ -170,12 +170,14 @@ public class OrderNotificationService : IOrderNotificationService
         int? deliveryRouteId,
         double latitude,
         double longitude,
-        DateTime recordedAt)
+        DateTime recordedAt, double? accuracyMeters)
     {
         await _hubContext.Clients
             .Group(Group(branchId, "Admin"))
             .SendAsync("DeliverymanLocationUpdate", new
             {
+                branchId,
+                accuracyMeters,
                 deliverymanId,
                 deliveryRouteId,
                 latitude,

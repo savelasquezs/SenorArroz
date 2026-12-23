@@ -199,7 +199,7 @@ public class DeliveryTrackingAlertTests
             x => x.AlertType == DeliveryTrackingAlertType.NoCommunication);
         Assert.Equal(BaseTime, noCommunication.OccurredAt);
         Assert.Equal(DeliveryTrackingAlertSeverity.Warning, noCommunication.Severity);
-        Assert.Contains("30 segundos", noCommunication.Message);
+        Assert.Contains("15 segundos", noCommunication.Message);
         var pastCutoff = db.DeliveryTrackingAlerts.Single(
             x => x.AlertType == DeliveryTrackingAlertType.SessionPastAutoClose);
         Assert.Equal(DeliveryTrackingAlertSeverity.Critical, pastCutoff.Severity);

@@ -56,7 +56,7 @@ public class ChangeOrderStatusHandlerReservationTests
             return Task.CompletedTask;
         }
         public Task NotifyOrderCancelledToKitchen(int branchId, int orderId, string? reasonPreview = null) => Task.CompletedTask;
-        public Task NotifyDeliverymanLocation(int branchId, int deliverymanId, int? deliveryRouteId, double latitude, double longitude, DateTime recordedAt) => Task.CompletedTask;
+        public Task NotifyDeliverymanLocation(int branchId, int deliverymanId, int? deliveryRouteId, double latitude, double longitude, DateTime recordedAt, double? accuracyMeters) => Task.CompletedTask;
     }
 
     private sealed class NullDeliveryRouteWorkflow : IDeliveryRouteWorkflowService

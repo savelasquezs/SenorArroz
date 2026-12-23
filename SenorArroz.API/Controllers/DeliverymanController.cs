@@ -461,16 +461,14 @@ public class DeliverymanController : ControllerBase
         return NoContent();
     }
 
-    /// <summary>
-    /// Retorna la última ubicación registrada de un domiciliario (para fallback de polling).
-    /// 200 con cuerpo <c>null</c> si aún no hay puntos GPS guardados (no usar 404 para ese caso).
-    /// </summary>
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     [HttpGet("map")]
     [Authorize(Roles = "Admin,Superadmin,Cashier")]
     public async Task<ActionResult<DeliveryMapPageDto>> GetMap([FromQuery] int? branchId,
-        [FromQuery] DateTime? date, CancellationToken cancellationToken, [FromQuery] int page = 1, [FromQuery] int pageSize = 200)
+        [FromQuery] DateTime? date, CancellationToken cancellationToken, [FromQuery] int page = 1, [FromQuery] int pageSize = 200,
+        [FromQuery] bool live = false, [FromQuery] bool locationsOnly = false)
     {
-        var result = await _mediator.Send(new GetDeliveryMapQuery(branchId, date, page, pageSize), cancellationToken);
+        var result = await _mediator.Send(new GetDeliveryMapQuery(branchId, date, page, pageSize, live, locationsOnly), cancellationToken);
         return Ok(result);
     }
 

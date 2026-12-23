@@ -6,8 +6,9 @@ namespace SenorArroz.Application.Features.Deliverymen.DTOs;
 public class DeliveryTrackingConfigurationDto
 {
     public TimeOnly AutoCloseTime { get; set; }
-    public int LightIntervalSeconds { get; set; }
-    public int ActiveIntervalSeconds { get; set; }
+    // Older apps still select one of these keys based on the route.
+    public int LightIntervalSeconds => DeliveryWorkSession.LocationIntervalSeconds;
+    public int ActiveIntervalSeconds => DeliveryWorkSession.LocationIntervalSeconds;
     public int StayThresholdMinutes { get; set; }
     public int StayRadiusMeters { get; set; }
     public int AllowedDistanceMeters { get; set; }
@@ -57,8 +58,6 @@ internal static class DeliveryWorkSessionDtoMapper
         Tracking = new DeliveryTrackingConfigurationDto
         {
             AutoCloseTime = branch.DeliveryTrackingAutoCloseTime,
-            LightIntervalSeconds = branch.DeliveryTrackingLightIntervalSeconds,
-            ActiveIntervalSeconds = branch.DeliveryTrackingActiveIntervalSeconds,
             StayThresholdMinutes = branch.DeliveryTrackingStayThresholdMinutes,
             StayRadiusMeters = branch.DeliveryTrackingStayRadiusMeters,
             AllowedDistanceMeters = branch.DeliveryTrackingAllowedDistanceMeters,
