@@ -27,6 +27,7 @@ public interface IAppRepository
     Task<bool> NameExistsInBankAsync(string name, int bankId, int? excludeId = null, CancellationToken cancellationToken = default);
 
     // Statistics
+    Task<(decimal Total, decimal Unsettled, int TotalCount, int UnsettledCount)> GetPaymentStatsAsync(int appId, CancellationToken cancellationToken = default);
     Task<decimal> GetTotalAppPaymentsAsync(int appId, CancellationToken cancellationToken = default);
     Task<decimal> GetUnsettledAppPaymentsAsync(int appId, CancellationToken cancellationToken = default);
     Task<int> GetTotalAppPaymentsCountAsync(int appId, CancellationToken cancellationToken = default);
