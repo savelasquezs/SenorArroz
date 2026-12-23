@@ -1,5 +1,7 @@
 # Señor Arroz Backend - Database Map
 
+`add_google_contacts_export.sql` agrega `google_contacts_export` y `google_contacts_run` con RLS por empresa. El primero conserva el resultado por cliente y el segundo los totales por fecha de Colombia y modo de ejecución. No almacenan credenciales, nombres ni números. Una solicitud sin respuesta queda en `pending` y se compara de nuevo con la agenda antes de cualquier decisión manual. Solo las solicitudes rechazadas explícitamente pasan a `retry`.
+
 `add_whatsapp_product_suggestion_audit.sql` registra las sugerencias del POS por conversación y sucursal, con sus marcas de exposición, bloqueo y uso. La tabla usa RLS por tenant y guarda identificadores en lugar de textos de chat. El cleaner aplica la retención diaria de ocho días.
 
 `add_bank_reconciliation_source_account.sql` agrega un hash opcional de la cuenta de origen a los avisos bancarios. La conciliación por tandas conserva la auditoría y las restricciones de un abono por pago.

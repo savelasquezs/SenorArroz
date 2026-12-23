@@ -99,6 +99,14 @@ public static class DependencyInjection
         services.AddScoped<IPrintQueueService, PrintQueueService>();
 
         services.AddHttpClient<GoogleRoutesDrivingMetricsService>();
+        services.Configure<GoogleContactsOptions>(configuration.GetSection("GoogleContacts"));
+        if (configuration.GetValue<bool>("GoogleContacts:Enabled"))
+        {
+            services.AddHttpClient<GoogleContactsClient>()
+                .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+            services.AddScoped<GoogleContactsExport>();
+            services.AddHostedService<GoogleContactsWorker>();
+        }
         services.AddScoped<IGoogleRoutesDrivingMetricsService>(sp => sp.GetRequiredService<GoogleRoutesDrivingMetricsService>());
         services.AddScoped<IDeliveryRouteWorkflowService, DeliveryRouteWorkflowService>();
         services.AddSingleton<IRoutingCostMatrixProvider, ApproximateRoutingCostMatrixProvider>();
