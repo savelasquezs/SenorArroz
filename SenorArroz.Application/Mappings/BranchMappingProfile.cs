@@ -14,6 +14,7 @@ public class BranchMappingProfile : Profile
     {
         // Branch -> BranchDtodotn
         CreateMap<Branch, BranchDto>()
+            .ForMember(d => d.BusinessHours, o => o.Ignore())
             .ForMember(d => d.DeliveryTrackingStayThresholdMinutes, o => o.MapFrom(_ => DeliveryTrackingEvidencePolicy.StayMinutes))
             .ForMember(d => d.DeliveryTrackingStayRadiusMeters, o => o.MapFrom(_ => DeliveryTrackingEvidencePolicy.StayRadiusMeters))
             .ForMember(dest => dest.TotalUsers, opt => opt.MapFrom(src => src.Users.Count))

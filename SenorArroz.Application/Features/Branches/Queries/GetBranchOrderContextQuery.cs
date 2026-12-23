@@ -28,7 +28,12 @@ public sealed class GetBranchOrderContextHandler(IApplicationDbContext db)
                 IsActive = branch.IsActive,
                 MaxFreeDeliveryDiscount = branch.MaxFreeDeliveryDiscount,
                 PosCopyEtaMinMinutes = branch.PosCopyEtaMinMinutes,
-                PosCopyEtaRangeMinutes = branch.PosCopyEtaRangeMinutes
+                PosCopyEtaRangeMinutes = branch.PosCopyEtaRangeMinutes,
+                BusinessHours = branch.BusinessHours
+                    .OrderBy(hour => hour.DisplayOrder)
+                    .Select(hour => new BranchBusinessHourDto(hour.Id, hour.BranchId, hour.DayOfWeek,
+                        hour.OpenTime, hour.CloseTime, hour.IsClosed, hour.DisplayOrder))
+                    .ToList()
             })
             .SingleOrDefaultAsync(cancellationToken);
 }
