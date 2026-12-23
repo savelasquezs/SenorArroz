@@ -866,17 +866,12 @@ public class DeliveryTrackingAlertService : IDeliveryTrackingAlertService
             .Where(x => x.Status == DeliveryWorkSessionStatus.Active)
             .ToListAsync(cancellationToken);
         var sessionIds = sessions.Select(x => x.Id).ToList();
-        var branchIds = sessions.Select(x => x.BranchId).Distinct().ToList();
-        var branches = await _db.Branches.AsNoTracking()
-            .Where(x => branchIds.Contains(x.Id))
-            .ToDictionaryAsync(x => x.Id, cancellationToken);
-        var locationRows = await _db.DeliverymanLocations.AsNoTracking()
-            .Where(x => x.WorkSessionId.HasValue && sessionIds.Contains(x.WorkSessionId.Value))
-            .Select(x => new { SessionId = x.WorkSessionId!.Value, x.RecordedAt, x.Id, x.TrackingMode, x.Latitude, x.Longitude })
-            .ToListAsync(cancellationToken);
-        var lastModes = locationRows.GroupBy(x => x.SessionId).ToDictionary(
-            x => x.Key,
-            x => x.OrderByDescending(p => p.RecordedAt).ThenByDescending(p => p.Id).First().TrackingMode);
+        var lastLocations = await _db.DeliveryWorkSessions.AsNoTracking()
+            .Where(s => sessionIds.Contains(s.Id))
+            .SelectMany(s => s.Locations.Where(l => l.DeliverymanId == s.DeliverymanId)
+                .OrderByDescending(l => l.RecordedAt).ThenByDescending(l => l.Id).Take(1))
+            .Select(l => new { SessionId = l.WorkSessionId!.Value, l.RecordedAt, l.Latitude, l.Longitude })
+            .ToDictionaryAsync(l => l.SessionId, cancellationToken);
         var relevantAlerts = await _db.DeliveryTrackingAlerts
             .Where(x => x.WorkSessionId.HasValue
                 && (sessionIds.Contains(x.WorkSessionId.Value) || x.Status == DeliveryTrackingAlertStatus.Active)
@@ -908,15 +903,9 @@ public class DeliveryTrackingAlertService : IDeliveryTrackingAlertService
             && l.StartedAt <= nowUtc).ToListAsync(cancellationToken);
         foreach (var session in sessions)
         {
-            if (!branches.TryGetValue(session.BranchId, out var branch))
-                continue;
-            var intervalSeconds = lastModes.GetValueOrDefault(session.Id) == DeliveryTrackingMode.ActiveDelivery
-                ? branch.DeliveryTrackingActiveIntervalSeconds
-                : branch.DeliveryTrackingLightIntervalSeconds;
-            // Never flag a quiet device before its configured next report is due.
-            var thresholdSeconds = Math.Max(180, Math.Max(1, intervalSeconds) + 60);
-            var lastLocation = locationRows.Where(x => x.SessionId == session.Id)
-                .OrderByDescending(x => x.RecordedAt).ThenByDescending(x => x.Id).FirstOrDefault();
+            const int intervalSeconds = DeliveryWorkSession.LocationIntervalSeconds;
+            const int thresholdSeconds = 180;
+            var lastLocation = lastLocations.GetValueOrDefault(session.Id);
             var lastExpectedCommunication = lunches.Where(l => l.UserId == session.DeliverymanId
                     && l.StartedAt >= session.StartedAt && (l.EndedAt == null || l.EndedAt > session.LastCommunicationAt))
                 .Select(l => l.EndedAt ?? nowUtc).Append(session.LastCommunicationAt).Max();

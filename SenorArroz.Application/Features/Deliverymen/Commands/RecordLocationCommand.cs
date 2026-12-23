@@ -116,7 +116,7 @@ public class RecordLocationHandler : IRequestHandler<RecordLocationCommand, Reco
             Longitude = request.Longitude, AccuracyMeters = request.AccuracyMeters,
             HeadingDegrees = request.HeadingDegrees, BatteryLevelPercent = request.BatteryLevelPercent,
             InternetAvailable = request.InternetAvailable, GpsEnabled = request.GpsEnabled ?? true,
-            TrackingMode = request.TrackingMode ?? (routeId.HasValue ? DeliveryTrackingMode.ActiveDelivery : DeliveryTrackingMode.Light),
+            TrackingMode = request.TrackingMode ?? DeliveryTrackingMode.ActiveDelivery,
             RecordedAt = recorded, SyncedAt = now
         };
         _db.DeliverymanLocations.Add(location);
@@ -156,13 +156,16 @@ public class RecordLocationHandler : IRequestHandler<RecordLocationCommand, Reco
                 { _logger?.LogWarning(ex, "AutoDelivery return reconciliation failed location={LocationId} route={RouteId}", location.Id, routeId); }
             }
         }
-        try
+        if (live)
         {
-            await _notifications.NotifyDeliverymanLocation(branchId, deliverymanId, routeId,
-                (double)request.Latitude, (double)request.Longitude, recorded);
+            try
+            {
+                await _notifications.NotifyDeliverymanLocation(branchId, deliverymanId, routeId,
+                    (double)request.Latitude, (double)request.Longitude, recorded, location.AccuracyMeters);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            { _logger?.LogWarning(ex, "Location {LocationId} recorded, but realtime notification failed", location.Id); }
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        { _logger?.LogWarning(ex, "Location {LocationId} recorded, but realtime notification failed", location.Id); }
         return (await CurrentTrackingResultAsync(deliverymanId, ct)) with { ReturnReview = review };
     }
 

@@ -72,13 +72,20 @@ public class DeliveryAlertEvidenceRegressionTests
     }
 
     [Fact]
-    public async Task LightCadenceDoesNotProduceFalseThreeMinuteSilence()
+    public async Task ContinuousTrackingWarnsAfterThreeMinutesWithoutOrdersEvenWithLegacyIntervals()
     {
         await using var db = await Db();
-        await Service(db, Start.AddMinutes(3)).ProcessAsync();
+        await Service(db, Start.AddSeconds(179)).ProcessAsync();
         Assert.Empty(db.DeliveryTrackingAlerts);
+
+        await Service(db, Start.AddMinutes(3)).ProcessAsync();
+        var alert = Assert.Single(db.DeliveryTrackingAlerts);
+        Assert.Equal(DeliveryTrackingAlertType.NoCommunication, alert.AlertType);
+        Assert.Equal(DeliveryTrackingAlertSeverity.Warning, alert.Severity);
+        Assert.Contains("cada 15 segundos", alert.Message);
+
         await Service(db, Start.AddMinutes(6)).ProcessAsync();
-        Assert.Equal(DeliveryTrackingAlertSeverity.Warning, db.DeliveryTrackingAlerts.Single().Severity);
+        Assert.Equal(alert.Id, Assert.Single(db.DeliveryTrackingAlerts).Id);
     }
 
     [Fact]

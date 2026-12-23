@@ -5,6 +5,9 @@ namespace SenorArroz.Domain.Entities;
 
 public class DeliveryWorkSession : TenantOwnedEntity
 {
+    public const int LocationIntervalSeconds = 15;
+    public const int LocationMaxAgeSeconds = 2 * LocationIntervalSeconds + 30;
+
     public int DeliverymanId { get; set; }
     public int BranchId { get; set; }
     public string DeviceInstallationId { get; set; } = string.Empty;

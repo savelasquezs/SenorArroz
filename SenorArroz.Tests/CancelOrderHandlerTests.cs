@@ -65,7 +65,7 @@ public class CancelOrderHandlerTests
             int? deliveryRouteId,
             double latitude,
             double longitude,
-            DateTime recordedAt) => Task.CompletedTask;
+            DateTime recordedAt, double? accuracyMeters) => Task.CompletedTask;
     }
 
     private sealed class NullDeliveryRouteWorkflow : IDeliveryRouteWorkflowService

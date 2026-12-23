@@ -9,6 +9,7 @@ using SenorArroz.Application.Common.Helpers;
 using SenorArroz.Application.Common.Interfaces;
 using SenorArroz.Application.Options;
 using SenorArroz.Domain.Enums;
+using SenorArroz.Domain.Entities;
 
 namespace SenorArroz.Application.Common.Services;
 
@@ -70,9 +71,9 @@ public sealed class DeliverymanAvailabilityService : IDeliverymanAvailabilitySer
             .Select(o => new { o.Id, Courier = o.DeliveryManId!.Value, o.DeliveryRouteId,
                 Latitude = o.Address == null ? null : o.Address.Latitude,
                 Longitude = o.Address == null ? null : o.Address.Longitude }).ToListAsync(ct);
-        var maximumAge = Math.Max(Math.Clamp(_options.ActiveGpsFreshnessSeconds, 30, 600),
-            Math.Clamp(branch.DeliveryTrackingLightIntervalSeconds, 30, 900) * 2 + 30);
-        var cutoff = nowUtc.AddSeconds(-maximumAge);
+        const int validAge = DeliveryWorkSession.LocationMaxAgeSeconds;
+        var freshness = Math.Min(validAge, Math.Clamp(_options.ActiveGpsFreshnessSeconds, 30, 600));
+        var cutoff = nowUtc.AddSeconds(-validAge);
         var points = await _db.DeliverymanLocations.AsNoTracking()
             .Where(p => p.WorkSessionId.HasValue && sessionIds.Contains(p.WorkSessionId.Value)
                 && p.RecordedAt >= cutoff && p.RecordedAt <= nowUtc.AddSeconds(15))
@@ -103,11 +104,6 @@ public sealed class DeliverymanAvailabilityService : IDeliverymanAvailabilitySer
             else if (point is not null && point.DeliverymanId == id && DeliveryRouteScope.Reliable(point))
             {
                 var age = Math.Max(0, (nowUtc - point.RecordedAt).TotalSeconds);
-                var cadence = point.TrackingMode == DeliveryTrackingMode.Light
-                    ? branch.DeliveryTrackingLightIntervalSeconds : branch.DeliveryTrackingActiveIntervalSeconds;
-                var validAge = Math.Clamp(cadence, 15, 900) * 2 + 30;
-                var freshness = point.TrackingMode == DeliveryTrackingMode.Light && assigned.Count == 0 && route is null
-                    ? validAge : Math.Min(validAge, Math.Clamp(_options.ActiveGpsFreshnessSeconds, 30, 600));
                 var fresh = age <= freshness;
                 if (age <= validAge)
                 {

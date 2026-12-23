@@ -39,6 +39,6 @@ public interface IOrderNotificationService
         int? deliveryRouteId,
         double latitude,
         double longitude,
-        DateTime recordedAt);
+        DateTime recordedAt, double? accuracyMeters);
 }
 

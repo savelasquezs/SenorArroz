@@ -50,11 +50,14 @@ public sealed class RoutingFleetSessionTests
     }
 
     [Theory]
-    [InlineData(240, true)]
-    [InlineData(300, true)]
-    [InlineData(630, true)]
+    [InlineData(15, true)]
+    [InlineData(60, true)]
+    [InlineData(61, false)]
+    [InlineData(240, false)]
+    [InlineData(300, false)]
+    [InlineData(630, false)]
     [InlineData(631, false)]
-    public async Task LightReadingRespectsTheConfiguredFiveMinuteCadence(int ageSeconds, bool available)
+    public async Task LegacyModeNeverExtendsCurrentAvailability(int ageSeconds, bool available)
     {
         await using var f = new Fixture();
         f.AddPoint(10, Now.AddSeconds(-ageSeconds), 6m, DeliveryTrackingMode.Light);

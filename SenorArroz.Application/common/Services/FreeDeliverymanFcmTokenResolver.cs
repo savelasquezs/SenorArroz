@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using SenorArroz.Application.Common.Helpers;
 using SenorArroz.Application.Common.Interfaces;
 using SenorArroz.Domain.Enums;
+using SenorArroz.Domain.Entities;
 
 namespace SenorArroz.Application.Common.Services;
 
@@ -29,7 +30,6 @@ public class FreeDeliverymanFcmTokenResolver : IFreeDeliverymanFcmTokenResolver
                 x.Latitude,
                 x.Longitude,
                 x.DeliveryTrackingAllowedDistanceMeters,
-                x.DeliveryTrackingLightIntervalSeconds,
             })
             .SingleOrDefaultAsync(cancellationToken);
 
@@ -78,12 +78,7 @@ public class FreeDeliverymanFcmTokenResolver : IFreeDeliverymanFcmTokenResolver
         if (activeSessionIds.Count == 0)
             return new FreeDeliverymanFcmTokensResult([], busyDeliverymanIds.Count, 0);
 
-        // En modo libre la app reporta cada LightInterval. Se admite un minuto
-        // adicional por red/procesamiento, pero nunca una ventana menor a 2 min.
-        var freshnessSeconds = Math.Max(
-            120,
-            Math.Max(1, branch.DeliveryTrackingLightIntervalSeconds) + 60);
-        var recordedAfterUtc = nowUtc.AddSeconds(-freshnessSeconds);
+        var recordedAfterUtc = nowUtc.AddSeconds(-DeliveryWorkSession.LocationMaxAgeSeconds);
 
         var recentLocations = await _db.DeliverymanLocations
             .AsNoTracking()

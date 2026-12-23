@@ -13,6 +13,8 @@ public class DeliverymanLastLocationDto
 {
     public int DeliverymanId { get; set; }
     public int? DeliveryRouteId { get; set; }
+    public string? DeliverymanName { get; set; }
+    public double? AccuracyMeters { get; set; }
     public double Latitude { get; set; }
     public double Longitude { get; set; }
     public DateTime RecordedAt { get; set; }
@@ -39,6 +41,7 @@ public class GetDeliverymanLastLocationHandler
             {
                 DeliverymanId = l.DeliverymanId,
                 DeliveryRouteId = l.DeliveryRouteId,
+                AccuracyMeters = l.AccuracyMeters,
                 Latitude = (double)l.Latitude,
                 Longitude = (double)l.Longitude,
                 RecordedAt = l.RecordedAt,

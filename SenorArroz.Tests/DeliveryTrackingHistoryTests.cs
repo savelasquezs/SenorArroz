@@ -36,7 +36,7 @@ public sealed class DeliveryTrackingHistoryTests
             It.Is<DeliverymanLocation>(p => p.ClientPointId == old.ClientPointId),
             It.IsAny<CancellationToken>()), Times.Never);
         notifications.Verify(x => x.NotifyDeliverymanLocation(
-            7, 1, 20, 4.60971, -74.08175, old.RecordedAt), Times.Once);
+            7, 1, 20, 4.60971, -74.08175, old.RecordedAt, It.IsAny<double?>()), Times.Never);
     }
 
     [Fact]
@@ -58,6 +58,7 @@ public sealed class DeliveryTrackingHistoryTests
         await using var db = await CreateDb();
         var command = Point(Now.AddMinutes(-10));
         command.DeliveryRouteId = null;
+        command.TrackingMode = DeliveryTrackingMode.Light;
         await Handler(db).Handle(command, default);
 
         Assert.Null(db.DeliverymanLocations.Single().DeliveryRouteId);

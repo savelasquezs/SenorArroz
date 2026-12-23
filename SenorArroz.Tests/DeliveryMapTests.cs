@@ -28,6 +28,7 @@ public sealed class DeliveryMapTests
             .UseNpgsql(Environment.GetEnvironmentVariable("PERF_POSTGRES_CONNECTION")).Options,
             currentTenant: tenant, tenantExecutionContext: tenant);
         await db.Database.EnsureCreatedAsync();
+        await using var transaction = await db.Database.BeginTransactionAsync();
         if (!await db.Tenants.IgnoreQueryFilters().AnyAsync())
         {
             using (tenant.BeginSystemScope())
@@ -39,6 +40,11 @@ public sealed class DeliveryMapTests
                 var date = new DateTime(2026, 10, 26, 15, 0, 0, DateTimeKind.Utc);
                 db.Orders.Add(new Order { TenantId = 1, BranchId = 1, TakenById = 10, DeliveryManId = 10,
                     Type = OrderType.Delivery, Status = OrderStatus.OnTheWay, CreatedAt = date });
+                var now = DateTime.UtcNow.AddSeconds(-2);
+                db.DeliveryWorkSessions.Add(new DeliveryWorkSession { Id = 7, TenantId = 1, BranchId = 1, DeliverymanId = 10,
+                    StartedAt = now.AddHours(-2), AutoCloseAt = now.AddHours(2) });
+                db.DeliverymanLocations.Add(new DeliverymanLocation { TenantId = 1, DeliverymanId = 10, WorkSessionId = 7,
+                    Latitude = 3, RecordedAt = now, AccuracyMeters = 7.5 });
                 db.DeliverymanLocations.AddRange(
                     new DeliverymanLocation { TenantId = 1, DeliverymanId = 10, Latitude = 1, RecordedAt = date.AddMinutes(-1) },
                     new DeliverymanLocation { TenantId = 1, DeliverymanId = 10, Latitude = 2, RecordedAt = date });
@@ -48,6 +54,65 @@ public sealed class DeliveryMapTests
         var result = await Handler(db).Handle(new(1, new DateTime(2026, 10, 26)), default);
         Assert.Equal("on_the_way", Assert.Single(result.Orders.Items).Status);
         Assert.Equal(2, Assert.Single(result.Locations).Latitude);
+        var benchmarkDate = DateTime.UtcNow;
+        var query = new GetDeliveryMapQuery(1, benchmarkDate.AddHours(-5).Date, Live: true, LocationsOnly: true);
+        var live = await Handler(db).Handle(query, default);
+        var point = Assert.Single(live.Locations);
+        Assert.Equal(7.5, point.AccuracyMeters);
+        Assert.Equal(3, point.Latitude);
+        Assert.Empty(live.Orders.Items);
+        var handler = Handler(db);
+        for (int i = 0; i < 100; i++)
+            db.Orders.Add(new Order { TenantId = 1, BranchId = 1, TakenById = 10, DeliveryManId = 10,
+                Type = OrderType.Delivery, Status = OrderStatus.OnTheWay, CreatedAt = benchmarkDate });
+        await db.SaveChangesAsync();
+        foreach (var only in new[] { false, true })
+        {
+            var sample = query with { LocationsOnly = only };
+            var data = await handler.Handle(sample, default);
+            Assert.Equal(only ? 0 : 100, data.Orders.TotalCount);
+            var size = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(data).Length;
+            var times = new List<double>();
+            for (var i = 0; i < 30; i++)
+            {
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                var page = await handler.Handle(sample, default);
+                _ = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(page);
+                times.Add(watch.Elapsed.TotalMilliseconds);
+            }
+            times.Sort();
+            Console.WriteLine($"GRANULAR only={only} size={size} p50={times[14]:F2} p95={times[28]:F2}");
+        }
+    }
+
+    [Fact]
+    public async Task Live_map_requires_an_open_shift_but_no_order_and_excludes_previous_or_foreign_points()
+    {
+        await using var db = Database();
+        var now = DateTime.UtcNow;
+        foreach (var id in new[] { 1, 2, 3, 4 })
+        {
+            var branch = id == 4 ? 2 : 1;
+            db.Users.Add(new User { Id = id, TenantId = 1, BranchId = branch, Role = UserRole.Deliveryman, Active = true, Name = $"Driver {id}" });
+            db.DeliveryWorkSessions.Add(new DeliveryWorkSession { Id = id, TenantId = 1, BranchId = branch,
+                DeliverymanId = id, StartedAt = now.AddHours(-2), AutoCloseAt = id == 3 ? now.AddMinutes(-1) : now.AddHours(1),
+                EndedAt = id == 2 ? now.AddMinutes(-1) : null });
+            db.DeliverymanLocations.Add(new DeliverymanLocation { TenantId = 1, DeliverymanId = id, WorkSessionId = id,
+                Latitude = 1, RecordedAt = now.AddMinutes(-2), AccuracyMeters = 5 });
+        }
+        db.DeliverymanLocations.Add(new DeliverymanLocation { TenantId = 1, DeliverymanId = 1, WorkSessionId = 1,
+            Latitude = 2, RecordedAt = now.AddSeconds(-15), AccuracyMeters = 9 });
+        db.DeliverymanLocations.Add(new DeliverymanLocation { TenantId = 1, DeliverymanId = 1, WorkSessionId = 88,
+            Latitude = 3, RecordedAt = now });
+        await db.SaveChangesAsync();
+        var request = new GetDeliveryMapQuery(1, now, Live: true, LocationsOnly: true);
+        var result = await Handler(db).Handle(request, default);
+        var point = Assert.Single(result.Locations);
+        Assert.Equal("Driver 1", point.DeliverymanName);
+        Assert.Equal(2, point.Latitude);
+        Assert.Equal(9, point.AccuracyMeters);
+        Assert.Empty(result.Orders.Items);
+        await Assert.ThrowsAsync<BranchAccessDeniedException>(() => Handler(db).Handle(request with { BranchId = 2 }, default));
     }
 
     private static ApplicationDbContext Database()

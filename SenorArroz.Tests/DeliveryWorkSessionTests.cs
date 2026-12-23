@@ -143,7 +143,8 @@ public class DeliveryWorkSessionTests
 
         Assert.Equal(new DateTime(2026, 7, 21, 2, 0, 0, DateTimeKind.Utc), result.AutoCloseAt);
         Assert.Equal(DeliveryWorkSessionStatus.Active, result.Status);
-        Assert.Equal(300, result.Tracking.LightIntervalSeconds);
+        Assert.Equal(15, result.Tracking.LightIntervalSeconds);
+        Assert.Equal(15, result.Tracking.ActiveIntervalSeconds);
         Assert.Single(db.DeliveryWorkSessions);
         signal.Verify(x => x.Pulse(), Times.Once);
     }
@@ -241,6 +242,7 @@ public class DeliveryWorkSessionTests
             Latitude = 4.60971m,
             Longitude = -74.08175m,
             RecordedAt = now,
+            AccuracyMeters = 6.5,
             InternetAvailable = internetAvailable,
         }, default);
 
@@ -248,12 +250,12 @@ public class DeliveryWorkSessionTests
         Assert.Equal(10, point.WorkSessionId);
         Assert.Null(point.DeliveryRouteId);
         Assert.NotNull(point.ClientPointId);
-        Assert.Equal(DeliveryTrackingMode.Light, point.TrackingMode);
+        Assert.Equal(DeliveryTrackingMode.ActiveDelivery, point.TrackingMode);
         Assert.Equal(internetAvailable, point.InternetAvailable);
         Assert.True(point.GpsEnabled);
         Assert.Equal(now, point.SyncedAt);
         notifications.Verify(x => x.NotifyDeliverymanLocation(
-            7, 1, null, 4.60971, -74.08175, now), Times.Once);
+            7, 1, null, 4.60971, -74.08175, now, 6.5), Times.Once);
     }
 
     [Fact]
@@ -428,7 +430,7 @@ public class DeliveryWorkSessionTests
         Assert.Equal(capturedAt, point.RecordedAt);
         Assert.Equal(now, point.SyncedAt);
         notifications.Verify(x => x.NotifyDeliverymanLocation(
-            7, 1, 20, 4.60971, -74.08175, capturedAt), Times.Once);
+            7, 1, 20, 4.60971, -74.08175, capturedAt, It.IsAny<double?>()), Times.Never);
         autoCompletion.Verify(x => x.EvaluateLocationAsync(
             It.Is<DeliverymanLocation>(location => location.ClientPointId == pointId),
             It.IsAny<CancellationToken>()), Times.Never);
