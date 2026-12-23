@@ -1,5 +1,14 @@
 # Señor Arroz Backend - Project Map
 
+## Google Contacts
+
+`GoogleContactsWorker` exporta clientes activos de una empresa a una cuenta de Google. La tarea comienza a las 03:00 de Colombia o al recuperar el servicio. Compara todos los celulares activos de `CustomerPhone` con todas las páginas de la agenda. Si alguno coincide, conserva el contacto de Google intacto. Para contactos nuevos envía nombre, celulares y la etiqueta del barrio de la dirección principal cuando existe. Nunca importa contactos ni actualiza o elimina registros de Google.
+
+1. Aplicar `add_google_contacts_export.sql`. Habilitar People API y configurar un cliente OAuth de escritorio en Google Cloud. En modo de prueba externo, el acceso a contactos expira a los siete días.
+2. Ejecutar `scripts/Connect-GoogleContacts.ps1` con PowerShell 7 en Windows, indicando `-ClientJson` y `-Account`. Abrir el enlace generado y autorizar la cuenta del restaurante. El script valida el correo y guarda las variables cifradas con DPAPI fuera del repositorio.
+3. Configurar como secretos de la API los valores de `GoogleContacts__Account`, `GoogleContacts__ClientId`, `GoogleContacts__ClientSecret` y `GoogleContacts__RefreshToken`. Indicar `GoogleContacts__TenantId` y activar `GoogleContacts__Enabled`. La simulación inicial se ejecuta al arrancar con `GoogleContacts__DryRun=true` y solo guarda totales en `google_contacts_run`.
+4. Revisar la simulación antes de habilitar las altas con `GoogleContacts__DryRun=false`. Ajustar `GoogleContacts__DailyLimit` según el volumen real. El valor inicial es 100 altas diarias. Para suspender la tarea, desactivar `GoogleContacts__Enabled`.
+
 Este mapa existe para que Codex encuentre rápido dónde modificar sin escanear todo el repositorio.
 
 ## Modelo de clientes vigente durante la transición
