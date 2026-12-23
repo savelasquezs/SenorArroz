@@ -36,6 +36,14 @@ public sealed class CrossBranchOrderContextTests(ITestOutputHelper output)
                     PosCopyEtaMinMinutes = 42, PosCopyEtaRangeMinutes = 12
                 },
                 new Branch { Id = 3, TenantId = 2, Name = "Other tenant", Address = "Test 3" });
+            db.BranchBusinessHours.AddRange(
+                new BranchBusinessHour { TenantId = 1, BranchId = 1, DayOfWeek = DayOfWeek.Monday, IsClosed = true },
+                new BranchBusinessHour
+                {
+                    TenantId = 1, BranchId = 2, DayOfWeek = DayOfWeek.Monday,
+                    OpenTime = new TimeOnly(10, 30), CloseTime = new TimeOnly(19, 0)
+                },
+                new BranchBusinessHour { TenantId = 1, BranchId = 2, DayOfWeek = DayOfWeek.Tuesday, IsClosed = true, DisplayOrder = 1 });
             db.Users.Add(new User
             {
                 Id = 201, TenantId = 1, BranchId = 2, Name = "Private test user",
@@ -64,6 +72,14 @@ public sealed class CrossBranchOrderContextTests(ITestOutputHelper output)
         Assert.Equal((6.25m, -75.56m), (dto.Latitude, dto.Longitude));
         Assert.Equal((4200, 42, 12), (dto.MaxFreeDeliveryDiscount,
             dto.PosCopyEtaMinMinutes, dto.PosCopyEtaRangeMinutes));
+        Assert.Collection(dto.BusinessHours!,
+            monday =>
+            {
+                Assert.Equal((2, DayOfWeek.Monday, false), (monday.BranchId, monday.DayOfWeek, monday.IsClosed));
+                Assert.Equal(new TimeOnly(10, 30), monday.OpenTime);
+                Assert.Equal(new TimeOnly(19, 0), monday.CloseTime);
+            },
+            tuesday => Assert.Equal((2, DayOfWeek.Tuesday, true), (tuesday.BranchId, tuesday.DayOfWeek, tuesday.IsClosed)));
         Assert.Empty(dto.Users);
         Assert.Empty(dto.Neighborhoods);
         Assert.Null(dto.PrintSettings);
@@ -84,7 +100,9 @@ public sealed class CrossBranchOrderContextTests(ITestOutputHelper output)
         using (tenant.BeginTenantScope(2))
         {
             Assert.Null(await handler.Handle(new GetBranchOrderContextQuery(2), CancellationToken.None));
-            Assert.Equal(3, (await handler.Handle(new GetBranchOrderContextQuery(3), CancellationToken.None))?.Id);
+            var other = await handler.Handle(new GetBranchOrderContextQuery(3), CancellationToken.None);
+            Assert.Equal(3, other?.Id);
+            Assert.Empty(other!.BusinessHours!);
         }
     }
 
@@ -132,9 +150,12 @@ public sealed class CrossBranchOrderContextTests(ITestOutputHelper output)
         Assert.Single(queries.Reads);
         var sql = queries.Reads[0];
         Assert.Contains("SELECT", sql, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("JOIN", sql, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("Users", sql, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("Neighborhoods", sql, StringComparison.OrdinalIgnoreCase);
+        Assert.Collection(dto.BusinessHours!,
+            monday => Assert.Equal(new TimeOnly(10, 30), monday.OpenTime),
+            tuesday => Assert.True(tuesday.IsClosed));
+        Assert.Contains("branch_business_hour", sql, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("\"user\"", sql, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("neighborhood", sql, StringComparison.OrdinalIgnoreCase);
 
         queries.Reads.Clear();
         Assert.Null(await new GetBranchOrderContextHandler(db)

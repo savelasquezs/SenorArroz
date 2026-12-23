@@ -1,3 +1,4 @@
+using SenorArroz.Application.Common.Interfaces;
 using SenorArroz.Application.Features.BranchPrintSettings.DTOs;
 
 namespace SenorArroz.Application.Features.Branches.DTOs;
@@ -23,6 +24,7 @@ public class BranchDto
 
     /// <summary>Minutos adicionales al mínimo para el tope (p. ej. 30+15 → 30-45 min).</summary>
     public int PosCopyEtaRangeMinutes { get; set; } = 15;
+    public IReadOnlyList<BranchBusinessHourDto>? BusinessHours { get; set; }
 
     public TimeOnly DeliveryTrackingAutoCloseTime { get; set; } = new(21, 0);
     public int DeliveryTrackingLightIntervalSeconds { get; set; } = 300;
