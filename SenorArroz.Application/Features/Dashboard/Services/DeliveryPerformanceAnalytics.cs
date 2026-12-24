@@ -275,10 +275,7 @@ public static class DeliveryPerformanceAnalytics
                 scopedRoutes.Where(x => RouteActivityTime(x.Route) <= previousTo).ToList(), scopedPending.Where(x => x.OnTheWayAt <= previousTo).ToList()),
             DriverOptions = options,
             Labels = buckets.Labels.ToList(),
-            Evolution = Enumerable.Range(0, buckets.Count).Select(i => Summarize<DashboardDeliveryPerformanceSummaryDto>(
-                currentOrders.Where(x => buckets.GetBucketIndex(x.DeliveredAt) == i).ToList(),
-                currentRoutes.Where(x => buckets.GetBucketIndex(RouteActivityTime(x.Route)) == i).ToList(),
-                currentPending.Where(x => buckets.GetBucketIndex(x.OnTheWayAt) == i).ToList())).ToList(),
+            Evolution = BuildEvolution(buckets, currentOrders, currentRoutes, currentPending),
             RecentRoutes = currentRoutes.OrderByDescending(x => RouteActivityTime(x.Route)).Take(80).Select(x =>
             {
                 var timing = RouteTiming(x.Route);
@@ -309,10 +306,7 @@ public static class DeliveryPerformanceAnalytics
             var teamRoutes = routes.Where(x => x.Route.DeliverymanId != driverId && RouteActivityTime(x.Route) >= from
                 && IncludesDay(RouteActivityTime(x.Route), excludeWednesdays)).ToList();
             result.Team = Summarize<DashboardDeliveryPerformanceSummaryDto>(teamOrders, teamRoutes, teamPending);
-            result.TeamEvolution = Enumerable.Range(0, buckets.Count).Select(i => Summarize<DashboardDeliveryPerformanceSummaryDto>(
-                teamOrders.Where(x => buckets.GetBucketIndex(x.DeliveredAt) == i).ToList(),
-                teamRoutes.Where(x => buckets.GetBucketIndex(RouteActivityTime(x.Route)) == i).ToList(),
-                teamPending.Where(x => buckets.GetBucketIndex(x.OnTheWayAt) == i).ToList())).ToList();
+            result.TeamEvolution = BuildEvolution(buckets, teamOrders, teamRoutes, teamPending);
         }
         foreach (var option in options.Where(x => !driverId.HasValue || x.Id == driverId))
         {
@@ -324,6 +318,18 @@ public static class DeliveryPerformanceAnalytics
         result.Drivers = result.Drivers.OrderByDescending(x => x.DeliveredCount).ToList();
         return result;
     }
+    private static List<DashboardDeliveryPerformanceSummaryDto> BuildEvolution(
+        DashboardDeliveryTimeBuckets buckets, IReadOnlyList<OrderSample> orders,
+        IReadOnlyList<RouteSample> routes, IReadOnlyList<PendingOrderSample> pending)
+    {
+        if (buckets.Count == 0) return [];
+        var ordersByBucket = orders.ToLookup(x => buckets.GetBucketIndex(x.DeliveredAt));
+        var routesByBucket = routes.ToLookup(x => buckets.GetBucketIndex(RouteActivityTime(x.Route)));
+        var pendingByBucket = pending.ToLookup(x => buckets.GetBucketIndex(x.OnTheWayAt));
+        return Enumerable.Range(0, buckets.Count).Select(i => Summarize<DashboardDeliveryPerformanceSummaryDto>(
+            ordersByBucket[i].ToList(), routesByBucket[i].ToList(), pendingByBucket[i].ToList())).ToList();
+    }
+
     private static double Round(double value) => Math.Round(value, 2);
     private static double? Ratio(double minutes, double km) => km > 0 ? Round(minutes / km) : null;
     private static double? Average(List<double> values) => values.Count > 0 ? Round(values.Average()) : null;
