@@ -106,7 +106,7 @@ Versión inicial: 2026-10-12. [Inventario y normas](README.md) · [Plantilla de 
 | M21-F03 | Liquidación y desbloqueo | Pendiente | — | — | — | — |
 | M21-F04 | Consulta de recaudos y entregas | Pendiente | — | — | — | — |
 | M22-F01 | Historial filtrado por fecha | Pendiente | — | — | — | — |
-| M22-F02 | Dashboard métricas Flutter | Pendiente | — | — | — | — |
+| M22-F02 | Dashboard métricas Flutter | Bloqueado | 2026-12-20 | [Informe](reviews/2026-12-20-M22-F02.md) | [API #264](https://github.com/savelasquezs/SenorArroz/pull/264) | LIMIT 80 en historial normal; 500/500 equivalencias SQLite sintéticas; 3 xUnit y CI pendientes; sin migración ni medición productiva. |
 | M22-F03 | Ganancias, fees y tiempos | Pendiente | — | — | — | — |
 | M23-F01 | Listado y edición bancos | Pendiente | — | — | — | — |
 | M23-F02 | Configuración de aplicaciones | Pendiente | — | — | — | — |
