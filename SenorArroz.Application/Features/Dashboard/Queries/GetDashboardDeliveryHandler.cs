@@ -4,6 +4,7 @@ using SenorArroz.Application.Common.Helpers;
 using SenorArroz.Application.Common.Interfaces;
 using SenorArroz.Application.Features.Dashboard.DTOs;
 using SenorArroz.Application.Features.Dashboard.Services;
+using SenorArroz.Domain.Entities;
 using SenorArroz.Domain.Enums;
 using SenorArroz.Domain.Interfaces.Repositories;
 
@@ -102,22 +103,7 @@ public class GetDashboardDeliveryHandler : IRequestHandler<GetDashboardDeliveryQ
         var buckets = DashboardDeliveryTimeBuckets.Create(from, to, request.ExcludeWednesdays);
         var routeAgg = DeliveryRouteDashboardAggregator.Build(routeRows, buckets);
 
-        var recentRoutes = await routeBase
-            .OrderByDescending(r => r.CompletedAtUtc)
-            .Select(r => new DashboardDeliveryRouteHistoryItemDto
-            {
-                Id = r.Id,
-                DeliverymanId = r.DeliverymanId,
-                DeliverymanName = r.Deliveryman.Name ?? "",
-                CompletedAtUtc = r.CompletedAtUtc,
-                ActualDurationSeconds = r.ActualDurationSeconds,
-                MetaDurationSeconds = r.MetaDurationSeconds,
-                MetSla = r.MetSla,
-                VarianceSeconds = r.ActualDurationSeconds != null && r.MetaDurationSeconds != null
-                    ? r.ActualDurationSeconds - r.MetaDurationSeconds
-                    : null,
-                TotalDistanceMeters = (r.PlannedDistanceMeters ?? 0) + (r.ReturnToBranchMeters ?? 0),
-            })
+        var recentRoutes = await BuildRecentRoutesQuery(routeBase, request.ExcludeWednesdays)
             .ToListAsync(cancellationToken);
 
         var routeMetricsDto = new DashboardDeliveryRouteMetricsDto
@@ -168,6 +154,30 @@ public class GetDashboardDeliveryHandler : IRequestHandler<GetDashboardDeliveryQ
             PeriodFeeToSalesPercent = agg.PeriodFeeToSalesPercent,
             RouteMetrics = routeMetricsDto,
         };
+    }
+
+    // For the normal (including Wednesdays) request, enforce the DTO cap in SQL.
+    // The Wednesday-excluding path retains the existing Colombia-time filter before Take.
+    internal static IQueryable<DashboardDeliveryRouteHistoryItemDto> BuildRecentRoutesQuery(
+        IQueryable<DeliveryRoute> routeBase, bool excludeWednesdays)
+    {
+        var ordered = routeBase.OrderByDescending(r => r.CompletedAtUtc).ThenByDescending(r => r.Id);
+        var selected = excludeWednesdays ? ordered.AsQueryable() : ordered.Take(80);
+        return selected
+            .Select(r => new DashboardDeliveryRouteHistoryItemDto
+            {
+                Id = r.Id,
+                DeliverymanId = r.DeliverymanId,
+                DeliverymanName = r.Deliveryman.Name ?? "",
+                CompletedAtUtc = r.CompletedAtUtc,
+                ActualDurationSeconds = r.ActualDurationSeconds,
+                MetaDurationSeconds = r.MetaDurationSeconds,
+                MetSla = r.MetSla,
+                VarianceSeconds = r.ActualDurationSeconds != null && r.MetaDurationSeconds != null
+                    ? r.ActualDurationSeconds - r.MetaDurationSeconds
+                    : null,
+                TotalDistanceMeters = (r.PlannedDistanceMeters ?? 0) + (r.ReturnToBranchMeters ?? 0),
+            });
     }
 
     private int? ResolveBranchFilter(int? requestedBranchId)
