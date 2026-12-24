@@ -51,9 +51,9 @@ public class GetBankDetailHandler : IRequestHandler<GetBankDetailQuery, BankDeta
         // Add detailed statistics
         bankDetailDto.TotalApps = await _bankRepository.GetTotalAppsAsync(bank.Id, cancellationToken);
         bankDetailDto.ActiveApps = await _bankRepository.GetActiveAppsAsync(bank.Id, cancellationToken);
-        bankDetailDto.TotalBankPayments = await _bankRepository.GetTotalBankPaymentsAsync(bank.Id, cancellationToken);
-        bankDetailDto.TotalExpenseBankPayments = await _bankRepository.GetTotalExpenseBankPaymentsAsync(bank.Id, cancellationToken);
         bankDetailDto.BalanceBreakdown = await _bankLedgerService.GetRunningBalanceBreakdownAsync(bank.Id, cancellationToken);
+        bankDetailDto.TotalBankPayments = bankDetailDto.BalanceBreakdown.BankPaymentsIn;
+        bankDetailDto.TotalExpenseBankPayments = bankDetailDto.BalanceBreakdown.ExpenseBankPaymentsOut;
         bankDetailDto.CurrentBalance = bankDetailDto.BalanceBreakdown.NetBalance;
 
         return bankDetailDto;
