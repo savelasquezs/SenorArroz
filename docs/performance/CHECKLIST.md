@@ -110,7 +110,7 @@ Versión inicial: 2026-10-12. [Inventario y normas](README.md) · [Plantilla de 
 | M22-F03 | Ganancias, fees y tiempos | Pendiente | — | — | — | — |
 | M23-F01 | Listado y edición bancos | Pendiente | — | — | — | — |
 | M23-F02 | Configuración de aplicaciones | Pendiente | — | — | — | — |
-| M23-F03 | Consulta de saldos y movimientos | Pendiente | — | — | — | — |
+| M23-F03 | Consulta de saldos y movimientos | Bloqueado | 2026-12-24 | [Informe](reviews/2026-12-24-M23-F03.md) | [API #276](https://github.com/savelasquezs/SenorArroz/pull/276) | Detalle 8 → 6 SUM por inspección; tres casos xUnit añadidos, ejecución y PostgreSQL/RLS pendientes; sin SQL. |
 | M24-F01 | Registrar y editar pago bancario | Pendiente | — | — | — | — |
 | M24-F02 | Verificar/desverificar transferencias | Pendiente | — | — | — | — |
 | M24-F03 | Pagos apps y liquidaciones | Pendiente | — | — | — | — |
