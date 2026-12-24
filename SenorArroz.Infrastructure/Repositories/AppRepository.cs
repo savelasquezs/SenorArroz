@@ -137,6 +137,25 @@ public class AppRepository : IAppRepository
             (!excludeId.HasValue || a.Id != excludeId.Value), cancellationToken);
     }
 
+    public async Task<(decimal Total, decimal Unsettled, int TotalCount, int UnsettledCount)> GetPaymentStatsAsync(
+        int appId, CancellationToken cancellationToken = default)
+    {
+        var stats = await _context.AppPayments
+            .Where(ap => ap.AppId == appId)
+            .GroupBy(ap => ap.AppId)
+            .Select(g => new
+            {
+                Total = g.Sum(ap => ap.Amount),
+                Unsettled = g.Sum(ap => !ap.IsSetted && !ap.IsReversed ? ap.Amount : 0m),
+                TotalCount = g.Count(),
+                UnsettledCount = g.Count(ap => !ap.IsSetted && !ap.IsReversed)
+            })
+            .SingleOrDefaultAsync(cancellationToken);
+
+        return stats is null ? (0m, 0m, 0, 0) :
+            (stats.Total, stats.Unsettled, stats.TotalCount, stats.UnsettledCount);
+    }
+
     public async Task<decimal> GetTotalAppPaymentsAsync(int appId, CancellationToken cancellationToken = default)
     {
         return await _context.AppPayments
