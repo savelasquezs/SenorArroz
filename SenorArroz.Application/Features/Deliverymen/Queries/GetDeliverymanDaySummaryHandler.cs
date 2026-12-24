@@ -98,37 +98,8 @@ public class GetDeliverymanDaySummaryHandler : IRequestHandler<GetDeliverymanDay
         var cycleOrders = DeliverymanSettlementCycleHelper.FilterOrdersForCycle(
             orders, fromDate, toDate, lastLiquidationAtUtc, useSettlementCycle);
 
-        var onTheWayDelivery = await _orderRepository.SearchOrdersAsync(
-            searchTerm: null,
-            branchId: branchId,
-            customerId: null,
-            deliveryManId: request.DeliverymanId,
-            status: OrderStatus.OnTheWay,
-            type: OrderType.Delivery,
-            fromDate: null,
-            toDate: null,
-            minAmount: null,
-            maxAmount: null,
-            page: 1,
-            pageSize: 1,
-            sortBy: "CreatedAt",
-            sortOrder: "desc");
-        var onTheWayOnsite = await _orderRepository.SearchOrdersAsync(
-            searchTerm: null,
-            branchId: branchId,
-            customerId: null,
-            deliveryManId: request.DeliverymanId,
-            status: OrderStatus.OnTheWay,
-            type: OrderType.Onsite,
-            fromDate: null,
-            toDate: null,
-            minAmount: null,
-            maxAmount: null,
-            page: 1,
-            pageSize: 1,
-            sortBy: "CreatedAt",
-            sortOrder: "desc");
-        var onTheWayTotalCount = onTheWayDelivery.TotalCount + onTheWayOnsite.TotalCount;
+        var onTheWayTotalCount = await DeliverymanOnTheWayOrdersQuery.CountAsync(
+            _db.Orders, branchId, request.DeliverymanId, cancellationToken);
 
         // 3. Total de abonos del ciclo (o del rango si es multi-día)
         var totalAdvances = await _advanceRepository.GetTotalAdvancesForSettlementCycleAsync(
