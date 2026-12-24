@@ -102,7 +102,7 @@ Versión inicial: 2026-10-12. [Inventario y normas](README.md) · [Plantilla de 
 | M20-F04 | Alertas y resolución | Pendiente | — | — | — | — |
 | M20-F05 | Incidentes/evidencias/revisión | Pendiente | — | — | — | — |
 | M21-F01 | Resumen diario de domiciliarios | Pendiente | — | — | — | — |
-| M21-F02 | Registrar/modificar anticipos | Pendiente | — | — | — | — |
+| M21-F02 | Registrar/modificar anticipos | Bloqueado | 2026-12-16 | [Informe](reviews/2026-12-16-M21-F02.md) | [Vue #152](https://github.com/savelasquezs/senorArrozFront/pull/152) | Guard de reentrada POS; modelo JS 2→1; Vitest/build y validación financiera pendientes; sin SQL. |
 | M21-F03 | Liquidación y desbloqueo | Pendiente | — | — | — | — |
 | M21-F04 | Consulta de recaudos y entregas | Pendiente | — | — | — | — |
 | M22-F01 | Historial filtrado por fecha | Pendiente | — | — | — | — |
