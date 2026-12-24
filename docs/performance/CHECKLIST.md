@@ -104,7 +104,7 @@ Versión inicial: 2026-10-12. [Inventario y normas](README.md) · [Plantilla de 
 | M21-F01 | Resumen diario de domiciliarios | Pendiente | — | — | — | — |
 | M21-F02 | Registrar/modificar anticipos | Pendiente | — | — | — | — |
 | M21-F03 | Liquidación y desbloqueo | Pendiente | — | — | — | — |
-| M21-F04 | Consulta de recaudos y entregas | Pendiente | — | — | — | — |
+| M21-F04 | Consulta de recaudos y entregas | Bloqueado | 2026-12-18 | [Informe](reviews/2026-12-18-M21-F04.md) | [API #257](https://github.com/savelasquezs/SenorArroz/pull/257) | Dos búsquedas paginadas → un COUNT EF; SQLite sintético 500/500; xUnit, Npgsql/RLS y staging pendientes; sin SQL. |
 | M22-F01 | Historial filtrado por fecha | Pendiente | — | — | — | — |
 | M22-F02 | Dashboard métricas Flutter | Pendiente | — | — | — | — |
 | M22-F03 | Ganancias, fees y tiempos | Pendiente | — | — | — | — |
