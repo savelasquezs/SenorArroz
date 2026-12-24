@@ -141,6 +141,9 @@ public class GetDailyOverviewHandler : IRequestHandler<GetDailyOverviewQuery, Da
             .Select(a => _mapper.Map<DeliverymanAdvanceDto>(a))
             .ToList();
 
+        // Indexar una sola vez: cada tarjeta recorre únicamente sus propios abonos.
+        var advancesByDeliveryman = advancesResult.Items.ToLookup(a => a.DeliverymanId);
+
         // 5. Construir stats por domiciliario activo; la lista visible filtra por Delivered en período u OnTheWay (ver más abajo).
         var deliverymenStats = new List<DeliverymanDayStatsDto>();
         foreach (var dm in deliverymen)
@@ -155,8 +158,7 @@ public class GetDailyOverviewHandler : IRequestHandler<GetDailyOverviewQuery, Da
             var orders = DeliverymanSettlementCycleHelper.FilterOrdersForCycle(
                 rawOrders, fromDate, toDate, lastLiq, isSingleCalendarDay);
 
-            var totalAdvances = advancesResult.Items
-                .Where(a => a.DeliverymanId == dm.Id)
+            var totalAdvances = advancesByDeliveryman[dm.Id]
                 .Where(a => DeliverymanSettlementCycleHelper.IsAdvanceInSettlementCycle(
                     a.CreatedAt, fromDate, toDate, lastLiq, isSingleCalendarDay))
                 .Sum(a => a.Amount);
