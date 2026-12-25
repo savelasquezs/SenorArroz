@@ -111,7 +111,7 @@ Versión inicial: 2026-10-12. [Inventario y normas](README.md) · [Plantilla de 
 | M23-F01 | Listado y edición bancos | Pendiente | — | — | — | — |
 | M23-F02 | Configuración de aplicaciones | Pendiente | — | — | — | — |
 | M23-F03 | Consulta de saldos y movimientos | Pendiente | — | — | — | — |
-| M24-F01 | Registrar y editar pago bancario | Bloqueado | 2026-12-25 | [Informe](reviews/2026-12-25-M24-F01.md) | [Vue #159](https://github.com/savelasquezs/senorArrozFront/pull/159) | PR borrador; exclusión de POST/PUT superpuestos en el mismo selector, dos regresiones Vitest añadidas; CI y pruebas de interacción pendientes. Sin migración ni métricas productivas. |
+| M24-F01 | Registrar y editar pago bancario | Bloqueado | 2026-12-25 | [Informe](reviews/2026-12-25-M24-F01.md) | [Vue #159](https://github.com/savelasquezs/senorArrozFront/pull/159) | PR borrador; exclusión de POST/PUT superpuestos en el mismo selector, CI build/typecheck y 187 archivos de pruebas aprobados, 1390 pruebas aprobadas; 2/2 nuevas regresiones aprobadas; pruebas de interacción en staging pendientes. Sin migración ni métricas productivas. |
 | M24-F02 | Verificar/desverificar transferencias | Pendiente | — | — | — | — |
 | M24-F03 | Pagos apps y liquidaciones | Pendiente | — | — | — | — |
 | M24-F04 | Efectivo en tienda | Pendiente | — | — | — | — |
