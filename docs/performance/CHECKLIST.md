@@ -100,7 +100,7 @@ Versión inicial: 2026-10-12. [Inventario y normas](README.md) · [Plantilla de 
 | M20-F02 | Playback y puntos históricos | Pendiente | — | — | — | — |
 | M20-F03 | Detección de permanencia | Pendiente | — | — | — | — |
 | M20-F04 | Alertas y resolución | Pendiente | — | — | — | — |
-| M20-F05 | Incidentes/evidencias/revisión | Pendiente | — | — | — | — |
+| M20-F05 | Incidentes/evidencias/revisión | Bloqueado | 2026-12-14 | [Informe](reviews/2026-12-14-M20-F05.md) | [API #235](https://github.com/savelasquezs/SenorArroz/pull/235) | Última evidencia por fuente; 500/500 equivalencias SQLite aislado; CI, EF/Npgsql y plan pendientes. Sin migración. |
 | M21-F01 | Resumen diario de domiciliarios | Pendiente | — | — | — | — |
 | M21-F02 | Registrar/modificar anticipos | Pendiente | — | — | — | — |
 | M21-F03 | Liquidación y desbloqueo | Pendiente | — | — | — | — |
