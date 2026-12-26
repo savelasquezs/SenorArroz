@@ -58,6 +58,30 @@ public class DeliveryStayDetectionTests
         Assert.Empty(DeliveryStayDetectionService.Detect(points, 10, 50));
     }
 
+    [Theory]
+    [InlineData(false, 11)]
+    [InlineData(true, 10)]
+    public void Detect_RadiusUsesOnlyAdmittedPointsAndPreservesEvidence(bool withOutlier, int expectedInliers)
+    {
+        var points = Enumerable.Range(0, 11)
+            .Select(i => Point(i + 1, i,
+                i == 0 ? -0.00003m : i == 9 ? 0.00005m : i == 5 && withOutlier ? 0.001m : 0m,
+                0m, accuracy: i == 5 ? 16 : 8))
+            .ToArray();
+
+        var stay = Assert.Single(DeliveryStayDetectionService.Detect(points, 10, 20));
+
+        Assert.Equal(1, stay.FirstLocationId);
+        Assert.Equal(11, stay.LastLocationId);
+        Assert.Equal(600, stay.DurationSeconds);
+        Assert.Equal(11, stay.PointCount); // All readings are valid; one may be a spatial outlier.
+        Assert.Equal(0m, stay.CenterLatitude);
+        Assert.Equal(0m, stay.CenterLongitude);
+        Assert.Equal(8d + (withOutlier ? 0d : 8d / expectedInliers), stay.AverageAccuracyMeters, 10);
+        Assert.Equal(SenorArroz.Application.Common.Helpers.GeoHelper.HaversineDistanceMeters(
+            0, 0, 0.00005, 0), stay.RadiusMeters, 10);
+    }
+
     [Fact]
     public async Task ProcessPendingSessions_SkipsActiveAndReconcilesLateClosedPoints()
     {
