@@ -142,6 +142,7 @@ public static class ApiHost
         builder.Services.AddSingleton<BankReconciliationRealtime>();
         builder.Services.AddHostedService<BankReconciliationWorker>();
         builder.Services.AddMemoryCache();
+        builder.Services.AddSingleton<SenorArroz.API.Services.WhatsAppFlowImageCache>();
         builder.Services.AddSingleton<StorefrontQuoteConcurrencyGate>();
         var storefrontKeyId = builder.Configuration["Storefront:KeyId"];
         var storefrontKeyHash = builder.Configuration["Storefront:KeyHash"];
