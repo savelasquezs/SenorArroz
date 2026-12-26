@@ -93,7 +93,7 @@ Versión inicial: 2026-10-12. [Inventario y normas](README.md) · [Plantilla de 
 | M18-F04 | Reimprimir y consultar detalle | Pendiente | — | — | — | — |
 | M19-F01 | Inicio/cierre jornada | Pendiente | — | — | — | — |
 | M19-F02 | Scheduler GPS activo e inactivo | Pendiente | — | — | — | — |
-| M19-F03 | Validación y envío de ubicación | Pendiente | — | — | — | — |
+| M19-F03 | Validación y envío de ubicación | Bloqueado | 2026-12-08 | [Informe](reviews/2026-12-08-M19-F03.md) | [API #208](https://github.com/savelasquezs/SenorArroz/pull/208) | Unificar validación y lectura de ruta explícita (2→1 consultas en ese bloque); CI/QA pendientes, sin métricas productivas ni SQL. |
 | M19-F04 | Cola offline, reintentos y sincronización | Pendiente | — | — | — | — |
 | M19-F05 | Eventos dispositivo y permisos | Pendiente | — | — | — | — |
 | M20-F01 | Consultar última ubicación | Pendiente | — | — | — | — |
