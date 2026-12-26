@@ -154,16 +154,18 @@ public sealed class EmployeeLeaveTests
     }
 
     [Fact]
-    public async Task DecisionRequiresReasonCurrentPasswordAndFreshVersionAndNotifiesWorker()
+    public async Task ApprovalNeedsNoCommentButChecksPasswordAndVersionAndNotifiesWorker()
     {
         await using var db = Db(); var user = Person(1); var admin = Person(2, UserRole.Admin); await Seed(db, user, admin);
         var publicId = await Commands(db, user).Handle(new SaveEmployeeLeaveCommand(null, Input()), default);
         var action = Approve(); action.Password = "wrong";
         await Assert.ThrowsAsync<BusinessException>(() => Commands(db, admin).Handle(new ChangeEmployeeLeaveCommand(publicId, "decision", action), default));
-        action = Approve(); action.Reason = "  ";
+        action = Approve(); action.Status = "denied"; action.Reason = "  ";
         await Assert.ThrowsAsync<BusinessException>(() => Commands(db, admin).Handle(new ChangeEmployeeLeaveCommand(publicId, "decision", action), default));
-        await Commands(db, admin).Handle(new ChangeEmployeeLeaveCommand(publicId, "decision", Approve()), default);
+        action = Approve(); action.Reason = "";
+        await Commands(db, admin).Handle(new ChangeEmployeeLeaveCommand(publicId, "decision", action), default);
         var leave = await db.EmployeeLeaveRequests.SingleAsync();
+        Assert.Equal("Permiso aceptado.", leave.DecisionReason);
         Assert.Equal("approved", leave.Status); Assert.Equal(2, leave.Version); Assert.Equal(2, leave.DecidedByUserId);
         Assert.Equal(1, leave.LastReadVersion);
         Assert.Equal(3, await db.EmailOutboxMessages.CountAsync());

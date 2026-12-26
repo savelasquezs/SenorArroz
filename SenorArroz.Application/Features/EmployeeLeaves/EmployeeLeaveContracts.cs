@@ -53,6 +53,7 @@ public sealed class EmployeeLeaveAction
     public DateTime? SupportDueAt { get; set; }
     public string? SupportStatus { get; set; }
     public int? AttachmentId { get; set; }
+    public int[] AcceptedAttachmentIds { get; set; } = [];
     public bool VerifyReturn { get; set; }
 }
 public class EmployeeLeaveNewFile
