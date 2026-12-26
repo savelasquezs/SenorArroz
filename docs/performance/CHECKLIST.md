@@ -85,7 +85,7 @@ Versión inicial: 2026-10-12. [Inventario y normas](README.md) · [Plantilla de 
 | M16-F03 | Recalcular y reclamar rutas | Pendiente | — | — | — | — |
 | M16-F04 | Google Routes y OR-Tools | Pendiente | — | — | — | — |
 | M17-F01 | Cargar disponibles Flutter | Pendiente | — | — | — | — |
-| M17-F02 | Cargar sugerencias y próximos | Pendiente | — | — | — | — |
+| M17-F02 | Cargar sugerencias y próximos | Bloqueado | 2026-12-02 | [Informe](reviews/2026-12-02-M17-F02.md) | [Flutter #23](https://github.com/savelasquezs/delivery_app/pull/23) | PR borrador; 5 escenarios nuevos, CI y QA de reconexión pendientes. Sin SQL ni métricas productivas. |
 | M17-F03 | Autoasignación y bloqueo concurrente | Pendiente | — | — | — | — |
 | M18-F01 | Cargar y refrescar ruta activa | Pendiente | — | — | — | — |
 | M18-F02 | Cambiar estado entregas | Pendiente | — | — | — | — |
