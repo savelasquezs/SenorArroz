@@ -80,7 +80,7 @@ Versión inicial: 2026-10-12. [Inventario y normas](README.md) · [Plantilla de 
 | M15-F02 | Asignar y desasignar domiciliario | Pendiente | — | — | — | — |
 | M15-F03 | Tablero y filtro de asignados | Pendiente | — | — | — | — |
 | M15-F04 | Seguimiento de entrega | Pendiente | — | — | — | — |
-| M16-F01 | Solicitar plan de rutas | Pendiente | — | — | — | — |
+| M16-F01 | Solicitar plan de rutas | Bloqueado | 2026-11-29 | [Informe](reviews/2026-11-29-M16-F01.md) | [PR API #186](https://github.com/savelasquezs/SenorArroz/pull/186) | Filtrar plan vencido/huella distinta antes de cargar grafo; CI PostgreSQL y QA pendientes; sin SQL. |
 | M16-F02 | Previsualizar propuestas | Pendiente | — | — | — | — |
 | M16-F03 | Recalcular y reclamar rutas | Pendiente | — | — | — | — |
 | M16-F04 | Google Routes y OR-Tools | Pendiente | — | — | — | — |
