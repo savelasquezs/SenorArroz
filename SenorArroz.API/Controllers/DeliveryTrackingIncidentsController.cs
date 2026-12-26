@@ -106,23 +106,37 @@ public class DeliveryTrackingIncidentsController : ControllerBase
         var names = await LoadNamesAsync(incidents.Select(x => x.DeliverymanId), cancellationToken);
         var branches = await LoadBranchNamesAsync(incidents.Select(x => x.BranchId), cancellationToken);
         var incidentIds = incidents.Select(x => x.Id).ToList();
-        var locationStates = await _db.DeliveryIncidentLocationEvidence.AsNoTracking()
-            .Where(x => incidentIds.Contains(x.IncidentId))
-            .Select(x => new IncidentStateRow(
-                x.IncidentId,
-                x.Id,
-                x.RecordedAt,
-                x.GpsEnabled,
-                x.InternetAvailable))
+        // The final winner can only be the latest row from either evidence source.
+        // Keep the existing cross-source ordering (location wins an exact timestamp/ID tie).
+        var locationStates = await (
+            from incident in _db.DeliveryTrackingIncidents.AsNoTracking()
+            where incidentIds.Contains(incident.Id)
+            from evidence in _db.DeliveryIncidentLocationEvidence.AsNoTracking()
+                .Where(x => x.IncidentId == incident.Id && incidentIds.Contains(x.IncidentId))
+                .OrderByDescending(x => x.RecordedAt)
+                .ThenByDescending(x => x.Id)
+                .Take(1)
+            select new IncidentStateRow(
+                evidence.IncidentId,
+                evidence.Id,
+                evidence.RecordedAt,
+                evidence.GpsEnabled,
+                evidence.InternetAvailable))
             .ToListAsync(cancellationToken);
-        var deviceStates = await _db.DeliveryIncidentDeviceEventEvidence.AsNoTracking()
-            .Where(x => incidentIds.Contains(x.IncidentId))
-            .Select(x => new IncidentStateRow(
-                x.IncidentId,
-                x.Id,
-                x.RecordedAt,
-                x.GpsEnabled,
-                x.InternetAvailable))
+        var deviceStates = await (
+            from incident in _db.DeliveryTrackingIncidents.AsNoTracking()
+            where incidentIds.Contains(incident.Id)
+            from evidence in _db.DeliveryIncidentDeviceEventEvidence.AsNoTracking()
+                .Where(x => x.IncidentId == incident.Id && incidentIds.Contains(x.IncidentId))
+                .OrderByDescending(x => x.RecordedAt)
+                .ThenByDescending(x => x.Id)
+                .Take(1)
+            select new IncidentStateRow(
+                evidence.IncidentId,
+                evidence.Id,
+                evidence.RecordedAt,
+                evidence.GpsEnabled,
+                evidence.InternetAvailable))
             .ToListAsync(cancellationToken);
         var lastStates = locationStates.Concat(deviceStates).GroupBy(x => x.IncidentId)
             .ToDictionary(
