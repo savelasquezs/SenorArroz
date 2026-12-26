@@ -104,9 +104,13 @@ public sealed class DeliveryRoutingPlanService : IDeliveryRoutingPlanService
         measurement.InputMs = inputs.ElapsedMilliseconds;
         if (!force)
         {
-            var current = await LoadPlanEntityAsync(branchId, ct);
-            if (current?.InputFingerprint == fingerprint && current.GeneratedAtUtc <= now
-                && now - current.GeneratedAtUtc < TimeSpan.FromSeconds(Math.Clamp(_options.PlanMaxAgeSeconds, 30, 300)))
+            var oldest = now.AddSeconds(-Math.Clamp(_options.PlanMaxAgeSeconds, 30, 300));
+            // Select the newest active plan first, then reject stale metadata in SQL
+            // before EF loads its proposals, stops and order graph.
+            var reusable = ActivePlanQuery(branchId).OrderByDescending(x => x.GenerationNumber).Take(1)
+                .Where(x => x.InputFingerprint == fingerprint && x.GeneratedAtUtc <= now && x.GeneratedAtUtc > oldest);
+            var current = await LoadPlanEntityAsync(reusable, ct);
+            if (current is not null)
             {
                 var cached = Map(current);
                 cached = cached with { Capacity = cached.Capacity with { Couriers = capacity.Couriers } };
@@ -349,13 +353,19 @@ public sealed class DeliveryRoutingPlanService : IDeliveryRoutingPlanService
             timer.ElapsedMilliseconds);
     }
 
+    private IQueryable<DeliveryRoutingPlan> ActivePlanQuery(int branchId) =>
+        _db.DeliveryRoutingPlans.AsNoTracking()
+            .Where(x => x.BranchId == branchId && x.Status == DeliveryRoutingPlanStatus.Active);
+
     private Task<DeliveryRoutingPlan?> LoadPlanEntityAsync(int branchId, CancellationToken ct) =>
-        _db.DeliveryRoutingPlans.AsNoTracking().AsSplitQuery()
+        LoadPlanEntityAsync(ActivePlanQuery(branchId), ct);
+
+    private static Task<DeliveryRoutingPlan?> LoadPlanEntityAsync(IQueryable<DeliveryRoutingPlan> plans, CancellationToken ct) =>
+        plans.AsSplitQuery()
             .Include(x => x.Branch)
             .Include(x => x.Proposals).ThenInclude(x => x.Stops).ThenInclude(x => x.Order)
                 .ThenInclude(x => x.Address).ThenInclude(x => x!.Neighborhood)
             .Include(x => x.Stops).ThenInclude(x => x.Order).ThenInclude(x => x.Address).ThenInclude(x => x!.Neighborhood)
-            .Where(x => x.BranchId == branchId && x.Status == DeliveryRoutingPlanStatus.Active)
             .OrderByDescending(x => x.GenerationNumber).FirstOrDefaultAsync(ct);
 
     private DeliveryRoutingPlanDto Map(DeliveryRoutingPlan plan)

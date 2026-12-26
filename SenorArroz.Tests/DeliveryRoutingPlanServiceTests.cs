@@ -35,6 +35,53 @@ public sealed class DeliveryRoutingPlanServiceTests
         notifications.Verify(x => x.NotifyDeliveryRoutingPlanChanged(1, first.Id, first.Version), Times.Once);
     }
 
+    [Theory]
+    [InlineData(-1, false)]
+    [InlineData(0, true)]
+    [InlineData(119, true)]
+    [InlineData(120, false)]
+    public async Task GetPlan_OnlyReusesWithinOriginalAgeWindow(int elapsedSeconds, bool reuse)
+    {
+        await using var db = CreateContext();
+        db.Branches.Add(CreateBranch());
+        await db.SaveChangesAsync();
+        var clock = new FakeClock(Now);
+        var notifications = new Mock<IOrderNotificationService>();
+        var service = CreateService(db, clock, notifications);
+        var first = await service.GetOrCreateActivePlanAsync(1);
+
+        clock.UtcNow = Now.AddSeconds(elapsedSeconds);
+        var next = await service.GetOrCreateActivePlanAsync(1);
+
+        Assert.Equal(reuse ? first.Version : first.Version + 1, next.Version);
+        Assert.Equal(reuse ? 1 : 2, await db.DeliveryRoutingPlans.CountAsync());
+    }
+
+    [Fact]
+    public async Task GetPlan_DoesNotReuseOlderMatchingPlan_WhenNewestActiveFingerprintDiffers()
+    {
+        await using var db = CreateContext();
+        db.Branches.Add(CreateBranch());
+        await db.SaveChangesAsync();
+        var clock = new FakeClock(Now);
+        var service = CreateService(db, clock, new Mock<IOrderNotificationService>());
+        var first = await service.GetOrCreateActivePlanAsync(1);
+        // Simulate an inconsistent legacy store with two active records.
+        // The SQL installation normally prevents this using a unique partial index.
+        db.DeliveryRoutingPlans.Add(new DeliveryRoutingPlan
+        {
+            BranchId = 1, Status = DeliveryRoutingPlanStatus.Active,
+            GenerationNumber = first.Version + 1, GeneratedAtUtc = Now,
+            InputFingerprint = "different"
+        });
+        await db.SaveChangesAsync();
+
+        var next = await service.GetOrCreateActivePlanAsync(1);
+
+        Assert.Equal(first.Version + 2, next.Version);
+        Assert.Single(await db.DeliveryRoutingPlans.Where(p => p.Status == DeliveryRoutingPlanStatus.Active).ToListAsync());
+    }
+
     [Fact]
     public async Task GetPlan_ReusesActivePlan_WhenReadyEstimateMovesWithCurrentTime()
     {
