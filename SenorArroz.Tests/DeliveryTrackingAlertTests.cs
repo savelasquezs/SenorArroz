@@ -471,6 +471,9 @@ public class DeliveryTrackingAlertTests
     }
 
     [Theory]
+    [InlineData(0, 0, false)]
+    [InlineData(1, 0, false)]
+    [InlineData(3, 0, false)]
     [InlineData(15, 60, false)]
     [InlineData(10, 600, true)]
     [InlineData(14, 419, false)]
@@ -501,10 +504,10 @@ public class DeliveryTrackingAlertTests
             WorkSessionId = 10,
             EventType = DeliveryDeviceEventType.InternetRecovered,
             InternetAvailable = true,
-            OfflineLocationCount = count,
+            OfflineLocationCount = Math.Max(1, count),
             OfflineStartedAt = recoveredAt.AddSeconds(-durationSeconds),
             OfflineEndedAt = recoveredAt,
-            Details = $"queued_location_count={count}",
+            Details = $"queued_location_count={Math.Max(1, count)}",
             RecordedAt = recoveredAt,
             SyncedAt = recoveredAt,
         });
@@ -526,11 +529,43 @@ public class DeliveryTrackingAlertTests
                 SyncedAt = recoveredAt,
             });
         }
+        // Rows outside any one of the evidence predicates must not affect the aggregate.
+        var excluded = new[]
+        {
+            (Session: 10, Internet: (bool?)true, Recorded: recoveredAt, Synced: recoveredAt),
+            (Session: 10, Internet: (bool?)null, Recorded: recoveredAt, Synced: recoveredAt),
+            (Session: 11, Internet: (bool?)false, Recorded: recoveredAt, Synced: recoveredAt),
+            (Session: 10, Internet: (bool?)false, Recorded: recoveredAt, Synced: recoveredAt.AddMinutes(-30).AddSeconds(-1)),
+            (Session: 10, Internet: (bool?)false, Recorded: recoveredAt, Synced: recoveredAt.AddMinutes(1).AddSeconds(1)),
+            (Session: 10, Internet: (bool?)false, Recorded: recoveredAt.AddSeconds(1), Synced: recoveredAt),
+        };
+        for (var i = 0; i < excluded.Length; i++)
+        {
+            var row = excluded[i];
+            db.DeliverymanLocations.Add(new DeliverymanLocation
+            {
+                Id = 2000 + i, DeliverymanId = 1, WorkSessionId = row.Session,
+                Latitude = 4.6m, Longitude = -74.08m, InternetAvailable = row.Internet,
+                GpsEnabled = true, TrackingMode = DeliveryTrackingMode.Offline,
+                RecordedAt = row.Recorded, SyncedAt = row.Synced,
+            });
+        }
         db.UserDeviceTokens.Add(new UserDeviceToken { Id = 1, UserId = 1, Token = "deliveryman-token" });
         await db.SaveChangesAsync();
         var fcm = new FakeFcmPushService();
 
         await CreateService(db, new FakeClock(recoveredAt), fcm).ProcessAsync();
+
+        var source = db.DeliveryDeviceEvents.Single(x => x.Id == 201);
+        Assert.Equal(count, source.OfflineLocationCount);
+        Assert.Equal(count == 0 ? (DateTime?)null : offlineStartedAt, source.OfflineStartedAt);
+        Assert.Equal(count == 0 ? (DateTime?)null : recoveredAt, source.OfflineEndedAt);
+        if (count == 0)
+        {
+            Assert.Empty(db.DeliveryTrackingAlerts);
+            Assert.Empty(fcm.Sends);
+            return;
+        }
 
         var alert = db.DeliveryTrackingAlerts.Single();
         Assert.Equal(expectedReview ? DeliveryTrackingAlertType.NoCommunication : DeliveryTrackingAlertType.OfflineLocationsQueued, alert.AlertType);
