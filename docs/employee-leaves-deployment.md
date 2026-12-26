@@ -14,7 +14,7 @@ PR coordinados: SenorArroz #48, senorArrozFront #29 y delivery_app #12. No cambi
 
 ## Verificación posterior autorizada
 
-Con cuentas de prueba: crear permiso desde web y Flutter, aprobar/denegar/aplazar con motivo y contraseña actual, abrir aviso tras iniciar sesión, subir/descargar soporte privado, registrar y verificar regreso. Rechazar contraseña errónea sin cerrar sesión; un segundo administrador con versión anterior obtiene 409. Comprobar terminal de cocina, almuerzos independientes, cuenta personal limitada y aislamiento de sucursal/tenant.
+Con cuentas de prueba, crear un permiso desde web y Flutter. En la web, abrir los comprobantes previos y aceptar el permiso sin comentario con la contraseña actual. Comprobar que la API solo acepta los adjuntos previos indicados en `acceptedAttachmentIds` y conserva los posteriores. Denegar un permiso o un comprobante y pedir ajustes requieren motivo y contraseña. Abrir el aviso tras iniciar sesión, subir y descargar un soporte privado, registrar y verificar el regreso. Comprobar que una contraseña errónea no cierre la sesión y que un segundo administrador con versión anterior obtenga 409. Comprobar terminal de cocina, almuerzos independientes, cuenta personal limitada y aislamiento de sucursal y empresa.
 
 Las pruebas automatizadas validan contratos, autorizaciones, reintentos, firma/tamaño de archivos, auditoría y SQL/RLS en PostgreSQL temporal. No sustituyen comprobar en el entorno real la entrega de correo/FCM, las credenciales del bucket y el selector/exportación de archivos Android. No ejecutar solicitudes reales de empleados como smoke.
 

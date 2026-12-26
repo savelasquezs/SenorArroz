@@ -52,8 +52,13 @@ public sealed partial class EmployeeLeaveCommands : IRequestHandler<SaveEmployee
         var review = EmployeeLeaveQueries.CanReview(current, actor, leave);
         var own = leave.UserId == actor.Id;
         var periodRecord = leave.PolicyVersion >= EmployeeLeaveRules.CurrentPolicyVersion && EmployeeLeaveRules.Kind(leave.Kind).IsPeriodRecord;
-        var reason = command.Action == "return" ? "Regreso confirmado por el trabajador."
-            : EmployeeLeaveRules.RequiredText(input.Reason, 500, "Motivo");
+        var reason = command.Action switch
+        {
+            "return" => "Regreso confirmado por el trabajador.",
+            "decision" when input.Status == "approved" && string.IsNullOrWhiteSpace(input.Reason) => "Permiso aceptado.",
+            "verify" when input.SupportStatus == "verified" && !input.VerifyReturn && string.IsNullOrWhiteSpace(input.Reason) => "Comprobante aceptado.",
+            _ => EmployeeLeaveRules.RequiredText(input.Reason, 500, "Motivo")
+        };
         switch (command.Action)
         {
             case "decision":
@@ -62,14 +67,21 @@ public sealed partial class EmployeeLeaveCommands : IRequestHandler<SaveEmployee
                 if (input.Status == "approved")
                 {
                     EmployeeLeaveRules.RequirePriorEvidence(leave);
-                    if (EmployeeLeaveRules.EvidenceStates(leave).Any(x => x.Required && x.Stage == "before" && x.Status != "verified"))
-                        throw new BusinessException("Verifica los soportes previos antes de aprobar. Los documentos posteriores pueden quedar pendientes.");
+                    var prior = EmployeeLeaveRules.EvidenceStates(leave).Where(x => x.Required && x.Stage == "before").ToArray();
+                    var accepted = leave.Attachments.Where(file => file.SupersededAt == null && file.ReviewStatus == "submitted"
+                        && input.AcceptedAttachmentIds.Contains(file.Id) && prior.Any(rule => rule.Code == file.EvidenceCode)).ToArray();
+                    if (accepted.Length != input.AcceptedAttachmentIds.Length)
+                        throw new BusinessException("Revisa los comprobantes seleccionados antes de aceptar el permiso.");
+                    if (prior.Any(rule => rule.Status != "verified" && !accepted.Any(file => file.EvidenceCode == rule.Code)))
+                        throw new BusinessException("Revisa los comprobantes previos antes de aceptar el permiso.");
                     if (input.SupportDueAt is { Kind: not DateTimeKind.Utc } || input.SupportDueAt.HasValue && input.SupportDueAt < clock.UtcNow)
                         throw new BusinessException("El plazo para presentar soporte debe ser una fecha UTC vigente.");
                     if (!periodRecord && await db.EmployeeLeaveRequests.AnyAsync(x => x.UserId == leave.UserId
                         && x.Id != leave.Id && (x.Kind != "lactation" || x.PolicyVersion < 2) && x.Status == "approved"
                         && x.StartsAt < leave.EndsAt && x.EndsAt > leave.StartsAt, ct))
                         throw new BusinessException("El trabajador ya tiene un permiso aprobado que se cruza con este intervalo.");
+                    foreach (var file in accepted)
+                        ReviewAttachment(file, actor.Id, "verified", "Comprobante aceptado con el permiso.");
                     leave.SupportRequired |= input.SupportRequired;
                     leave.SupportDueAt = leave.SupportRequired ? input.SupportDueAt : null;
                     EmployeeLeaveRules.RefreshSupport(leave);
@@ -103,11 +115,7 @@ public sealed partial class EmployeeLeaveCommands : IRequestHandler<SaveEmployee
                     var file = input.AttachmentId.HasValue ? activeFiles.SingleOrDefault(x => x.Id == input.AttachmentId)
                         : activeFiles.Length == 1 ? activeFiles[0] : null;
                     if (file is null) throw new BusinessException("Selecciona el documento específico que deseas revisar.");
-                    file.ReviewStatus = input.SupportStatus;
-                    file.ReviewReason = reason;
-                    file.ReviewedAt = clock.UtcNow;
-                    file.ReviewedByUserId = actor.Id;
-                    file.UpdatedAt = clock.UtcNow;
+                    ReviewAttachment(file, actor.Id, input.SupportStatus, reason);
                     EmployeeLeaveRules.RefreshSupport(leave);
                 }
                 if (input.VerifyReturn)
@@ -142,6 +150,13 @@ public sealed partial class EmployeeLeaveCommands : IRequestHandler<SaveEmployee
         return Unit.Value;
     }
 
+    private void ReviewAttachment(EmployeeLeaveAttachment file, int actorId, string status, string reason)
+    {
+        file.ReviewStatus = status;
+        file.ReviewReason = reason;
+        file.ReviewedAt = file.UpdatedAt = clock.UtcNow;
+        file.ReviewedByUserId = actorId;
+    }
     private async Task<User> ConfirmAsync(string password, CancellationToken ct)
     {
         var actor = await EmployeeLeaveQueries.ActorAsync(db, current, ct);

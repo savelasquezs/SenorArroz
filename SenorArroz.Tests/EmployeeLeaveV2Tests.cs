@@ -121,13 +121,45 @@ public sealed class EmployeeLeaveV2Tests
     }
 
     [Fact]
+    public async Task OneDecisionAcceptsOnlySelectedPriorFilesAndKeepsLaterEvidencePending()
+    {
+        await using var f = new Fixture();
+        var id = await f.Commands().Handle(new SaveEmployeeLeaveCommand(null, f.Input(),
+            [Fixture.File(), Fixture.File(), Fixture.File("attendance")]), default);
+        var files = await f.Db.EmployeeLeaveAttachments.ToArrayAsync();
+        var prior = files.Where(x => x.EvidenceCode == "appointment").ToArray();
+        var later = files.Single(x => x.EvidenceCode == "attendance");
+        var invalid = Fixture.Action(1, "approved");
+        invalid.AcceptedAttachmentIds = [prior[0].Id, later.Id];
+        await Assert.ThrowsAsync<BusinessException>(() => f.Commands(2).Handle(new ChangeEmployeeLeaveCommand(id, "decision", invalid), default));
+        Assert.All(files, file => Assert.Equal("submitted", file.ReviewStatus));
+        var approve = Fixture.Action(1, "approved");
+        approve.Reason = "";
+        approve.AcceptedAttachmentIds = prior.Select(x => x.Id).ToArray();
+        await f.Commands(2).Handle(new ChangeEmployeeLeaveCommand(id, "decision", approve), default);
+        var leave = await f.Db.EmployeeLeaveRequests.SingleAsync();
+        Assert.Equal("approved", leave.Status);
+        Assert.Equal(2, leave.Version);
+        Assert.Equal(2, await f.Db.EntityAuditLogs.CountAsync());
+        Assert.All(prior, file =>
+        {
+            Assert.Equal("verified", file.ReviewStatus);
+            Assert.Equal(2, file.ReviewedByUserId);
+            Assert.Equal(f.Clock.UtcNow, file.ReviewedAt);
+            Assert.False(string.IsNullOrWhiteSpace(file.ReviewReason));
+        });
+        Assert.Equal("submitted", later.ReviewStatus);
+        Assert.Equal("submitted", leave.SupportStatus);
+    }
+
+    [Fact]
     public async Task PriorFileMustBeReviewedAndRejectedAfterFileCanBeReplacedWithoutLosingApproval()
     {
         await using var f = new Fixture();
         var id = await f.Commands().Handle(new SaveEmployeeLeaveCommand(null, f.Input(), [Fixture.File()]), default);
         await Assert.ThrowsAsync<BusinessException>(() => f.Commands(2).Handle(new ChangeEmployeeLeaveCommand(id, "decision", Fixture.Action(1, "approved")), default));
         var initial = await f.Db.EmployeeLeaveAttachments.SingleAsync(); var verify = Fixture.Action(1);
-        verify.SupportStatus = "verified"; verify.AttachmentId = initial.Id;
+        verify.SupportStatus = "verified"; verify.AttachmentId = initial.Id; verify.Reason = "";
         await f.Commands(2).Handle(new ChangeEmployeeLeaveCommand(id, "verify", verify), default);
         await f.Commands(2).Handle(new ChangeEmployeeLeaveCommand(id, "decision", Fixture.Action(2, "approved")), default);
         EmployeeLeaveUpload Upload(long version, int? replaces = null) => new() { Password = "test-confirmation", Version = version,
@@ -136,7 +168,11 @@ public sealed class EmployeeLeaveV2Tests
         await f.Commands().Handle(new AddEmployeeLeaveAttachmentCommand(id, Upload(3)), default);
         var old = await f.Db.EmployeeLeaveAttachments.SingleAsync(x => x.EvidenceCode == "attendance");
         var reject = Fixture.Action(4); reject.SupportStatus = "rejected"; reject.AttachmentId = old.Id;
+        reject.Reason = "  ";
+        await Assert.ThrowsAsync<BusinessException>(() => f.Commands(2).Handle(new ChangeEmployeeLeaveCommand(id, "verify", reject), default));
+        reject.Password = "test-confirmation"; reject.Reason = "Falta la fecha de asistencia.";
         await f.Commands(2).Handle(new ChangeEmployeeLeaveCommand(id, "verify", reject), default);
+        Assert.Equal(reject.Reason, old.ReviewReason);
         var replacement = Upload(5, old.Id);
         await f.Commands().Handle(new AddEmployeeLeaveAttachmentCommand(id, replacement), default);
         replacement.Password = "test-confirmation";
