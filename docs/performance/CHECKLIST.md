@@ -96,7 +96,7 @@ Versión inicial: 2026-10-12. [Inventario y normas](README.md) · [Plantilla de 
 | M19-F03 | Validación y envío de ubicación | Pendiente | — | — | — | — |
 | M19-F04 | Cola offline, reintentos y sincronización | Pendiente | — | — | — | — |
 | M19-F05 | Eventos dispositivo y permisos | Pendiente | — | — | — | — |
-| M20-F01 | Consultar última ubicación | Pendiente | — | — | — | — |
+| M20-F01 | Consultar última ubicación | Bloqueado | 2026-12-11 | [Informe](reviews/2026-12-11-M20-F01.md) | [Vue #135](https://github.com/savelasquezs/senorArrozFront/pull/135) | Merge de snapshot en una pasada, 1000/1000 equivalencias sintéticas; CI Vue y QA pendientes. Sin migración. |
 | M20-F02 | Playback y puntos históricos | Pendiente | — | — | — | — |
 | M20-F03 | Detección de permanencia | Pendiente | — | — | — | — |
 | M20-F04 | Alertas y resolución | Pendiente | — | — | — | — |
