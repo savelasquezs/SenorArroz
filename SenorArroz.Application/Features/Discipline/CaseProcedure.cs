@@ -5,7 +5,7 @@ using SenorArroz.Domain.Exceptions;
 namespace SenorArroz.Application.Features.Discipline;
 
 public sealed record CaseStep(long Version, string Action, string? Text = null, DateTime? At = null, DateTime? Until = null,
-    string[]? Findings = null, string? Review = null, bool Confirmed = false, string? Outcome = null);
+    string[]? Findings = null, string? Review = null, bool Confirmed = false, string? Outcome = null, string? NotifyContact = null);
 
 public static class CaseProcedure
 {

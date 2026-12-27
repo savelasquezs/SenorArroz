@@ -8,6 +8,7 @@ using SenorArroz.Domain.Entities;
 using SenorArroz.Domain.Models;
 using Microsoft.EntityFrameworkCore;
 using SenorArroz.Application.Common.Interfaces;
+using SenorArroz.Application.Common.Helpers;
 
 namespace SenorArroz.Infrastructure.Services;
 
@@ -54,6 +55,10 @@ public class ResendEmailDeliveryService : SenorArroz.Domain.Interfaces.Services.
                 .Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => x.Trim())
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             if (recipients.Count == 0) return EmailSendResult.Fail(ProviderName, "El mensaje no tiene destinatarios.", true);
+
+            if (message.MessageType == DisciplinaryNotifications.MessageType && (_db == null ||
+                !await DisciplinaryNotifications.CanDeliver(_db, message, DateTime.UtcNow, cancellationToken)))
+                return EmailSendResult.Fail(ProviderName, "Acceso retirado, vencido o destinatario modificado.", true);
 
             var payload = new Dictionary<string, object>
             {
@@ -108,7 +113,7 @@ public class ResendEmailDeliveryService : SenorArroz.Domain.Interfaces.Services.
                 return EmailSendResult.Fail(ProviderName, error, (int)response.StatusCode is >= 400 and < 500 and not (408 or 409 or 429));
             }
 
-            _logger.LogInformation("Queued email {MessageId} accepted by Resend. ResendId: {ResendId}. Recipients: {Recipients}", message.Id, TryGetResendId(responseBody) ?? "unknown", string.Join(", ", recipients));
+            _logger.LogInformation("Queued email {MessageId} accepted by Resend. ResendId: {ResendId}. Recipients: {Recipients}", message.Id, TryGetResendId(responseBody) ?? "unknown", message.MessageType == DisciplinaryNotifications.MessageType ? "privado" : string.Join(", ", recipients));
             return EmailSendResult.Ok(ProviderName, TryGetResendId(responseBody));
         }
         catch (Exception ex)
