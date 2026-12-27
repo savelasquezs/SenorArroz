@@ -1,8 +1,10 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using SenorArroz.API.Services;
 using SenorArroz.Application.Common.Helpers;
 using SenorArroz.Application.Features.Discipline;
 using SenorArroz.Domain.Entities;
+using SenorArroz.Domain.Enums;
 using SenorArroz.Domain.Exceptions;
 using SenorArroz.Infrastructure.Helpers;
 
@@ -40,10 +42,11 @@ public sealed partial class DisciplinaryCasesController
         var digital=input.Action=="deliverDigital";
         var current=data.Publications.LastOrDefault(p=>p.Kind is "approve" or "decide" or "resolve");
         if(digital && current==null)return ConflictVersion();
-        if(current!=null && input.Action is "deliverDigital" or "deliver" or "amend" or "close" or "decide" or "resolve")
+        DisciplinaryNotice? notice=null;
+        if(current!=null && input.Action is "deliverDigital" or "deliver" or "amend" or "close" or "decide" or "resolve" or "deadline")
         {
-            var notice=await db.DisciplinaryNotices.SingleOrDefaultAsync(n=>n.DocumentId==current.Id && n.RevokedAt==null,ct);
-            if(notice?.Status is "pending" or "sending")
+            notice=await db.DisciplinaryNotices.SingleOrDefaultAsync(n=>n.DocumentId==current.Id && n.RevokedAt==null,ct);
+            if(input.Action!="deadline" && notice?.Status is "pending" or "sending")
                 return Conflict(new{message="Hay un aviso en curso. Actualiza su estado antes de continuar."});
             if(input.Action=="deliverDigital")
             {
@@ -57,32 +60,74 @@ public sealed partial class DisciplinaryCasesController
             var sources=data.Facts.Where(x=>x.IncidentId.HasValue).Select(x=>x.IncidentId!.Value).ToArray();
             if(sources.Length>0)
             {
-                var valid=await db.DeliveryTrackingIncidents.AsNoTracking().CountAsync(x=>sources.Contains(x.Id)
+                var valid=await db.DeliveryTrackingIncidents.AsNoTracking().Where(x=>sources.Contains(x.Id)
                     && x.BranchId==row.BranchId && x.DeliverymanId==row.UserId && x.EvidenceComplete &&
-                    x.ClassificationReason!=DeliveryTrackingEvidencePolicy.RetractedStay,ct);
-                if(valid!=sources.Length)return Conflict(new{message="Hay una prueba GPS incompleta, retirada o no disponible. Revisa el caso."});
+                    x.ClassificationReason!=DeliveryTrackingEvidencePolicy.RetractedStay).ToListAsync(ct);
+                if(valid.Count!=sources.Length)return Conflict(new{message="Hay una prueba GPS incompleta, retirada o no disponible. Revisa el caso."});
+                if(input.Action=="approve" && input.Confirmed && row.State=="draft")
+                {
+                    var changed=false;
+                    foreach(var stay in valid.Where(x=>x.IncidentType==DeliveryTrackingIncidentType.Stay))
+                    {
+                        var index=data.Facts.FindIndex(x=>x.IncidentId==stay.Id);
+                        var updated=await DeliveryStayContext.LoadAsync(db,stay,ct);
+                        var previous=data.Facts[index].StayContext;
+                        if(previous!=null && previous with {Orders=updated.Orders}==updated && previous.Orders.SequenceEqual(updated.Orders))continue;
+                        data.Facts[index]=data.Facts[index] with {StayContext=updated};
+                        changed=true;
+                    }
+                    if(changed)
+                    {
+                        var saved=await Commit(row,data,"edited",ct,"Se actualizaron los pedidos y horarios de la permanencia.");
+                        if(saved is not OkObjectResult)return saved;
+                        return Conflict(new{message="Cambiaron los pedidos o los horarios. Vuelve a abrir el borrador y revisa los datos actualizados antes de aprobar."});
+                    }
+                }
             }
             if(input.Action!="decide")
                 foreach(var file in data.Files)await VerifiedBytes(file,ct);
         }
         var publication=CaseProcedure.Apply(row,data,input,clock.UtcNow,signature,
             DateOnly.TryParseExact(config[$"{Policy}:EffectiveFrom"],"yyyy-MM-dd",out var effective)?effective:null,digital:digital);
-        if(current!=null && input.Action is "deliver" or "deadline")
+        if(notice!=null && input.Action is "deliver" or "deadline")
         {
             var until=row.State=="waiting"?data.Deadline:data.ReviewUntil;
-            if(until.HasValue)
+            if(until.HasValue && notice.Available(clock.UtcNow) && notice.ExpiresAt<until.Value.AddDays(1))
             {
-                var access=await db.DisciplinaryNotices.SingleOrDefaultAsync(n=>n.DocumentId==current.Id && n.RevokedAt==null,ct);
-                if(access!=null && access.Available(clock.UtcNow) && access.ExpiresAt<until.Value.AddDays(1))
-                {
-                    access.ExpiresAt=until.Value.AddDays(1);
-                    access.Revision=Guid.NewGuid();
-                }
+                notice.ExpiresAt=until.Value.AddDays(1);
+                notice.Revision=Guid.NewGuid();
             }
         }
         if(publication!=null)
+        {
+            string? evidenceUrl=null;
+            if(publication.Kind=="approve" && data.Facts.Any(f=>f.StayContext!=null))
+            {
+                var baseUrl=config[$"{Policy}:WebBaseUrl"] ?? config["Discipline:WebBaseUrl"] ?? "https://senorarroz.up.railway.app";
+                if(DisciplinaryDispatcher.Active(config,row.TenantId) && Uri.TryCreate(baseUrl,UriKind.Absolute,out var origin)
+                    && (origin.Scheme==Uri.UriSchemeHttps || origin.IsLoopback && origin.Scheme==Uri.UriSchemeHttp))
+                {
+                    if(input.Action=="approve")
+                    {
+                        if(CanSend)
+                        {
+                            publication=publication with {EvidenceNoticeId=Guid.NewGuid()};
+                            data.Publications[^1]=publication;
+                        }
+                        else
+                        {
+                            var contact=await contacts.DisciplineContactAsync(row.TenantId,row.UserId,row.BranchId,ct);
+                            if(contact.Phone!=null)notice=AddAccess(row,publication,contact.Phone,clock.UtcNow.AddDays(7),"pdf");
+                        }
+                    }
+                    var noticeId=notice?.Available(clock.UtcNow)==true ? notice.Id :
+                        input.Action=="approve" ? publication.EvidenceNoticeId : null;
+                    if(noticeId.HasValue)evidenceUrl=$"{origin.GetLeftPart(UriPartial.Authority)}/mi-caso#d-{noticeId:D}";
+                }
+            }
             db.DisciplinaryDocuments.Add(new DisciplinaryDocument{Id=publication.PrintId(),TenantId=row.TenantId,CaseId=id,
-                Pdf=DisciplinaryPdf.Render(row,data,publication)});
+                Pdf=DisciplinaryPdf.Render(row,data,publication,evidenceUrl)});
+        }
         return await Commit(row,data,input.Action,ct,publication==null || input.Action is "deliver" or "close"?input.Text:null);
     }
 

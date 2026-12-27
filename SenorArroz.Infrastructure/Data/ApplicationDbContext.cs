@@ -388,6 +388,8 @@ namespace SenorArroz.Infrastructure.Data
             {
                 b.ToTable("disciplinary_notice");
                 b.HasKey(x=>x.Id);
+                b.HasOne<DisciplinaryDocument>().WithMany().HasForeignKey(x=>new { x.TenantId,x.CaseId,x.DocumentId })
+                    .HasPrincipalKey(x=>new { x.TenantId,x.CaseId,x.Id }).OnDelete(DeleteBehavior.Restrict);
                 b.Property(x=>x.Id).HasColumnName("id");
                 b.Property(x=>x.CaseId).HasColumnName("case_id");
                 b.Property(x=>x.DocumentId).HasColumnName("document_id");

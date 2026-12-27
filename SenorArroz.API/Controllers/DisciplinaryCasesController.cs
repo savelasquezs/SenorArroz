@@ -3,6 +3,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using SenorArroz.API.Services;
 using SenorArroz.Application.Common.Helpers;
 using SenorArroz.Application.Common.Interfaces;
 using SenorArroz.Application.Features.Discipline;
@@ -19,7 +20,7 @@ namespace SenorArroz.API.Controllers;
 [ApiController, Route("api/disciplinary-cases"), Authorize(Roles = "Superadmin, Admin")]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public sealed partial class DisciplinaryCasesController(IApplicationDbContext db, ICurrentUser user, IBranchContext branches,
-    IClock clock, IConfiguration config, DisciplinaryStorage storage) : ControllerBase
+    IClock clock, IConfiguration config, DisciplinaryStorage storage, DeliveryCaseMessenger contacts) : ControllerBase
 {
     private string Policy => $"Discipline:{user.TenantId}";
     private bool Enabled => user.TenantId > 0 && config.GetValue<bool>($"{Policy}:Enabled");
@@ -98,13 +99,23 @@ public sealed partial class DisciplinaryCasesController(IApplicationDbContext db
         branches.EnsureAccess(source.BranchId);
         var existing=await db.DisciplinarySources.Where(x=>x.IncidentId==incidentId).Select(x=>(Guid?)x.CaseId).SingleOrDefaultAsync(ct);
         var day=LocalDay(source.StartedAt);
+        if(source.IncidentType==DeliveryTrackingIncidentType.Stay)
+        {
+            var stay=await DeliveryStayContext.LoadAsync(db,source,ct);
+            var start=ColombiaTimeHelper.GetNowInColombiaFromUtc(source.StartedAt);
+            var end=ColombiaTimeHelper.GetNowInColombiaFromUtc(DeliveryStayContext.Through(source));
+            var until=end.ToString(start.Date==end.Date?"HH:mm:ss":"dd/MM/yyyy HH:mm:ss");
+            return Ok(new {existing,userId=source.DeliverymanId,source.BranchId,day,
+                story=$"El GPS registró una permanencia de {start:HH:mm:ss} a {until} (hora de Colombia)."+
+                    (source.DeliveryRouteId is int routeId?$" Ruta #{routeId}.":""),
+                stayContext=stay,context=""});
+        }
         var lunch=await db.EmployeeLunches.AnyAsync(x=>x.UserId==source.DeliverymanId && x.StartedAt<source.EndedAt &&
             (x.EndedAt==null || x.EndedAt>source.StartedAt),ct);
         var leave=await db.EmployeeLeaveRequests.AnyAsync(x=>x.UserId==source.DeliverymanId && x.Status=="approved"
             && x.StartsAt<source.EndedAt && x.EndsAt>source.StartedAt,ct);
-        var kind=source.IncidentType==DeliveryTrackingIncidentType.Stay?"permanencia":"interrupción del seguimiento";
         return Ok(new {existing,userId=source.DeliverymanId,source.BranchId,day,
-            story=$"Se registró una {kind} entre las {source.StartedAt.AddHours(-5):HH:mm:ss} y las {source.EndedAt.AddHours(-5):HH:mm:ss}."+
+            story=$"Se registró una interrupción del seguimiento entre las {source.StartedAt.AddHours(-5):HH:mm:ss} y las {source.EndedAt.AddHours(-5):HH:mm:ss}."+
                 (source.DeliveryRouteId is int route?$" Ruta {route}.":"")+(source.OrderId is int order?$" Pedido {order}.":""),
             context=lunch||leave?"Coincide con un registro de almuerzo o permiso. Verifica el intervalo.":"Verifica descansos y autorizaciones antes de valorar el hecho."});
     }
@@ -146,11 +157,11 @@ public sealed partial class DisciplinaryCasesController(IApplicationDbContext db
         var facts=new List<CaseFact>();
         foreach(var fact in input.Facts)
         {
-            var clean=fact with {Observation=null,Articles=fact.Articles.Distinct().ToArray()};
+            var clean=fact with {Observation=null,StayContext=null,Articles=fact.Articles.Distinct().ToArray()};
             if(fact.IncidentId is long sourceId)
             {
                 var old=data.Facts.Find(x=>x.Id==fact.Id && x.IncidentId==sourceId);
-                if(old!=null) clean=clean with {Day=old.Day,Observation=old.Observation};
+                if(old!=null) clean=clean with {Day=old.Day,Observation=old.Observation,StayContext=old.StayContext};
                 else
                 {
                     if(facts.Any(x=>x.IncidentId==sourceId)) return ConflictVersion();
@@ -160,15 +171,21 @@ public sealed partial class DisciplinaryCasesController(IApplicationDbContext db
                        source.ReviewStatus==DeliveryIncidentReviewStatus.ReferredToDisciplinaryProcess ||
                        await db.DisciplinarySources.AnyAsync(x=>x.IncidentId==sourceId,ct))
                         return Conflict(new {message="El incidente ya fue vinculado, remitido o retirado."});
+                    var stay=source.IncidentType==DeliveryTrackingIncidentType.Stay
+                        ? await DeliveryStayContext.LoadAsync(db,source,ct) : null;
+                    var through=stay==null?source.EndedAt:DeliveryStayContext.Through(source);
                     var points=await db.DeliveryIncidentLocationEvidence.AsNoTracking().Where(x=>x.IncidentId==sourceId &&
-                        x.RecordedAt>=source.StartedAt && x.RecordedAt<=source.EndedAt).OrderBy(x=>x.RecordedAt)
+                        x.RecordedAt>=source.StartedAt && x.RecordedAt<=through).OrderBy(x=>x.RecordedAt)
                         .Select(x=>new{x.RecordedAt,x.Latitude,x.Longitude,x.AccuracyMeters,x.GpsEnabled,x.InternetAvailable}).ToListAsync(ct);
                     var events=await db.DeliveryIncidentDeviceEventEvidence.AsNoTracking().Where(x=>x.IncidentId==sourceId)
                         .Select(x=>new{x.RecordedAt,x.EventType,x.GpsEnabled,x.LocationPermissionGranted}).ToListAsync(ct);
                     additions.Add(new DisciplinarySource{TenantId=row.TenantId,CaseId=row.Id,IncidentId=sourceId,
-                        Snapshot=JsonSerializer.Serialize(new {source.Id,source.StartedAt,source.EndedAt,source.DurationSeconds,
+                        Snapshot=JsonSerializer.Serialize(new {source.Id,source.StartedAt,EndedAt=through,source.DurationSeconds,
                          source.DeliveryRouteId,source.OrderId,source.EvidenceComplete,source.AverageAccuracyMeters,points,events})});
-                    clean=clean with {Day=LocalDay(source.StartedAt),Observation=$"GPS · {source.DurationSeconds} s · {points.Count} puntos. Evidencia {(source.EvidenceComplete?"completa":"incompleta")}."};
+                    var duration=source.DurationSeconds;
+                    var elapsed=duration<60 ? $"{duration} s" : $"{duration/60} min"+(duration%60==0?"":$" {duration%60} s");
+                    clean=clean with {Day=LocalDay(source.StartedAt),StayContext=stay,
+                        Observation=$"GPS · {elapsed} · {points.Count} puntos. Evidencia {(source.EvidenceComplete?"completa":"incompleta")}."};
                 }
             }
             facts.Add(clean);

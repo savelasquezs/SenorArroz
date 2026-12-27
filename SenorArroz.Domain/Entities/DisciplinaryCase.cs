@@ -25,7 +25,10 @@ public sealed class DisciplinarySource : ITenantOwned
     public string Snapshot { get; set; } = "";
 }
 
-public sealed record CaseFact(Guid Id, DateOnly? Day, string Story, long? IncidentId, string[] Articles, string? Observation = null);
+public sealed record CaseFact(Guid Id, DateOnly? Day, string Story, long? IncidentId, string[] Articles, string? Observation = null, DeliveryStayReview? StayContext = null);
+public sealed record DeliveryStayReview(DateTime StartedAt, DateTime EndedAt, decimal? CenterLatitude, decimal? CenterLongitude,
+    double RadiusMeters, DeliveryStayOrder[] Orders, string Lunch, string Leave, string Assessment);
+public sealed record DeliveryStayOrder(int OrderId, string Role, string Label, decimal? Latitude, decimal? Longitude, string? Address = null);
 public sealed record CaseAttachment(Guid Id, Guid FactId, string Name, string Mime, string Key, int Size, string Digest, int Author, DateTime At);
 public sealed record CaseActivity(string Kind, int Actor, DateTime At, long Version, string? Text = null);
 public sealed class DisciplinaryNotice : ITenantOwned
@@ -50,7 +53,7 @@ public sealed class DisciplinaryNotice : ITenantOwned
     public int Sends { get; set; }
     public Guid Revision { get; set; } = Guid.NewGuid();
 
-    public bool Available(DateTime now) => RevokedAt==null && ExpiresAt>now && Status is "accepted" or "delivered" or "uncertain";
+    public bool Available(DateTime now) => RevokedAt==null && ExpiresAt>now && Status is "pdf" or "accepted" or "delivered" or "uncertain";
 }
 
 public sealed class DisciplinaryDocument : ITenantOwned
@@ -63,7 +66,7 @@ public sealed class DisciplinaryDocument : ITenantOwned
 
 public sealed record CasePublication(Guid Id, string Kind, long Version, DateTime At, string Signer, string Text,
     string[] Findings, string? Review, Guid[] Files, long[] Sources, DateTime? DeliveredAt = null, string? Receipt = null,
-    string? Outcome = null, CaseDelivery? Delivery = null, DateTime? ClosedAt = null, Guid? ClosureId = null)
+    string? Outcome = null, CaseDelivery? Delivery = null, DateTime? ClosedAt = null, Guid? ClosureId = null, Guid? EvidenceNoticeId = null)
 {
     public Guid PrintId() => ClosureId ?? Delivery?.CopyId ?? Id;
 }

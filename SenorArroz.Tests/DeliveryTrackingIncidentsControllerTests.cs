@@ -4,6 +4,7 @@ using Moq;
 using Microsoft.Extensions.Configuration;
 using SenorArroz.API.Services;
 using SenorArroz.API.Controllers;
+using SenorArroz.Application.Common.Helpers;
 using SenorArroz.Application.Common.Interfaces;
 using SenorArroz.Domain.Entities;
 using SenorArroz.Domain.Enums;
@@ -73,7 +74,8 @@ public class DeliveryTrackingIncidentsControllerTests(Xunit.Abstractions.ITestOu
             DeliverymanExplanation = "  Había cierre vial  ",
         }, default);
 
-        Assert.IsType<OkObjectResult>(action.Result);
+        var reviewed = Assert.IsType<ApiResponse<DeliveryTrackingIncidentDetailDto>>(Assert.IsType<OkObjectResult>(action.Result).Value);
+        Assert.Equal("Administrador", reviewed.Data!.ReviewedByUserName);
         var saved = db.DeliveryTrackingIncidents.Single();
         Assert.Equal(DeliveryStayClassification.UnexpectedPlace, saved.StayClassification);
         Assert.Equal(DeliveryStayClassification.TrafficOrRoute, saved.FinalClassification);
@@ -255,6 +257,9 @@ public class DeliveryTrackingIncidentsControllerTests(Xunit.Abstractions.ITestOu
             Assert.IsType<OkObjectResult>(action.Result).Value);
 
         Assert.Equal(expectedActive, response.Data!.IsActive);
+        Assert.Equal("Centro", response.Data.BranchName);
+        Assert.Equal("Domiciliario Uno", response.Data.DeliverymanName);
+        Assert.Null(response.Data.ReviewedByUserName);
         Assert.Equal(BaseTime.AddMinutes(12), response.Data.EndedAt);
         Assert.Equal(3, response.Data.PointCount);
         Assert.Equal(720, response.Data.DurationSeconds);
@@ -427,6 +432,104 @@ public class DeliveryTrackingIncidentsControllerTests(Xunit.Abstractions.ITestOu
         Assert.Single(partial.Gaps);
         Assert.Equal(60, partial.Percent);
         Assert.Equal(100, SenorArroz.Application.Common.Helpers.TrackingCoverage.Calculate(BaseTime, BaseTime.AddMinutes(10), samples, 30, 300).Percent);
+    }
+
+    [Fact]
+    public async Task StayReviewUsesActualDeliveriesFromSameDriverRouteAndOnlyAuthorizedTimes()
+    {
+        await using var db = CreateDb();
+        SeedNames(db);
+        var stay = Incident(1, 7, 11);
+        stay.DeliveryRouteId = 30;
+        stay.OrderId = 103;
+        stay.OrderAddressSnapshot = "Carrera 10 # 20-30";
+        stay.OrderLatitudeSnapshot = 4.6m;
+        stay.OrderLongitudeSnapshot = -74.1m;
+        db.DeliveryTrackingIncidents.Add(stay);
+        Order Stop(int id, int? minute, int route = 30, int driver = 11)
+        {
+            var order = new Order { Id = id, Type = OrderType.Delivery, DeliveryManId = driver, BranchId = 7, DeliveryRouteId = route };
+            order.TouchDeliveryManAssignedAtUtc(BaseTime.AddHours(-1));
+            if (minute.HasValue) order.AddStatusTime(OrderStatus.Delivered, BaseTime.AddMinutes(minute.Value));
+            return order;
+        }
+        var previous = Stop(108, -4);
+        previous.Address = new Address { AddressText = "Dirección privada", Latitude = 4.60m, Longitude = -74.09m };
+        previous.DeliveryRouteStop = new DeliveryRouteStop { DeliveryRouteId = 30, AddressSnapshotText = "Calle 8 # 3-42 — Instrucción privada" };
+        var after = Stop(104, 14);
+        after.Address = new Address { AddressText = "Calle 20 # 19-10", AdditionalInfo = "Instrucción privada" };
+        after.Notes = "Instrucción privada";
+        after.DeliveryRouteStop = new DeliveryRouteStop { DeliveryRouteId = 30, AddressSnapshotText = after.Notes };
+        var cancelled = Stop(109, -2);
+        cancelled.Status = OrderStatus.Cancelled;
+        db.Orders.AddRange(previous, cancelled, Stop(101, -27), Stop(102, 32), Stop(103, 7), after,
+            Stop(105, 13, driver: 12), Stop(106, -1, route: 99), Stop(107, null));
+        db.EmployeeLunches.Add(new EmployeeLunch { UserId = 11, BranchId = 7, StartedAt = BaseTime.AddMinutes(-30), EndedAt = BaseTime });
+        EmployeeLeaveRequest Leave(int driver, int branch, string status) => new() { UserId = driver, BranchId = branch,
+            Status = status, StartsAt = BaseTime, EndsAt = BaseTime.AddHours(1), Justification = "Privado" };
+        var approved = Leave(11, 7, "approved");
+        approved.ReturnedAt = BaseTime.AddMinutes(5);
+        var period = Leave(11, 7, "approved");
+        period.Kind = "lactation";
+        period.PolicyVersion = 2;
+        db.EmployeeLeaveRequests.AddRange(approved, period, Leave(12, 7, "approved"), Leave(11, 8, "approved"),
+            Leave(11, 7, "cancelled"), Leave(11, 7, "denied"));
+        await db.SaveChangesAsync();
+
+        var action = await Controller(db, "admin", 7).GetById(1, default);
+        var dto = Assert.IsType<ApiResponse<DeliveryTrackingIncidentDetailDto>>(Assert.IsType<OkObjectResult>(action.Result).Value);
+        var review = Assert.IsType<DeliveryStayReview>(dto.Data!.StayContext);
+        Assert.Equal([108, 103, 104, 107], review.Orders.Select(o => o.OrderId));
+        Assert.Equal(["before", "during", "after", "untimed"], review.Orders.Select(o => o.Role));
+        Assert.Contains("12:56:00", review.Orders[0].Label);
+        Assert.Equal("Calle 8 # 3-42", review.Orders[0].Address);
+        Assert.Equal("Carrera 10 # 20-30", review.Orders[1].Address);
+        Assert.Equal("Calle 20 # 19-10", review.Orders[2].Address);
+        Assert.Null(review.Orders[3].Address);
+        Assert.Equal(-74.09m, review.Orders[0].Longitude);
+        Assert.Equal(-74.1m, review.Orders[1].Longitude);
+        Assert.Contains("12:30:00 a 13:00:00", review.Lunch);
+        Assert.Contains("regreso registrado a las 13:05:00", review.Leave);
+        Assert.Contains("Solo una parte", review.Assessment);
+        var json = System.Text.Json.JsonSerializer.Serialize(review);
+        Assert.DoesNotContain("Privado", json);
+        Assert.DoesNotContain("Dirección privada", json);
+        Assert.DoesNotContain("Instrucción privada", json);
+    }
+
+    [Fact]
+    public async Task StayReviewCombinesAdjacentIntervalsAcrossColombianMidnightAndUsesSupportedEnd()
+    {
+        await using var db = CreateDb();
+        var stay = Incident(1, 7, 11);
+        stay.StartedAt = new DateTime(2026, 7, 21, 4, 54, 0, DateTimeKind.Utc);
+        stay.EndedAt = stay.StartedAt.AddHours(1);
+        db.DeliveryTrackingIncidents.Add(stay);
+        await db.SaveChangesAsync();
+        async Task<DeliveryStayReview> Read() => await DeliveryStayContext.LoadAsync(db, stay, default);
+        Assert.Contains("Sin registro", (await Read()).Assessment);
+        var lunch = new EmployeeLunch { UserId = 11, BranchId = 7, StartedAt = stay.StartedAt.AddMinutes(-10), EndedAt = stay.StartedAt };
+        var leave = new EmployeeLeaveRequest { UserId = 11, BranchId = 7, Status = "approved",
+            StartsAt = stay.StartedAt.AddMinutes(12), EndsAt = stay.StartedAt.AddHours(1) };
+        db.EmployeeLunches.Add(lunch);
+        db.EmployeeLeaveRequests.Add(leave);
+        await db.SaveChangesAsync();
+        Assert.Contains("fuera", (await Read()).Assessment);
+        lunch.EndedAt = null;
+        await db.SaveChangesAsync();
+        Assert.Contains("Falta la hora", (await Read()).Assessment);
+        lunch.EndedAt = leave.StartsAt = stay.StartedAt.AddMinutes(6);
+        leave.EndsAt = leave.StartsAt.AddDays(1);
+        leave.IsAllDay = true;
+        leave.Status = "pending";
+        await db.SaveChangesAsync();
+        Assert.Contains("sin aprobar", (await Read()).Assessment);
+        leave.Status = "approved";
+        await db.SaveChangesAsync();
+        var result = await Read();
+        Assert.Contains("21/07/2026 00:00:00", result.Lunch);
+        Assert.Contains("día completo (21/07/2026)", result.Leave);
+        Assert.Contains("Toda la permanencia", result.Assessment);
     }
 
     private static DeliveryTrackingIncident Incident(long id, int branchId, int deliverymanId) => new()

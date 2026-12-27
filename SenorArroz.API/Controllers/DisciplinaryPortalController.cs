@@ -76,7 +76,7 @@ public sealed class DisciplinaryPortalController(IApplicationDbContext db, ITena
         var opening=docs.Last(x=>x.Kind=="approve");
         var current=data.Publications.Last(x=>x.Kind is "approve" or "decide" or "resolve").Id==entry.DocumentId;
         return new {row.Employee,row.Version,data.Branch,data.Employer,data.Regulation,
-            facts=data.Facts.Select(f=>new{f.Day,f.Story,f.Id,f.IncidentId,f.Observation,f.Articles}),
+            facts=data.Facts.Select(f=>new{f.Day,f.Story,f.Id,f.IncidentId,f.Observation,f.StayContext,f.Articles}),
             docs=docs.Select(p=>new{p.Id,p.Kind,p.Version,p.At,deliveredAt=p.Delivery==null?null:p.DeliveredAt}),
             closure=current?CaseProcedure.Closure(row,data):null,
             files=data.Files.Where(f=>opening.Files.Contains(f.Id)).Select(f=>new{f.Id,f.FactId,f.Name}),
@@ -165,6 +165,8 @@ public sealed class DisciplinaryPortalController(IApplicationDbContext db, ITena
             var row=await db.DisciplinaryCases.SingleOrDefaultAsync(x=>x.Id==entry.CaseId && x.UserId==entry.UserId && x.TenantId==tenant,ct);
             if(row==null)return NotFound();
             var (phone,verified)=await messenger.DisciplineContactAsync(tenant,entry.UserId,row.BranchId,ct);
+            if(!verified && entry.Status=="pdf" && phone!=null && DeliveryCaseMessenger.PhoneTag(phone)==entry.PhoneTag)
+                return requireSession ? Unauthorized() : Conflict(new {reason="confirm_phone"});
             if(phone==null||!verified||DeliveryCaseMessenger.PhoneTag(phone)!=entry.PhoneTag)
             {
                 entry.RevokedAt=clock.UtcNow;
