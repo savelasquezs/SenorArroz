@@ -731,3 +731,6 @@ Aplicar `add_reservation_verification.sql` antes de desplegar la API. El envío 
 `delivery_case_access` referencia a `delivery_tracking_incident`. Una remisión vigente por empresa e incidente reúne el acceso del titular, su lectura, la cola de WhatsApp y el desafío protegido. No duplica ubicaciones. La revocación conserva trazabilidad. La bandeja, los despachos y las confirmaciones de Meta tienen índices propios. RLS forzada y concurrencia por revisión. Instalación con `SenorArroz.Infrastructure/Scripts/add_delivery_case_access.sql`.
 
 `delivery_case_contact` almacena por empresa y usuario la huella del móvil confirmado, el desafío protegido y los límites de reenvío. Comparte el script y las políticas de aislamiento de `delivery_case_access`.
+
+## Faltas y seguimiento
+`add_disciplinary_cases.sql` crea `disciplinary_case` con datos por usuario y sede, contenido privado JSONB y revisión optimista. `disciplinary_source` conserva la evidencia GPS por empresa e incidente sin borrado en cascada. El listado proyecta solo cabeceras. Aplicar el SQL idempotente antes de activar el módulo. Requiere el almacenamiento privado de permisos con prefijo separado. No subir soportes a Documentos.

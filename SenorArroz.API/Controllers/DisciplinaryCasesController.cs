@@ -1,0 +1,262 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using SenorArroz.Application.Common.Helpers;
+using SenorArroz.Application.Common.Interfaces;
+using SenorArroz.Application.Features.Discipline;
+using SenorArroz.Application.Features.EmployeeLeaves;
+using SenorArroz.Domain.Entities;
+using SenorArroz.Domain.Enums;
+using SenorArroz.Domain.Exceptions;
+using SenorArroz.Infrastructure.Helpers;
+using SenorArroz.Infrastructure.Storage;
+
+namespace SenorArroz.API.Controllers;
+
+[ApiController, Route("api/disciplinary-cases"), Authorize(Roles = "Superadmin, Admin")]
+[ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+public sealed partial class DisciplinaryCasesController(IApplicationDbContext db, ICurrentUser user, IBranchContext branches,
+    IClock clock, IConfiguration config, DisciplinaryStorage storage) : ControllerBase
+{
+    private string Policy => $"Discipline:{user.TenantId}";
+    private bool Enabled => user.TenantId > 0 && config.GetValue<bool>($"{Policy}:Enabled");
+    private bool Signer => Enabled && config.GetValue<bool>($"{Policy}:Signers:{user.Id}");
+    private bool Staff => Signer || Enabled && config.GetValue<bool>($"{Policy}:Preparers:{user.Id}");
+    private static CaseContent Read(DisciplinaryCase row) => JsonSerializer.Deserialize<CaseContent>(row.Content)!;
+    private static DateOnly LocalDay(DateTime time)=>DateOnly.FromDateTime(time.AddHours(-5));
+    private static object FileInfo(CaseAttachment x) => new { x.Id,x.FactId,x.Name,x.Size,x.Mime,x.At };
+    private object Display(DisciplinaryCase row,CaseContent data) => new {
+        row.Id,row.State,row.Version,row.Employee,row.UserId,row.BranchId,row.UpdatedAt,
+        data.Branch,data.Employer,data.Facts,data.Regulation,data.History, files=data.Files.Select(FileInfo)
+    };
+    private async Task<DisciplinaryCase?> Find(Guid id,CancellationToken ct)
+    {
+        if (!Staff) return null;
+        var row = await db.DisciplinaryCases.SingleOrDefaultAsync(x=>x.Id==id && x.TenantId==user.TenantId && x.UserId!=user.Id,ct);
+        if(row!=null) branches.EnsureAccess(row.BranchId);
+        return row;
+    }
+
+    [HttpGet("access")]
+    public IActionResult Access()=> Ok(new { enabled=Enabled,staff=Staff,signer=Signer });
+
+    [HttpGet("context")]
+    public async Task<IActionResult> Context(int? branchId,CancellationToken ct)
+    {
+        if (!Staff) return Forbid();
+        var branch = branches.RequireBranch(branchId);
+        var people=await db.Users.AsNoTracking().Where(x=>x.BranchId==branch && x.Active && x.Id!=user.Id
+            && x.AccountType==EmployeeAccountType.Personal).OrderBy(x=>x.Name).Select(x=>new{x.Id,x.Name}).ToListAsync(ct);
+        return Ok(new {people,branchId=branch,signer=Signer,regulation=Regulation.Version,rules=Regulation.Catalog.Values});
+    }
+
+    [HttpGet]
+    public async Task<IActionResult> List(int? branchId,int? userId,string? state,int page=1,CancellationToken ct=default)
+    {
+        if (!Staff) return Forbid();
+        var branch=branches.RequireBranch(branchId);
+        var query=db.DisciplinaryCases.AsNoTracking().Where(x=>x.BranchId==branch && x.UserId!=user.Id);
+        if(userId.HasValue) query=query.Where(x=>x.UserId==userId);
+        if(!string.IsNullOrEmpty(state)) query=query.Where(x=>x.State==state);
+        var rows=await query.OrderByDescending(x=>x.UpdatedAt).ThenBy(x=>x.Id).Skip((Math.Clamp(page,1,50000)-1)*20)
+            .Take(21).Select(x=>new{x.Id,x.Employee,x.UserId,x.State,x.UpdatedAt,x.Version}).ToListAsync(ct);
+        return Ok(new {items=rows.Take(20),hasMore=rows.Count>20});
+    }
+
+    [HttpGet("{id:guid}")]
+    public async Task<IActionResult> Detail(Guid id,CancellationToken ct)
+    {
+        var row=await Find(id,ct);
+        return row==null?NotFound():Ok(Display(row,Read(row)));
+    }
+
+    [HttpGet("incident/{incidentId:long}")]
+    public async Task<IActionResult> Incident(long incidentId,CancellationToken ct)
+    {
+        if (!Staff) return Forbid();
+        var source=await db.DeliveryTrackingIncidents.AsNoTracking().FirstOrDefaultAsync(x=>x.Id==incidentId && x.DeliverymanId!=user.Id,ct);
+        if(source==null) return NotFound();
+        branches.EnsureAccess(source.BranchId);
+        var existing=await db.DisciplinarySources.Where(x=>x.IncidentId==incidentId).Select(x=>(Guid?)x.CaseId).SingleOrDefaultAsync(ct);
+        var day=LocalDay(source.StartedAt);
+        var lunch=await db.EmployeeLunches.AnyAsync(x=>x.UserId==source.DeliverymanId && x.StartedAt<source.EndedAt &&
+            (x.EndedAt==null || x.EndedAt>source.StartedAt),ct);
+        var leave=await db.EmployeeLeaveRequests.AnyAsync(x=>x.UserId==source.DeliverymanId && x.Status=="approved"
+            && x.StartsAt<source.EndedAt && x.EndsAt>source.StartedAt,ct);
+        var kind=source.IncidentType==DeliveryTrackingIncidentType.Stay?"permanencia":"interrupción del seguimiento";
+        return Ok(new {existing,userId=source.DeliverymanId,source.BranchId,day,
+            story=$"Se registró una {kind} entre las {source.StartedAt.AddHours(-5):HH:mm:ss} y las {source.EndedAt.AddHours(-5):HH:mm:ss}."+
+                (source.DeliveryRouteId is int route?$" Ruta {route}.":"")+(source.OrderId is int order?$" Pedido {order}.":""),
+            context=lunch||leave?"Coincide con un registro de almuerzo o permiso. Verifica el intervalo.":"Verifica descansos y autorizaciones antes de valorar el hecho."});
+    }
+
+    public record Draft(long Version,int UserId,int BranchId,List<CaseFact> Facts);
+    [HttpPut("{id:guid}")]
+    public async Task<IActionResult> Save(Guid id,Draft input,CancellationToken ct)
+    {
+        if(!Staff || input.UserId==user.Id) return Forbid();
+        branches.EnsureAccess(input.BranchId);
+        if(id==Guid.Empty || input.Facts is not {Count:>=1 and <=20} ||
+           input.Facts.Any(f=>f==null || f.Id==Guid.Empty || f.Story==null || f.Story.Length>3000 ||
+             f.Day>LocalDay(clock.UtcNow) || f.Articles is not {Length:<=8} || f.Articles.Any(c=>c==null || !Regulation.Allowed(c,f.Story))) ||
+           input.Facts.Select(f=>f.Id).Distinct().Count()!=input.Facts.Count)
+            return BadRequest(new {message="Revisa fecha, relato y referencias al reglamento."});
+        var row=await Find(id,ct);
+        CaseContent data;
+        if(row==null)
+        {
+            if(input.Version!=0) return ConflictVersion();
+            var profile=await (from u in db.Users join b in db.Branches on u.BranchId equals b.Id
+                join t in db.Tenants on u.TenantId equals t.Id
+                where u.Id==input.UserId && u.BranchId==input.BranchId && u.AccountType==EmployeeAccountType.Personal && u.Active
+                select new {u.Name,Branch=b.Name,t.LegalName,t.TaxId,b.BusinessName,b.Nit}).SingleOrDefaultAsync(ct);
+            if(profile==null) return NotFound();
+            data=new CaseContent {Branch=profile.Branch,Regulation=Regulation.Version,
+                Employer=config[$"{Policy}:Employer"] ?? $"{profile.LegalName??profile.BusinessName} {profile.TaxId??profile.Nit}".Trim()};
+            row=new DisciplinaryCase {Id=id,TenantId=user.TenantId,UserId=input.UserId,BranchId=input.BranchId,Employee=profile.Name};
+
+        }
+        else
+        {
+            if(row.UserId!=input.UserId || row.BranchId!=input.BranchId || row.State!="draft" || row.Version!=input.Version) return ConflictVersion();
+            data=Read(row);
+        }
+        if(data.Facts.Any(old=>(old.IncidentId!=null || data.Files.Any(file=>file.FactId==old.Id)) &&
+            !input.Facts.Any(f=>f.Id==old.Id && f.IncidentId==old.IncidentId))) return ConflictVersion();
+        var additions=new List<DisciplinarySource>();
+        var facts=new List<CaseFact>();
+        foreach(var fact in input.Facts)
+        {
+            var clean=fact with {Observation=null,Articles=fact.Articles.Distinct().ToArray()};
+            if(fact.IncidentId is long sourceId)
+            {
+                var old=data.Facts.Find(x=>x.Id==fact.Id && x.IncidentId==sourceId);
+                if(old!=null) clean=clean with {Day=old.Day,Observation=old.Observation};
+                else
+                {
+                    if(facts.Any(x=>x.IncidentId==sourceId)) return ConflictVersion();
+                    var source=await db.DeliveryTrackingIncidents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==sourceId &&
+                        x.BranchId==row.BranchId && x.DeliverymanId==row.UserId,ct);
+                    if(source==null || source.ClassificationReason==DeliveryTrackingEvidencePolicy.RetractedStay ||
+                       source.ReviewStatus==DeliveryIncidentReviewStatus.ReferredToDisciplinaryProcess ||
+                       await db.DisciplinarySources.AnyAsync(x=>x.IncidentId==sourceId,ct))
+                        return Conflict(new {message="El incidente ya fue vinculado, remitido o retirado."});
+                    var points=await db.DeliveryIncidentLocationEvidence.AsNoTracking().Where(x=>x.IncidentId==sourceId &&
+                        x.RecordedAt>=source.StartedAt && x.RecordedAt<=source.EndedAt).OrderBy(x=>x.RecordedAt)
+                        .Select(x=>new{x.RecordedAt,x.Latitude,x.Longitude,x.AccuracyMeters,x.GpsEnabled,x.InternetAvailable}).ToListAsync(ct);
+                    var events=await db.DeliveryIncidentDeviceEventEvidence.AsNoTracking().Where(x=>x.IncidentId==sourceId)
+                        .Select(x=>new{x.RecordedAt,x.EventType,x.GpsEnabled,x.LocationPermissionGranted}).ToListAsync(ct);
+                    additions.Add(new DisciplinarySource{TenantId=row.TenantId,CaseId=row.Id,IncidentId=sourceId,
+                        Snapshot=JsonSerializer.Serialize(new {source.Id,source.StartedAt,source.EndedAt,source.DurationSeconds,
+                         source.DeliveryRouteId,source.OrderId,source.EvidenceComplete,source.AverageAccuracyMeters,points,events})});
+                    clean=clean with {Day=LocalDay(source.StartedAt),Observation=$"GPS · {source.DurationSeconds} s · {points.Count} puntos. Evidencia {(source.EvidenceComplete?"completa":"incompleta")}."};
+                }
+            }
+            facts.Add(clean);
+        }
+        if(input.Version==0) db.DisciplinaryCases.Add(row);
+        db.DisciplinarySources.AddRange(additions);
+        data.Facts=facts;
+        return await Commit(row,data,input.Version==0?"created":"edited",ct);
+    }
+
+    private ConflictObjectResult ConflictVersion()=>Conflict(new {message="El expediente cambió. Conserva tu texto y vuelve a abrirlo."});
+    private async Task<IActionResult> Commit(DisciplinaryCase row,CaseContent data,string action,CancellationToken ct,string? text=null)
+    {
+        row.Version++;
+        row.UpdatedAt=clock.UtcNow;
+        data.History.Add(new(action,user.Id,row.UpdatedAt,row.Version,text));
+        row.Content=JsonSerializer.Serialize(data);
+        try {await db.SaveChangesAsync(ct);}
+        catch(DbUpdateConcurrencyException){return ConflictVersion();}
+        catch(DbUpdateException ex) when(ex.InnerException is Npgsql.PostgresException {SqlState:"23505"}){return ConflictVersion();}
+        return Ok(Display(row,data));
+    }
+
+    public record ReviewRequest(string Story);
+    [HttpPost("suggest")]
+    public async Task<IActionResult> Suggest(ReviewRequest input,[FromServices] IAiChatProviderResolver providers,
+        [FromServices] IAiApiKeyProvider keys,CancellationToken ct)
+    {
+        if(!Staff) return Forbid();
+        if(input.Story is not {Length: >0 and <=3000})return BadRequest();
+        var provider=config[$"{Policy}:Provider"];
+        return Ok(await Regulation.Review(input.Story,provider==null?null:providers.Resolve(provider),
+            config[$"{Policy}:Model"],provider==null?null:keys.GetApiKey(provider),ct));
+    }
+
+    [HttpPost("{id:guid}/files"),RequestSizeLimit(6*1024*1024)]
+    public async Task<IActionResult> Attach(Guid id,[FromForm] Guid factId,[FromForm] long version,IFormFile file,CancellationToken ct)
+    {
+        var row=await Find(id,ct);
+        if(row==null) return NotFound();
+        if(row.State!="draft"||row.Version!=version)return ConflictVersion();
+        var data=Read(row);
+        if(!data.Facts.Any(x=>x.Id==factId)||data.Files.Count(x=>x.FactId==factId)>=EmployeeLeaveFiles.MaxFiles)return BadRequest();
+        var item=await StoreFile(row.Id,factId,file,user.Id,ct);
+        data.Files.Add(item);
+        var result=await Commit(row,data,"uploaded",ct,item.Name);
+        if(result is ConflictObjectResult)await storage.DeleteAsync(item.Key,CancellationToken.None);
+        return result;
+    }
+
+    private async Task<CaseAttachment> StoreFile(Guid id,Guid factId,IFormFile file,int author,CancellationToken ct)
+    {
+        if(file.Length is <=0 or > EmployeeLeaveFiles.MaxBytes)throw new BusinessException("Usa PDF, JPEG o PNG de hasta 5 MiB.");
+        using var stream=new MemoryStream();
+        await file.CopyToAsync(stream,ct);
+        var bytes=stream.ToArray();
+        var (name,mime)=EmployeeLeaveFiles.Validate(file.FileName,file.ContentType,bytes);
+        var key=Guid.NewGuid();
+        var path=await storage.UploadAsync(id,key,bytes,mime,ct);
+        return new(key,factId,name,mime,path,bytes.Length,Convert.ToHexString(SHA256.HashData(bytes)),author,clock.UtcNow);
+    }
+
+    [HttpDelete("{id:guid}/files/{fileId:guid}")]
+    public async Task<IActionResult> Remove(Guid id,Guid fileId,long version,CancellationToken ct)
+    {
+        var row=await Find(id,ct);
+        if(row==null)return NotFound();
+        if(row.State!="draft"||row.Version!=version)return ConflictVersion();
+        var data=Read(row);
+        var file=data.Files.Find(x=>x.Id==fileId);
+        if(file==null)return NotFound();
+        data.Files.Remove(file);
+        var result=await Commit(row,data,"removed",ct,file.Name);
+        if(result is OkObjectResult)await storage.DeleteAsync(file.Key,CancellationToken.None);
+        return result;
+    }
+
+    [HttpGet("{id:guid}/files/{fileId:guid}")]
+    public async Task<IActionResult> Download(Guid id,Guid fileId,CancellationToken ct)
+    {
+        var row=await Find(id,ct);
+        if(row==null)return NotFound();
+        var file=Read(row).Files.Find(x=>x.Id==fileId);
+        return file==null?NotFound():File(await VerifiedBytes(file,ct),file.Mime,file.Name);
+    }
+
+    private async Task<byte[]> VerifiedBytes(CaseAttachment item,CancellationToken ct)
+    {
+        var bytes=await storage.DownloadAsync(item.Key,item.Size,ct);
+        if(Convert.ToHexString(SHA256.HashData(bytes))!=item.Digest) throw new BusinessException("No se pudo verificar el soporte.");
+        return bytes;
+    }
+
+    [HttpGet("{id:guid}/sources/{incidentId:long}")]
+    public async Task<IActionResult> Source(Guid id,long incidentId,CancellationToken ct)
+    {
+        if(await Find(id,ct)==null)return NotFound();
+        var source=await db.DisciplinarySources.SingleOrDefaultAsync(x=>x.CaseId==id && x.IncidentId==incidentId,ct);
+        return source==null?NotFound():File(System.Text.Encoding.UTF8.GetBytes(source.Snapshot),"application/json","seguimiento.json");
+    }
+
+    [HttpGet("{id:guid}/pdf")]
+    public async Task<IActionResult> Pdf(Guid id,CancellationToken ct)
+    {
+        var row=await Find(id,ct);
+        return row==null?NotFound():File(DisciplinaryPdf.Render(row,Read(row)),"application/pdf","expediente.pdf");
+    }
+}

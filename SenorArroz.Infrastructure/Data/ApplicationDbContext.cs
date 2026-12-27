@@ -136,6 +136,8 @@ namespace SenorArroz.Infrastructure.Data
 
         public virtual DbSet<DeliveryStay> DeliveryStays { get; set; }
 
+        public virtual DbSet<DisciplinaryCase> DisciplinaryCases { get; set; }
+        public virtual DbSet<DisciplinarySource> DisciplinarySources { get; set; }
         public virtual DbSet<DeliveryCaseAccess> DeliveryCaseAccesses { get; set; }
         public virtual DbSet<DeliveryCaseContact> DeliveryCaseContacts { get; set; }
         public virtual DbSet<DeliveryTrackingIncident> DeliveryTrackingIncidents { get; set; }
@@ -364,6 +366,30 @@ namespace SenorArroz.Infrastructure.Data
             modelBuilder.ApplyConfiguration(new DeliveryDeviceEventConfiguration());
             modelBuilder.ApplyConfiguration(new DeliveryAuthorizedPlaceConfiguration());
             modelBuilder.ApplyConfiguration(new DeliveryStayConfiguration());
+            modelBuilder.Entity<DisciplinaryCase>(b =>
+            {
+                b.ToTable("disciplinary_case");
+                b.HasKey(x => x.Id);
+                b.HasAlternateKey(x => new { x.TenantId, x.Id });
+                b.Property(x => x.Id).HasColumnName("id");
+                b.Property(x => x.UserId).HasColumnName("user_id");
+                b.Property(x => x.BranchId).HasColumnName("branch_id");
+                b.Property(x => x.Employee).HasColumnName("employee");
+                b.Property(x => x.State).HasColumnName("state");
+                b.Property(x => x.Version).HasColumnName("version").IsConcurrencyToken();
+                b.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+                b.Property(x => x.Content).HasColumnName("content").HasColumnType("jsonb");
+            });
+            modelBuilder.Entity<DisciplinarySource>(b =>
+            {
+                b.ToTable("disciplinary_source");
+                b.HasKey(x => new { x.TenantId, x.IncidentId });
+                b.Property(x => x.IncidentId).HasColumnName("incident_id");
+                b.Property(x => x.CaseId).HasColumnName("case_id");
+                b.Property(x => x.Snapshot).HasColumnName("snapshot").HasColumnType("jsonb");
+                b.HasOne<DisciplinaryCase>().WithMany().HasForeignKey(x => new { x.TenantId, x.CaseId })
+                    .HasPrincipalKey(x => new { x.TenantId, x.Id }).OnDelete(DeleteBehavior.Restrict);
+            });
             modelBuilder.Entity<DeliveryCaseContact>(b =>
             {
                 b.ToTable("delivery_case_contact");

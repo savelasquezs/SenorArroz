@@ -1,0 +1,102 @@
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using SenorArroz.Application.Common.Interfaces;
+using SenorArroz.Application.Common.Models;
+
+namespace SenorArroz.Application.Features.Discipline;
+
+public record Rule(string Code, int Page, string Text);
+public record Suggestion(string Code, string Reason, string Question);
+public record Assessment(string Mode, Suggestion[] Items, string? Message = null);
+
+public static class Regulation
+{
+    public const string Version = "2026-07-31";
+    public static readonly IReadOnlyDictionary<string, Rule> Catalog = Load();
+    private static IReadOnlyDictionary<string, Rule> Load()
+    {
+        using var stream = typeof(Regulation).Assembly.GetManifestResourceStream("discipline.rit-2026-07.json")!;
+        return JsonSerializer.Deserialize<Rule[]>(stream)!.ToDictionary(x => x.Code);
+    }
+
+    static string Normalize(string input) => new(input.ToLowerInvariant().Normalize(NormalizationForm.FormD)
+        .Where(c => CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark).ToArray());
+    static readonly Dictionary<string,string[]> Topics = new()
+    {
+        ["retraso|tarde|tardanza|retardo|puntual|marcacion"] = ["117.1","124.1","117.13"],
+        ["permanencia|parada|ubicacion|gps|desvio|ruta"] = ["118.22","124.20"],
+        ["celular|llamada|telefono"] = ["117.12","124.3","124.16"],
+        ["conducia|conduciendo|transito|impruden"] = ["117.24","124.21"],
+        ["insult|groser|irrespet|despect|maltrato|sobrenombre"] = ["117.5","124.15","124.27"],
+        ["uniforme|dotacion"] = ["117.6","124.2"],
+        ["inasistencia|ausencia|falto al trabajo"] = ["117.13","118.7","124.13"]
+    };
+
+    public static bool Allowed(string code, string story)
+    {
+        if (!Catalog.ContainsKey(code)) return false;
+        if (code != "124.1") return true;
+        var text = Normalize(story);
+        if (Regex.IsMatch(text, @"mas de (30|treinta)|\b(una hora|[1-9]\d* horas?)\b")) return false;
+        var match = Regex.Match(text, @"\b(\d{1,6})\s*min");
+        return !match.Success || int.Parse(match.Groups[1].Value) is >= 10 and <= 30;
+    }
+
+    public static async Task<Assessment> Review(string story, IAiChatProvider? provider, string? model, string? key, CancellationToken ct)
+    {
+        var text = Normalize(story);
+        var topics = Topics.Where(x => Regex.IsMatch(text,x.Key)).SelectMany(x => x.Value).Distinct().ToArray();
+        if (topics.Contains("124.20") && !Regex.IsMatch(text,"desvi|apag|cerr[oa] la aplicacion|manipul|abandono"))
+            return new("context", [], "Una permanencia por sí sola no prueba un desvío. Verifica entrega, descanso, precisión y autorización.");
+        var minutes = Regex.Match(text,@"\b(\d{1,4})\s*min");
+        var knownWords = Regex.Matches(text,@"\b[a-z]{5,}\b").Select(m=>m.Value).ToHashSet();
+        var candidates = Catalog.Values.Where(r=>Allowed(r.Code,story))
+            .Where(r=>r.Code switch {
+                "124.1" => topics.Contains("117.1") && minutes.Success,
+                "117.13" => Regex.IsMatch(text,"avis|report|inform|ausencia"),
+                "124.3" => text.Contains("personal") && text.Contains("sin afecta"),
+                "124.16" => Regex.IsMatch(text,"reiter|varias veces|repetid") && Regex.IsMatch(text,"afect|interrump"),
+                "124.21" or "117.24" => topics.Contains("117.24"),
+                "118.22" or "124.20" => topics.Contains("124.20"),
+                _ => true })
+            .Select(r=>new { Rule=r, Rank=Array.IndexOf(topics,r.Code),
+                Words=Regex.Matches(Normalize(r.Text),@"\b[a-z]{5,}\b").Select(m=>m.Value).Distinct().Where(knownWords.Contains).ToArray() })
+            .Where(x=>x.Rank>=0 || x.Words.Length>=2).OrderBy(x=>x.Rank<0?99:x.Rank).ThenByDescending(x=>x.Words.Length)
+            .Take(10).ToArray();
+        var warning=topics.Contains("117.1") && !Allowed("124.1",story)
+            ? "El numeral 124.1 solo cubre retrasos de 10 a 30 minutos. Verifica el turno comunicado." : null;
+        Assessment Manual() => new("local", candidates.Where(x=>x.Rank>=0).Take(3).Select(x=>
+            new Suggestion(x.Rule.Code,x.Rule.Code switch {
+                "117.1"=>"El reporte menciona un posible incumplimiento del horario.",
+                "124.1"=>"Los minutos reportados están entre 10 y 30. Falta valorar la justificación.",
+                "117.12"=>"Se reporta uso de un dispositivo durante la jornada.",
+                "124.20" or "118.22"=>"Se reporta una posible alteración del recorrido o rastreo.",
+                "124.15" or "117.5" or "124.27"=>"El relato alude al trato entre personas.",
+                _=>"Coincidencia temática con el relato. Revisa las condiciones del numeral."},
+                "¿Qué prueba confirma la conducta y qué explicación falta escuchar?")).ToArray(),
+                warning ?? "Revisión local. También puedes buscar por palabra o numeral.");
+        if (provider == null || string.IsNullOrWhiteSpace(model) || string.IsNullOrWhiteSpace(key) || candidates.Length==0) return Manual();
+
+        // Only vocabulary from the regulation and derived categories leave the server.
+        var context = new {
+            temas = topics.Where(code=>candidates.Any(c=>c.Rule.Code==code)),
+            rangoDeRetardo = minutes.Success && topics.Contains("117.1") ? (Allowed("124.1",story)?"10 a 30":"fuera de rango") : "desconocido",
+            fragmentos = candidates.Select(x=>new { x.Rule.Code, x.Rule.Text, coincidencias=x.Words })
+        };
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        try
+        {
+            var reply = await provider.GenerateAsync(new AiChatRequest(model,key,[
+                new("system","Asiste al revisor del reglamento. Devuelve solo un array JSON de cero a tres objetos con code, reason y question en español. Usa únicamente los códigos aportados. Explica la coincidencia temática y pregunta qué condición verificar. Los temas son indicios, nunca hechos probados. No inventes hechos, no califiques gravedad, no propongas sanciones ni repitas conductas."),
+                new("user",JsonSerializer.Serialize(context))],[],0),timeout.Token);
+            var items=JsonSerializer.Deserialize<Suggestion[]>(reply.Text ?? "[]",JsonSerializerOptions.Web) ?? [];
+            var valid=items.Where(x=>x is {Reason.Length: >0 and <=400,Question.Length: >0 and <=300} && candidates.Any(c=>c.Rule.Code==x.Code))
+                .DistinctBy(x=>x.Code).Take(3).ToArray();
+            return valid.Length!=items.Length ? Manual() : new("ai",valid,warning ?? (valid.Length==0?"Sin coincidencias suficientes.":null));
+        }
+        catch (Exception) when (!ct.IsCancellationRequested) { return Manual(); }
+    }
+}

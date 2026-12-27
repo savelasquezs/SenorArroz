@@ -185,6 +185,7 @@ public static class ApiHost
         builder.Services.Configure<DeliveryAppVersionOptions>(
             builder.Configuration.GetSection(DeliveryAppVersionOptions.SectionName));
 
+        builder.Services.AddScoped<SenorArroz.Infrastructure.Storage.DisciplinaryStorage>();
         builder.Services.AddScoped<IBranchReceiptLogoStorage>(sp =>
         {
             var opts = sp.GetRequiredService<IOptions<FirebaseStorageOptions>>().Value;

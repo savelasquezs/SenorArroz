@@ -20,19 +20,21 @@ public class DeliveryTrackingIncidentsController : ControllerBase
     private readonly ICurrentUser _currentUser;
     private readonly IBranchContext _branchContext;
     private readonly IClock _clock;
+    private readonly IConfiguration? _configuration;
     private readonly IHubContext<OrderHub>? _hub;
 
     public DeliveryTrackingIncidentsController(
         IApplicationDbContext db,
         ICurrentUser currentUser,
         IBranchContext branchContext,
-        IClock clock, IHubContext<OrderHub>? hub = null)
+        IClock clock, IHubContext<OrderHub>? hub = null, IConfiguration? configuration = null)
     {
         _db = db;
         _currentUser = currentUser;
         _branchContext = branchContext;
         _clock = clock;
         _hub = hub;
+        _configuration = configuration;
     }
 
     [HttpGet("pending-count")]
@@ -346,6 +348,8 @@ public class DeliveryTrackingIncidentsController : ControllerBase
         var changed = (incident.ReviewStatus == referred) != (request.ReviewStatus == referred);
         if (request.ReviewStatus == referred && incident.ReviewStatus != referred)
         {
+            if (_configuration?.GetValue<bool>($"Discipline:{incident.TenantId}:Enabled") == true)
+                return Conflict(ApiResponse.Error("Usa Preparar expediente. Guardar la revisión no envía avisos."));
             if (incident.ClassificationReason == DeliveryTrackingEvidencePolicy.RetractedStay)
                 return Conflict(ApiResponse.Error("La evidencia del caso fue retractada."));
             var phone = await _db.Users.Where(x => x.Id == incident.DeliverymanId && x.BranchId == incident.BranchId && x.Active)
