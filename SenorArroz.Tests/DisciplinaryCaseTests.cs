@@ -548,6 +548,12 @@ public sealed class DisciplinaryCaseTests : IDisposable
             var receipt=new DisciplinaryPortalController.Access(entry.Id,Session:token,FileId:document.Id);
             Assert.IsType<UnauthorizedResult>(await portal.Receipt(receipt with {Session=null},default));
             Assert.IsType<ConflictResult>(await portal.Receipt(receipt with {FileId=Guid.NewGuid()},default));
+            var pdfBytes=document.Pdf;
+            document.Pdf=[];
+            await db.SaveChangesAsync();
+            Assert.IsType<ConflictObjectResult>(await portal.Receipt(receipt,default));
+            Assert.Null(row.DueAt);
+            document.Pdf=pdfBytes;
             var incident=await db.DeliveryTrackingIncidents.SingleAsync(i=>i.Id==1);
             incident.EvidenceComplete=false;
             await db.SaveChangesAsync();

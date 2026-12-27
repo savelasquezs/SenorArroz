@@ -106,7 +106,9 @@ public sealed class DisciplinaryPortalController(IApplicationDbContext db, ITena
         if(row.State!="approved" || opening.DeliveredAt!=null || data.Deadline!=null)return Conflict();
 
         var sources=opening.Sources;
-        if(!await db.DisciplinaryDocuments.AsNoTracking().AnyAsync(d=>d.CaseId==row.Id && d.Id==opening.Id && d.Pdf.Length>0,ct) ||
+        var pdfSize=await db.DisciplinaryDocuments.AsNoTracking().Where(d=>d.CaseId==row.Id && d.Id==opening.Id)
+            .Select(d=>d.Pdf.Length).SingleOrDefaultAsync(ct);
+        if(pdfSize==0 ||
             sources.Length>0 && await DisciplinaryEvidence.AvailableSources(db,row,sources)
                 .CountAsync(i=>db.DisciplinarySources.Any(s=>s.CaseId==row.Id && s.IncidentId==i.Id && s.Snapshot!="{}"),ct)!=sources.Length)
             return Conflict(new {reason="evidence"});
