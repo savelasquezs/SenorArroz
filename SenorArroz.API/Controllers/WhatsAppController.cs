@@ -23,8 +23,20 @@ namespace SenorArroz.API.Controllers;
 
 [ApiController]
 [Route("api/whatsapp")]
-public partial class WhatsAppController : ControllerBase
+public partial class WhatsAppController : ControllerBase, Microsoft.AspNetCore.Mvc.Filters.IAsyncActionFilter
 {
+    async Task Microsoft.AspNetCore.Mvc.Filters.IAsyncActionFilter.OnActionExecutionAsync(Microsoft.AspNetCore.Mvc.Filters.ActionExecutingContext context,
+        Microsoft.AspNetCore.Mvc.Filters.ActionExecutionDelegate next)
+    {
+        if (!Guid.TryParse(Request.Headers["X-WhatsApp-Trace"], out var trace)) { await next(); return; }
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        using var scope = _logger.BeginScope("WhatsApp trace {Trace}", trace);
+        var result = await next();
+        _logger.LogInformation("WhatsApp API Time={Time} Trace={Trace} Phase={Phase} DurationMs={Duration} Status={Status}",
+            _clock.UtcNow, trace, context.RouteData.Values["action"], started.ElapsedMilliseconds,
+            result.Exception != null ? 500 : (result.Result as Microsoft.AspNetCore.Mvc.Infrastructure.IStatusCodeActionResult)?.StatusCode ?? Response.StatusCode);
+    }
+
     private readonly IApplicationDbContext _db;
     private readonly ICurrentUser _currentUser;
     private readonly IBranchContext _branchContext;
@@ -125,7 +137,7 @@ public partial class WhatsAppController : ControllerBase
     [HttpGet("operations/request/{requestId:guid}")]
     [Authorize(Roles = "Superadmin, Admin, Cashier")]
     public async Task<IActionResult> FindManualOperation(Guid requestId, CancellationToken ct) =>
-        _queuedText is null ? NotFound() : await _queuedText.FindRequestAsync(requestId, ct);
+        _queuedText is null ? NotFound() : await _queuedText.FindRequestAsync(requestId, ct, Request);
 
     [HttpGet("status")]
     [Authorize(Roles = "Superadmin, Admin, Cashier")]
@@ -140,6 +152,9 @@ public partial class WhatsAppController : ControllerBase
         {
             Enabled = branchIds.Count > 0 || centralEnabled,
             BranchIds = branchIds,
+            RecoveryScope = _queuedText?.Scope,
+            QueuedMediaLineIds = _processingOptions.QueuedMediaLineIds,
+            RecoveryMediaKinds = _processingOptions.RecoveryMediaKinds,
             QueuedTextLineIds = _processingOptions.QueuedTextLineIds
         }, "Estado de WhatsApp obtenido."));
     }
@@ -505,7 +520,13 @@ public partial class WhatsAppController : ControllerBase
                 RawPayload = WhatsAppFlowPayload.WithoutTokens(rawPayload)
             };
             _db.WhatsAppWebhookEvents.Add(webhookEvent);
-            await _webhookProcessor.ProcessAsync(webhookEvent, rawPayload, cancellationToken);
+            try { await _webhookProcessor.ProcessAsync(webhookEvent, rawPayload, cancellationToken); }
+            catch (DbUpdateConcurrencyException) when (_processingStore is not null)
+            {
+
+                await _processingStore.RecordConflictAsync(tenantId.Value, rawPayload, cancellationToken);
+                throw;
+            }
             return Ok();
         }
     }
@@ -1136,6 +1157,12 @@ public partial class WhatsAppController : ControllerBase
         CancellationToken cancellationToken, [FromForm] int? replyToMessageId = null, [FromForm] bool asSticker = false)
     {
 
+        if (Request.Query["queue"] == "true")
+        {
+            if (_queuedText is null || !Request.Headers.ContainsKey("X-WhatsApp-Recovery"))
+                return Conflict(ApiResponse<WhatsAppMessageDto>.ErrorResponse("La recuperación de archivos no está habilitada."));
+            return await _queuedText.EnqueueMediaAsync(conversationId, file, caption, Request, cancellationToken, replyToMessageId, asSticker);
+        }
         if (_manualQueue is not null)
             return await _manualQueue.EnqueueMediaAsync(conversationId, file, caption, Request, cancellationToken, replyToMessageId, asSticker);
         _manualOperations.ControllerContext = ControllerContext;

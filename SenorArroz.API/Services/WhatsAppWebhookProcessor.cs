@@ -111,7 +111,17 @@ public sealed partial class WhatsAppWebhookProcessor
         using var document = JsonDocument.Parse(rawPayload);
         webhookEvent.Processed = await ProcessWebhookPayloadAsync(document.RootElement, webhookEvent,
             createdMessages, updatedMessages, aiProcessingChanges, awayMessageDispatches, reservationReplies, cancellationToken);
-        var released = await SaveInboundWithCommercialChoicesAsync(createdMessages, reservationReplies, cancellationToken);
+        List<(WhatsAppConversation Chat, int PreviousUser)> released;
+        try
+        {
+            released = await SaveInboundWithCommercialChoicesAsync(createdMessages, reservationReplies, cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException ex)
+        {
+            _logger.LogWarning("WhatsApp inbound conflict Phase=save Tenant={Tenant} Entities={Entities}",
+                TenantId, string.Join(",", ex.Entries.Select(x => x.Metadata.ClrType.Name).Distinct()));
+            throw;
+        }
         foreach (var messageId in updatedMessages.Select(message => message.Id).Where(id => id > 0).Distinct())
             await NotifyWhatsAppMessageCreatedAsync(messageId, cancellationToken, isUpdate: true);
         foreach (var (chat, previousUser) in released)
@@ -1108,6 +1118,56 @@ public sealed partial class WhatsAppWebhookProcessor
             : null;
     }
 
+    private async Task RefreshInboundAsync(IApplicationDbContext db, int tenantId, WhatsAppMessage[] inbound,
+        int[] ids, CancellationToken ct)
+    {
+        // Only merge the incoming messages. Routing and assignment belong to the latest attention revision.
+        var rows = await db.WhatsAppConversations.Where(c => c.TenantId == tenantId && ids.Contains(c.Id))
+            .AsNoTracking().ToDictionaryAsync(c => c.Id, ct);
+        foreach (var group in inbound.Where(m => m.Conversation.Id > 0).GroupBy(m => m.Conversation))
+        {
+            var chat = group.Key;
+            if (!rows.TryGetValue(chat.Id, out var current)) throw new DbUpdateConcurrencyException("WhatsApp conversation unavailable.");
+            var entry = db.WhatsAppConversations.Entry(chat);
+            var revision = entry.OriginalValues.GetValue<long>(nameof(chat.AttentionRevision));
+            if (current.AttentionRevision != revision)
+            {
+                _logger.LogInformation("WhatsApp inbound refreshed Entity=WhatsAppConversation Phase=save Tenant={Tenant}", tenantId);
+                entry.CurrentValues.SetValues(current);
+                entry.OriginalValues.SetValues(current);
+                foreach (var message in group)
+                {
+                    if (message.AiProcessingStatus == WhatsAppAiProcessingStatus.Pending)
+                    {
+                        message.AiProcessingStatus = WhatsAppAiProcessingStatus.Ignored;
+                        message.AiProcessingError = "attention_changed_before_ingress_processing";
+                    }
+                    if (current.AttentionMode == WhatsAppAttentionMode.Closed && message.Timestamp <= current.ClosedAt)
+                        message.IsHistorical = true;
+                }
+                if (current.AttentionMode == WhatsAppAttentionMode.Closed && group.Any(x => !x.IsHistorical))
+                    _attentionService.RequestHumanAfterNewMessage(chat, _clock.UtcNow);
+            }
+            var active = group.Where(m => !m.IsHistorical).OrderBy(m => m.Timestamp).ToArray();
+            if (active.Length == 0) continue;
+            var latest = active[^1];
+            chat.UnreadCount = current.UnreadCount + active.Length;
+            chat.LastCustomerMessageAt = current.LastCustomerMessageAt > latest.Timestamp ? current.LastCustomerMessageAt : latest.Timestamp;
+            if (current.LastMessageAt is null || latest.Timestamp >= current.LastMessageAt)
+            {
+                chat.LastMessageAt = latest.Timestamp;
+                chat.LastMessagePreview = PreviewForMedia(latest.Type, latest.TextBody);
+                chat.NeedsHumanResponse = chat.AttentionMode != WhatsAppAttentionMode.Ai;
+            }
+            else
+            {
+                chat.LastMessageAt = current.LastMessageAt;
+                chat.LastMessagePreview = current.LastMessagePreview;
+                chat.NeedsHumanResponse = current.NeedsHumanResponse;
+            }
+        }
+    }
+
     private async Task<List<(WhatsAppConversation Chat, int PreviousUser)>> SaveInboundWithCommercialChoicesAsync(
         List<WhatsAppMessage> messages, List<PendingReservationReply> reservationReplies, CancellationToken ct)
     {
@@ -1119,14 +1179,15 @@ public sealed partial class WhatsAppWebhookProcessor
         var possiblyExpired = inbound.GroupBy(x => x.Conversation.Id)
             .Select(x => x.OrderBy(m => m.Timestamp).First())
             .Where(x => WhatsAppIdleAttention.CouldExpire(x.Conversation, x.Timestamp)).ToArray();
-        var conversationIds = selections.Select(x => x.Message.Conversation.Id)
-            .Concat(possiblyExpired.Select(x => x.Conversation.Id)).Distinct().Order().ToArray();
+        var conversationIds = inbound.Select(x => x.Conversation.Id).Where(id => id > 0).Distinct().Order().ToArray();
         await using var transaction = (conversationIds.Length > 0 || reservationMatches.Count > 0) && _db.Database.IsRelational()
             ? await _db.Database.BeginTransactionAsync(ct) : null;
         if (selections.Any(x => x.Choice?.Prefix == WhatsAppCommercialDraft.AddressChoicePrefix))
             await WhatsAppAssistance.LockAsync(_db, TenantId, ct);
         foreach (var id in conversationIds)
             await WhatsAppCommercialDraft.LockAsync(_db, TenantId, id, ct);
+        if (_db.Database.IsNpgsql() && conversationIds.Length > 0)
+            await RefreshInboundAsync(_db, TenantId, inbound, conversationIds, ct);
 
         var released = new List<(WhatsAppConversation, int)>();
         foreach (var message in possiblyExpired)
@@ -1161,7 +1222,15 @@ public sealed partial class WhatsAppWebhookProcessor
                 message.Conversation.LastMessagePreview = PreviewForMedia(message.Type, message.TextBody);
         }
         var verifiedOrders = await ApplyReservationRepliesAsync(reservationMatches, ct);
-        await _db.SaveChangesAsync(ct);
+        try { await _db.SaveChangesAsync(ct); }
+        catch (DbUpdateConcurrencyException ex) when (transaction is not null && _db.Database.IsNpgsql()
+            && selections.Length == 0 && reservationMatches.Count == 0 && released.Count == 0 && ex.Entries.Count > 0
+            && ex.Entries.All(e => e.Entity is WhatsAppConversation chat && conversationIds.Contains(chat.Id)))
+        {
+            _logger.LogWarning("WhatsApp inbound retry Phase=save Entity=WhatsAppConversation Tenant={Tenant}", TenantId);
+            await RefreshInboundAsync(_db, TenantId, inbound, conversationIds, ct);
+            await _db.SaveChangesAsync(ct);
+        }
         if (transaction is not null) await transaction.CommitAsync(ct);
         foreach (var order in verifiedOrders)
             await NotifyReservationVerificationAsync(order, ct);

@@ -15,6 +15,19 @@ public sealed class WhatsAppProcessingStore(ApplicationDbContext db, ITenantExec
     public Task EnqueueAsync(int tenantId, string payload, CancellationToken ct)
         => EnqueueAsync(tenantId, WhatsAppWebhookEnvelope.Split(payload), ct);
 
+    public async Task RecordConflictAsync(int tenantId, string payload, CancellationToken ct)
+    {
+        var key = "review:" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(payload)));
+        var encrypted = protector.Protect(payload);
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO whatsapp_webhook_event (tenant_id, event_type, raw_payload, processed, processing_state,
+                processing_error, deduplication_key, protected_payload, created_at, updated_at)
+            VALUES ({tenantId}, 'webhook', jsonb_build_object(), false, 'review', 'inbound_concurrency',
+                {key}, {encrypted}, {clock.UtcNow}, {clock.UtcNow})
+            ON CONFLICT (tenant_id, deduplication_key) WHERE deduplication_key IS NOT NULL DO NOTHING
+            """, ct);
+    }
+
     public async Task EnqueueAsync(int tenantId, IReadOnlyList<WhatsAppWebhookEnvelope> envelopes, CancellationToken ct)
     {
         using var tenant = execution.BeginTenantScope(tenantId);
