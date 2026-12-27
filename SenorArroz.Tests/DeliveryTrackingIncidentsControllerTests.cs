@@ -74,7 +74,8 @@ public class DeliveryTrackingIncidentsControllerTests(Xunit.Abstractions.ITestOu
             DeliverymanExplanation = "  Había cierre vial  ",
         }, default);
 
-        Assert.IsType<OkObjectResult>(action.Result);
+        var reviewed = Assert.IsType<ApiResponse<DeliveryTrackingIncidentDetailDto>>(Assert.IsType<OkObjectResult>(action.Result).Value);
+        Assert.Equal("Administrador", reviewed.Data!.ReviewedByUserName);
         var saved = db.DeliveryTrackingIncidents.Single();
         Assert.Equal(DeliveryStayClassification.UnexpectedPlace, saved.StayClassification);
         Assert.Equal(DeliveryStayClassification.TrafficOrRoute, saved.FinalClassification);
@@ -256,6 +257,9 @@ public class DeliveryTrackingIncidentsControllerTests(Xunit.Abstractions.ITestOu
             Assert.IsType<OkObjectResult>(action.Result).Value);
 
         Assert.Equal(expectedActive, response.Data!.IsActive);
+        Assert.Equal("Centro", response.Data.BranchName);
+        Assert.Equal("Domiciliario Uno", response.Data.DeliverymanName);
+        Assert.Null(response.Data.ReviewedByUserName);
         Assert.Equal(BaseTime.AddMinutes(12), response.Data.EndedAt);
         Assert.Equal(3, response.Data.PointCount);
         Assert.Equal(720, response.Data.DurationSeconds);

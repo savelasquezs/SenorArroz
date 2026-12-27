@@ -224,10 +224,18 @@ public class DeliveryTrackingIncidentsController : ControllerBase
         long id,
         CancellationToken cancellationToken)
     {
-        var incident = await _db.DeliveryTrackingIncidents.AsNoTracking()
-            .FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
-        if (incident is null)
+        var detail = await _db.DeliveryTrackingIncidents.AsNoTracking()
+            .Where(x => x.Id == id)
+            .Select(x => new
+            {
+                Incident = x,
+                DeliverymanName = _db.Users.Where(u => u.Id == x.DeliverymanId).Select(u => u.Name).FirstOrDefault(),
+                BranchName = _db.Branches.Where(b => b.Id == x.BranchId).Select(b => b.Name).FirstOrDefault(),
+                ReviewerName = _db.Users.Where(u => u.Id == x.ReviewedByUserId).Select(u => u.Name).FirstOrDefault(),
+            }).FirstOrDefaultAsync(cancellationToken);
+        if (detail is null)
             return NotFound(ApiResponse.Error("Incidente no encontrado."));
+        var incident = detail.Incident;
         if (!CanAccessBranch(incident.BranchId))
             return Forbid();
 
@@ -267,16 +275,6 @@ public class DeliveryTrackingIncidentsController : ControllerBase
                 x.RecordedAt,
                 x.SyncedAt))
             .ToListAsync(cancellationToken);
-        var deliverymanName = await _db.Users.AsNoTracking()
-            .Where(x => x.Id == incident.DeliverymanId).Select(x => x.Name)
-            .FirstOrDefaultAsync(cancellationToken) ?? $"Domiciliario #{incident.DeliverymanId}";
-        var branchName = await _db.Branches.AsNoTracking()
-            .Where(x => x.Id == incident.BranchId).Select(x => x.Name)
-            .FirstOrDefaultAsync(cancellationToken) ?? $"Sucursal #{incident.BranchId}";
-        var reviewerName = incident.ReviewedByUserId.HasValue
-            ? await _db.Users.AsNoTracking().Where(x => x.Id == incident.ReviewedByUserId.Value)
-                .Select(x => x.Name).FirstOrDefaultAsync(cancellationToken)
-            : null;
         var isActive = incident.IncidentType switch
         {
             DeliveryTrackingIncidentType.Stay =>
@@ -293,9 +291,9 @@ public class DeliveryTrackingIncidentsController : ControllerBase
             incident.Id,
             incident.IncidentType,
             incident.BranchId,
-            branchName,
+            detail.BranchName ?? $"Sucursal #{incident.BranchId}",
             incident.DeliverymanId,
-            deliverymanName,
+            detail.DeliverymanName ?? $"Domiciliario #{incident.DeliverymanId}",
             incident.WorkSessionId,
             incident.DeliveryRouteId,
             incident.OrderId,
@@ -323,7 +321,7 @@ public class DeliveryTrackingIncidentsController : ControllerBase
             incident.AdminNotes,
             incident.DeliverymanExplanation,
             incident.ReviewedByUserId,
-            reviewerName,
+            detail.ReviewerName,
             incident.ReviewedAt,
             incident.EvidenceComplete,
             locations,
@@ -470,32 +468,28 @@ public class DeliveryTrackingIncidentsController : ControllerBase
     {
         if (!deliveryStayId.HasValue)
             return false;
-        var stay = await _db.DeliveryStays.AsNoTracking()
-            .Where(x => x.Id == deliveryStayId.Value)
-            .Select(x => new { x.LastLocationId, x.EndedAt, x.ClassificationReason })
-            .FirstOrDefaultAsync(cancellationToken);
-        if (stay is null || stay.ClassificationReason == DeliveryTrackingEvidencePolicy.RetractedStay)
-            return false;
-        var sessionIsActive = await _db.DeliveryWorkSessions.AsNoTracking()
-            .AnyAsync(x => x.Id == workSessionId && x.Status == DeliveryWorkSessionStatus.Active
-                && x.AutoCloseAt > _clock.UtcNow, cancellationToken);
-        if (!sessionIsActive)
-            return false;
-        var latestLocationId = await _db.DeliverymanLocations.AsNoTracking()
-            .Where(x => x.WorkSessionId == workSessionId)
-            .OrderByDescending(x => x.RecordedAt)
-            .ThenByDescending(x => x.Id)
-            .Select(x => (long?)x.Id)
-            .FirstOrDefaultAsync(cancellationToken);
-        var cadence = await (from session in _db.DeliveryWorkSessions.AsNoTracking()
-            join branch in _db.Branches.AsNoTracking() on session.BranchId equals branch.Id
-            join location in _db.DeliverymanLocations.AsNoTracking() on stay.LastLocationId equals location.Id
-            where session.Id == workSessionId
-            select location.TrackingMode == DeliveryTrackingMode.ActiveDelivery
-                ? branch.DeliveryTrackingActiveIntervalSeconds : branch.DeliveryTrackingLightIntervalSeconds)
-            .FirstOrDefaultAsync(cancellationToken);
-        return latestLocationId == stay.LastLocationId
-            && (_clock.UtcNow - stay.EndedAt).TotalSeconds <= Math.Max(1, cadence) * 1.5;
+        var now = _clock.UtcNow;
+        var state = await (
+            from stay in _db.DeliveryStays.AsNoTracking()
+            join session in _db.DeliveryWorkSessions on stay.WorkSessionId equals session.Id
+            join branch in _db.Branches on session.BranchId equals branch.Id
+            join location in _db.DeliverymanLocations on stay.LastLocationId equals location.Id
+            where stay.Id == deliveryStayId.Value && session.Id == workSessionId
+                && stay.ClassificationReason != DeliveryTrackingEvidencePolicy.RetractedStay
+                && session.Status == DeliveryWorkSessionStatus.Active && session.AutoCloseAt > now
+                && location.WorkSessionId == session.Id
+            select new
+            {
+                stay.EndedAt,
+                stay.LastLocationId,
+                LatestId = _db.DeliverymanLocations.Where(x => x.WorkSessionId == workSessionId)
+                    .OrderByDescending(x => x.RecordedAt).ThenByDescending(x => x.Id)
+                    .Select(x => (long?)x.Id).FirstOrDefault(),
+                Cadence = location.TrackingMode == DeliveryTrackingMode.ActiveDelivery
+                    ? branch.DeliveryTrackingActiveIntervalSeconds : branch.DeliveryTrackingLightIntervalSeconds
+            }).FirstOrDefaultAsync(cancellationToken);
+        return state != null && state.LatestId == state.LastLocationId
+            && (now - state.EndedAt).TotalSeconds <= Math.Max(1, state.Cadence) * 1.5;
     }
 
     private static string? Clean(string? value) =>
