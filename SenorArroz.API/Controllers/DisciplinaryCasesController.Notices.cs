@@ -6,6 +6,7 @@ using SenorArroz.Application.Common.Helpers;
 using Microsoft.EntityFrameworkCore;
 using SenorArroz.API.Services;
 using SenorArroz.Domain.Entities;
+using SenorArroz.Application.Features.Discipline;
 
 namespace SenorArroz.API.Controllers;
 
@@ -34,7 +35,7 @@ public sealed partial class DisciplinaryCasesController
         var (phone,email)=await Recipients(row,contact.Phone,ct);
         if(phone==null || email==null || ContactKey(row,phone,email)!=contactKey || await DisciplinaryNotifications.Retracted(db,row.Id,ct))
             return null;
-        var expires=deadline>clock.UtcNow.AddDays(6)?deadline.Value.AddDays(1):clock.UtcNow.AddDays(7);
+        var expires=AccessExpiry(deadline);
         var entry=AddAccess(row,documentId,phone,expires,"pending");
         db.EmailOutboxMessages.Add(new EmailOutboxMessage {
             TenantId=row.TenantId,MessageType=DisciplinaryNotifications.MessageType,RelatedEntityType="discipline",RelatedEntityId=row.UserId,
@@ -46,16 +47,7 @@ public sealed partial class DisciplinaryCasesController
         return entry;
     }
 
-    private string? PortalOrigin
-    {
-        get
-        {
-            var url=config[$"{Policy}:WebBaseUrl"] ?? config["Discipline:WebBaseUrl"] ?? "https://senorarroz.up.railway.app";
-            return Uri.TryCreate(url,UriKind.Absolute,out var origin) &&
-                (origin.Scheme==Uri.UriSchemeHttps || origin.IsLoopback && origin.Scheme==Uri.UriSchemeHttp)
-                ? origin.GetLeftPart(UriPartial.Authority) : null;
-        }
-    }
+    private string? PortalOrigin => DisciplinaryDispatcher.PortalOrigin(config,user.TenantId);
 
     private bool CanCorrectTerm(DisciplinaryCase row,CaseContent data,IEnumerable<DisciplinaryNotice> notices)
     {
@@ -90,7 +82,7 @@ public sealed partial class DisciplinaryCasesController
             kind=data.Publications.FirstOrDefault(p=>p.Id==x.DocumentId)?.Kind ??
                 (data.Publications.Any(p=>p.ClosureId==x.DocumentId || p.ClosedAt!=null && p.Delivery?.CopyId==x.DocumentId)?"close":"deliver")});
         var correctionDays=CanCorrectTerm(row,data,entries) ? ConfiguredDays : (int?)null;
-        return Ok(new {enabled=CanSend && !NotifyBoth,notifyBoth=NotifyBoth,pair,documentId=document?.Id,ending=verified?phone?[^4..]:null,notices,correctionDays});
+        return Ok(new {row.Version,enabled=CanSend && !NotifyBoth,notifyBoth=NotifyBoth,pair,documentId=document?.Id,ending=verified?phone?[^4..]:null,notices,correctionDays});
     }
 
     [HttpPost("{id:guid}/notices")]
@@ -108,12 +100,17 @@ public sealed partial class DisciplinaryCasesController
         if(previous is {RevokedAt:null})return Conflict(new{message="Ya existe un aviso. Antes de renovar, revisa la entrega y retira el acceso anterior."});
         var (phone,verified)=await sender.DisciplineContactAsync(row.TenantId,row.UserId,row.BranchId,ct);
         if(!verified||phone==null||phone[^4..]!=request.Ending)return Conflict(new{message="El contacto cambió o requiere verificación."});
-        foreach(var file in data.Files)await VerifiedBytes(file,ct);
-        var deadline=row.State=="waiting"?data.Deadline:data.ReviewUntil;
-        var expires=deadline>clock.UtcNow.AddDays(6)?deadline.Value.AddDays(1):clock.UtcNow.AddDays(7);
+        foreach(var file in data.Files)await storage.VerifiedBytes(file,ct);
+        var deadline=row.State=="approved" && document.VacationUntil.HasValue
+            ? CaseProcedure.DefenseDeadline(clock.UtcNow,data.DefenseDays,document.VacationUntil)
+            : row.State=="waiting"?data.Deadline:data.ReviewUntil;
+        var expires=AccessExpiry(deadline);
         AddAccess(row,document.Id,phone,expires,"pending",previous==null ? document.EvidenceNoticeId : null);
         return await Commit(row,data,"notice",ct);
     }
+
+    private DateTime AccessExpiry(DateTime? deadline) =>
+        deadline>clock.UtcNow.AddDays(6)?deadline.Value.AddDays(1):clock.UtcNow.AddDays(7);
 
     private DisciplinaryNotice AddAccess(DisciplinaryCase row,Guid documentId,string phone,DateTime expires,string status,Guid? id=null)
     {

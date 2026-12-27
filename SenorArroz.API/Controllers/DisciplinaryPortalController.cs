@@ -87,12 +87,61 @@ public sealed class DisciplinaryPortalController(IApplicationDbContext db, ITena
         var opening=docs.Last(x=>x.Kind=="approve");
         var current=Current(entry,data);
         return new {row.Employee,row.Version,data.Branch,data.Employer,data.Regulation,data.DefenseDays,
+            receiptFor=current && row.State=="approved" && opening.DeliveredAt==null && opening.Id==entry.DocumentId ? (Guid?)opening.Id : null,
             facts=data.Facts.Select(f=>new{f.Day,f.Story,f.Id,f.IncidentId,f.Observation,f.StayContext,f.Articles}),
             docs=docs.Select(p=>new{p.Id,p.Kind,p.Version,p.At,deliveredAt=p.Delivery==null?null:p.DeliveredAt}),
             closure=current?CaseProcedure.Closure(row,data):null,
             files=data.Files.Where(f=>opening.Files.Contains(f.Id)).Select(f=>new{f.Id,f.FactId,f.Name}),
             responses=data.Responses.Where(f=>f.Author==entry.UserId).Select(f=>new{f.Id,f.Name}),
             status=current?row.State:"previous",deadline=current?data.Deadline:null,reviewUntil=current?data.ReviewUntil:null};
+    }
+
+    [HttpPost("receipt")]
+    public Task<IActionResult> Receipt(Access input,CancellationToken ct)=>WithNotice(input,true,async(entry,row,data,_)=>
+    {
+        var opening=data.Publications.LastOrDefault(p=>p.Kind=="approve");
+        if(opening==null || input.FileId!=opening.Id || entry.DocumentId!=opening.Id ||
+            entry.AccessedAt==null || !Current(entry,data))return Conflict();
+        if(row.State=="waiting" && opening.DeliveredAt!=null)return Ok(PublicView(entry,row,data));
+        if(row.State!="approved" || opening.DeliveredAt!=null || data.Deadline!=null)return Conflict();
+
+        var sources=opening.Sources;
+        var pdfSize=await db.DisciplinaryDocuments.AsNoTracking().Where(d=>d.CaseId==row.Id && d.Id==opening.Id)
+            .Select(d=>d.Pdf.Length).SingleOrDefaultAsync(ct);
+        if(pdfSize==0 ||
+            sources.Length>0 && await DisciplinaryEvidence.AvailableSources(db,row,sources)
+                .CountAsync(i=>db.DisciplinarySources.Any(s=>s.CaseId==row.Id && s.IncidentId==i.Id && s.Snapshot!="{}"),ct)!=sources.Length)
+            return Conflict(new {reason="evidence"});
+        var files=data.Files.Where(f=>opening.Files.Contains(f.Id)).ToList();
+        if(files.Count!=opening.Files.Length)return Conflict(new {reason="evidence"});
+        foreach(var file in files)await storage.VerifiedBytes(file,ct);
+
+        var now=clock.UtcNow;
+        if(now>=entry.ExpiresAt)return NotFound();
+        var until=CaseProcedure.DefenseDeadline(now,data.DefenseDays,opening.VacationUntil);
+        var channel=input.Session!.StartsWith("m-",StringComparison.Ordinal)?"correo":"WhatsApp";
+        var receipt=$"Apertura v{opening.Version} en el portal con código por {channel}. PDF, {sources.Length} registros GPS y {files.Count} anexos disponibles.";
+        var delivered=CaseProcedure.Apply(row,data,new(row.Version,"deliver",receipt,now,until,Confirmed:true),
+            now,"Registro automático del portal",null,digital:true)!;
+        var origin=DisciplinaryDispatcher.PortalOrigin(config,row.TenantId);
+        var link=origin==null ? null : $"{origin}/mi-caso#d-{entry.Id:D}";
+        db.DisciplinaryDocuments.Add(new DisciplinaryDocument {TenantId=row.TenantId,CaseId=row.Id,Id=delivered.PrintId(),
+            Pdf=DisciplinaryPdf.Render(row,data,delivered,link)});
+        if(entry.ExpiresAt<until.AddDays(1))entry.ExpiresAt=until.AddDays(1);
+        row.DueAt=until;
+        await SaveActivity(entry,row,data,"deliver",now,ct,receipt);
+        return Ok(PublicView(entry,row,data));
+    },ct);
+
+    private async Task SaveActivity(DisciplinaryNotice entry,DisciplinaryCase row,CaseContent data,string action,
+        DateTime now,CancellationToken ct,string? text=null)
+    {
+        row.Version++;
+        row.UpdatedAt=now;
+        data.History.Add(new(action,row.UserId,now,row.Version,text));
+        row.Content=JsonSerializer.Serialize(data);
+        entry.Revision=Guid.NewGuid();
+        await db.SaveChangesAsync(ct);
     }
 
     [HttpPost("download")]
@@ -117,8 +166,7 @@ public sealed class DisciplinaryPortalController(IApplicationDbContext db, ITena
         var item=data.Files.Where(f=>opening.Files.Contains(f.Id)).Concat(data.Responses.Where(x=>x.Author==entry.UserId))
             .FirstOrDefault(f=>f.Id==input.FileId);
         if(item==null)return NotFound();
-        var bytes=await storage.DownloadAsync(item.Key,item.Size,ct);
-        if(Convert.ToHexString(SHA256.HashData(bytes))!=item.Digest)return Conflict();
+        var bytes=await storage.VerifiedBytes(item,ct);
         return File(bytes,item.Mime,item.Name);
     },ct);
 
@@ -143,13 +191,8 @@ public sealed class DisciplinaryPortalController(IApplicationDbContext db, ITena
             data.Responses.AddRange(added);
             db.DisciplinaryDocuments.Add(new DisciplinaryDocument {TenantId=row.TenantId,CaseId=row.Id,Id=doc.Id,
                 Pdf=DisciplinaryPdf.Render(row,data,doc)});
-            row.Version++;
-            row.UpdatedAt=clock.UtcNow;
-            data.History.Add(new(input.Action,row.UserId,row.UpdatedAt,row.Version));
-            row.Content=JsonSerializer.Serialize(data);
-            entry.Revision=Guid.NewGuid();
             saving=true;
-            await db.SaveChangesAsync(ct);
+            await SaveActivity(entry,row,data,input.Action,clock.UtcNow,ct);
             return Ok(PublicView(entry,row,data));
         }
         catch(Exception error) when(!saving || error is DbUpdateConcurrencyException)

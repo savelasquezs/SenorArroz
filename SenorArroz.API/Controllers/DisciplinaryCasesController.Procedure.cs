@@ -72,9 +72,7 @@ public sealed partial class DisciplinaryCasesController
             var sources=data.Facts.Where(x=>x.IncidentId.HasValue).Select(x=>x.IncidentId!.Value).ToArray();
             if(sources.Length>0)
             {
-                var valid=await db.DeliveryTrackingIncidents.AsNoTracking().Where(x=>sources.Contains(x.Id)
-                    && x.BranchId==row.BranchId && x.DeliverymanId==row.UserId && x.EvidenceComplete &&
-                    x.ClassificationReason!=DeliveryTrackingEvidencePolicy.RetractedStay).ToListAsync(ct);
+                var valid=await DisciplinaryEvidence.AvailableSources(db,row,sources).ToListAsync(ct);
                 if(valid.Count!=sources.Length)return Conflict(new{message="Hay una prueba GPS incompleta, retirada o no disponible. Revisa el caso."});
                 if(input.Action=="approve" && input.Confirmed && row.State=="draft")
                 {
@@ -97,7 +95,7 @@ public sealed partial class DisciplinaryCasesController
                 }
             }
             if(input.Action!="decide")
-                foreach(var file in data.Files)await VerifiedBytes(file,ct);
+                foreach(var file in data.Files)await storage.VerifiedBytes(file,ct);
         }
         var publication=CaseProcedure.Apply(row,data,input,clock.UtcNow,signature,
             DateOnly.TryParseExact(config[$"{Policy}:EffectiveFrom"],"yyyy-MM-dd",out var effective)?effective:null,digital:digital,configuredDays:ConfiguredDays);
@@ -116,14 +114,16 @@ public sealed partial class DisciplinaryCasesController
                 notice.Revision=Guid.NewGuid();
             }
         }
+        var accessUntil=row.State=="approved" && publication?.VacationUntil is {} end
+            ? CaseProcedure.DefenseDeadline(clock.UtcNow,data.DefenseDays,end)
+            : row.State=="waiting"?data.Deadline:data.ReviewUntil;
         DisciplinaryNotice? queued=null;
         if(input.NotifyContact!=null)
         {
             if(!NotifyBoth || !input.Confirmed || PortalOrigin==null || publication==null ||
                 !(input.Action is "approve" or "deadline" or "decide" or "resolve" or "close" ||
                     input.Action=="deliver" && (input.Until!=null || row.State=="closed")))return BadRequest();
-            var until=row.State=="waiting"?data.Deadline:data.ReviewUntil;
-            queued=await QueueBoth(row,publication.PrintId(),input.NotifyContact,until,ct);
+            queued=await QueueBoth(row,publication.PrintId(),input.NotifyContact,accessUntil,ct);
             if(queued==null)return Conflict(new{message="Revisa los datos de contacto y las pruebas. No se guardó la actuación ni se enviaron avisos."});
         }
         if(publication!=null)
@@ -143,7 +143,7 @@ public sealed partial class DisciplinaryCasesController
                         else
                         {
                             var contact=await contacts.DisciplineContactAsync(row.TenantId,row.UserId,row.BranchId,ct);
-                            if(contact.Phone!=null)notice=AddAccess(row,publication.Id,contact.Phone,clock.UtcNow.AddDays(7),"pdf");
+                            if(contact.Phone!=null)notice=AddAccess(row,publication.Id,contact.Phone,AccessExpiry(accessUntil),"pdf");
                         }
                     }
                     var noticeId=input.Action=="approve" ? queued?.Id ?? notice?.Id ?? publication.EvidenceNoticeId :

@@ -50,7 +50,8 @@ public sealed class DisciplinaryCaseTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task PairedNoticesKeepChangesPrivateAndRequireIndependentVerification(bool appeal)
+    [InlineData(false,true)]
+    public async Task PairedNoticesKeepChangesPrivateAndRequireIndependentVerification(bool appeal,bool automatic=false)
     {
         config["Discipline:1:Portal"]="true";
         config["Discipline:1:NotifyBoth"]="true";
@@ -138,7 +139,16 @@ public sealed class DisciplinaryCaseTests : IDisposable
         Assert.False(await DisciplinaryNotifications.CanDeliver(db,db.EmailOutboxMessages.Single(),clock.UtcNow,default));
         owner.Email="demo@example.org";
         await db.SaveChangesAsync();
-        await Publish(new(row.Version,"deliverDigital","Recepción verificada",clock.UtcNow,clock.UtcNow.AddDays(9)));
+        if(automatic)
+        {
+            var input=new DisciplinaryPortalController.Access(first.Id,Session:session,FileId:first.DocumentId);
+            Assert.IsType<OkObjectResult>(await portal.Receipt(input,default));
+            Assert.Equal("waiting",row.State);
+            Assert.Equal(new DateTime(2026,12,11,4,59,59,999,DateTimeKind.Utc),row.DueAt);
+            Assert.True(first.ExpiresAt>=row.DueAt.Value.AddDays(1));
+            Assert.Contains("correo",JsonSerializer.Deserialize<CaseContent>(row.Content)!.Publications[0].Receipt);
+        }
+        else await Publish(new(row.Version,"deliverDigital","Recepción verificada",clock.UtcNow,clock.UtcNow.AddDays(9)));
         var deadline=await Publish(new(row.Version,"deadline","Ampliación",Until:clock.UtcNow.AddDays(14)));
         Assert.True(first.ExpiresAt>clock.UtcNow.AddDays(14));
         var updated=await View(deadline);
@@ -157,7 +167,7 @@ public sealed class DisciplinaryCaseTests : IDisposable
         var closed=(await View(closure)).GetProperty("record");
         Assert.Equal("closed",closed.GetProperty("status").GetString());
         Assert.False(string.IsNullOrEmpty(closed.GetProperty("closure").GetString()));
-        Assert.Equal(appeal?7:6,db.EmailOutboxMessages.Count());
+        Assert.Equal(automatic?5:appeal?7:6,db.EmailOutboxMessages.Count());
         Assert.Equal(db.DisciplinaryNotices.Count(),db.EmailOutboxMessages.Count());
         Assert.IsType<OkObjectResult>(await Api().Revoke(id,closure.Id,new(row.Version,"Retiro"),default));
         Assert.False(await DisciplinaryNotifications.CanDeliver(db,await DisciplinaryNotifications.For(db,closure).SingleAsync(),clock.UtcNow,default));
@@ -447,8 +457,15 @@ public sealed class DisciplinaryCaseTests : IDisposable
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task PrivatePortalKeepsEarlyResponseAndConfirmsDeliverySeparately(bool send)
+    [InlineData(true,true,false)]
+    [InlineData(false,true,true)]
+    public async Task PortalDeliveryAndAuthenticatedReceipt(bool send,bool automatic=false,bool vacation=false)
     {
+        if(automatic)
+        {
+            clock.UtcNow=new DateTime(2026,12,31,19,0,0,DateTimeKind.Utc);
+            config["Discipline:1:DefenseBusinessDays"]="3";
+        }
         config["Discipline:1:Portal"]="true";
         config["Discipline:1:Send"]=send.ToString();
         config["Discipline:1:Template"]="case_private";
@@ -481,7 +498,8 @@ public sealed class DisciplinaryCaseTests : IDisposable
             .AddSingleton(config).AddSingleton(messenger).BuildServiceProvider();
         await Api().Save(id,new(0,2,1,[fact with {IncidentId=1}]),default);
         var row=await db.DisciplinaryCases.SingleAsync();
-        await Api().Advance(id,new(row.Version,"approve",Confirmed:true),default);
+        await Api().Advance(id,new(row.Version,"approve",Confirmed:true,
+            VacationUntil:vacation?new DateOnly(2027,1,19):null),default);
         var document=await db.DisciplinaryDocuments.SingleAsync();
         async Task<IActionResult> Notify()=>await Api().Send(id,new(row.Version,document.Id,"0000",true),messenger,default);
         if(send)
@@ -522,6 +540,64 @@ public sealed class DisciplinaryCaseTests : IDisposable
         Assert.Equal(document.Pdf,Assert.IsType<FileContentResult>(await portal.Download(new(entry.Id,Session:token,FileId:document.Id),default)).FileContents);
         Assert.IsType<FileContentResult>(await portal.Download(new(entry.Id,Session:token,Source:1),default));
         Assert.IsType<NotFoundResult>(await portal.Download(new(entry.Id,Session:token,Source:2),default));
+        if(automatic)
+        {
+            Assert.Equal(document.Id,json.GetProperty("record").GetProperty("receiptFor").GetGuid());
+            Assert.Null(row.DueAt);
+            var version=row.Version;
+            var receipt=new DisciplinaryPortalController.Access(entry.Id,Session:token,FileId:document.Id);
+            Assert.IsType<UnauthorizedResult>(await portal.Receipt(receipt with {Session=null},default));
+            Assert.IsType<ConflictResult>(await portal.Receipt(receipt with {FileId=Guid.NewGuid()},default));
+            var pdfBytes=document.Pdf;
+            document.Pdf=[];
+            await db.SaveChangesAsync();
+            Assert.IsType<ConflictObjectResult>(await portal.Receipt(receipt,default));
+            Assert.Null(row.DueAt);
+            document.Pdf=pdfBytes;
+            var incident=await db.DeliveryTrackingIncidents.SingleAsync(i=>i.Id==1);
+            incident.EvidenceComplete=false;
+            await db.SaveChangesAsync();
+            Assert.IsType<ConflictObjectResult>(await portal.Receipt(receipt,default));
+            Assert.Equal(version,row.Version);
+            Assert.Null(row.DueAt);
+            incident.EvidenceComplete=true;
+            await db.SaveChangesAsync();
+            var expected=new DateTime(2027,1,vacation?23:7,4,59,59,999,DateTimeKind.Utc);
+            if(vacation)Assert.True(entry.ExpiresAt>expected);
+            var received=clock.UtcNow=clock.UtcNow.AddMinutes(1);
+            var resultView=Assert.IsType<OkObjectResult>(await portal.Receipt(receipt,default));
+            var view=JsonSerializer.SerializeToElement(resultView.Value,JsonSerializerOptions.Web);
+            Assert.Equal(expected,view.GetProperty("deadline").GetDateTime());
+            Assert.Equal(received,view.GetProperty("docs")[0].GetProperty("deliveredAt").GetDateTime());
+            Assert.Equal("waiting",view.GetProperty("status").GetString());
+            Assert.Equal(JsonValueKind.Null,view.GetProperty("receiptFor").ValueKind);
+            var saved=JsonSerializer.Deserialize<CaseContent>(row.Content)!;
+            Assert.Equal(row.UserId,saved.History.Last().Actor);
+            Assert.Equal(expected,saved.Publications.Single().Delivery!.Until);
+            Assert.Equal(received,saved.Publications.Single().DeliveredAt);
+            Assert.Equal(expected,row.DueAt);
+            Assert.True(entry.ExpiresAt>expected);
+            clock.UtcNow=clock.UtcNow.AddMinutes(2);
+            Assert.IsType<OkObjectResult>(await portal.Receipt(receipt,default));
+            Assert.Equal(version+1,row.Version);
+            Assert.Equal(2,db.DisciplinaryDocuments.Count());
+            Assert.Equal(document.Pdf,Assert.IsType<FileContentResult>(await Api().Document(id,document.Id,default,true)).FileContents);
+            var copy=Assert.IsType<FileContentResult>(await portal.Download(receipt,default));
+            using(var pdf=PdfReader.Open(new MemoryStream(copy.FileContents),PdfDocumentOpenMode.Import))
+                Assert.Equal(2,pdf.Pages[0].Annotations.Count);
+            Assert.IsType<OkObjectResult>(await portal.Respond(new(entry.Id,token,row.Version,"response","Mi versión"),null,default));
+            var extension=new CaseStep(row.Version,"deadline",Confirmed:true,VacationUntil:new DateOnly(2027,1,26));
+            Assert.IsType<OkObjectResult>(await Api().Advance(id,extension,default));
+            Assert.Equal(new DateTime(2027,1,30,4,59,59,999,DateTimeKind.Utc),row.DueAt);
+            Assert.Equal(row.DueAt.Value.AddDays(1),entry.ExpiresAt);
+            Assert.IsType<OkObjectResult>(await portal.Receipt(receipt,default));
+            Assert.Equal(row.DueAt.Value.AddDays(1),entry.ExpiresAt);
+            await Assert.ThrowsAsync<SenorArroz.Domain.Exceptions.BusinessException>(()=>
+                Api().Advance(id,extension with {Version=row.Version,VacationUntil=new DateOnly(2027,1,19)},default));
+            clock.UtcNow=clock.UtcNow.AddMinutes(21);
+            Assert.IsType<UnauthorizedResult>(await portal.Receipt(receipt,default));
+            return;
+        }
         var reply=new DisciplinaryPortalController.ResponseInput(entry.Id,token,row.Version,"response","Solicité permiso.");
         Assert.IsType<OkObjectResult>(await portal.Respond(reply,null,default));
         Assert.IsType<ConflictResult>(await portal.Respond(reply,null,default));
