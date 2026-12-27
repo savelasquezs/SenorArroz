@@ -30,6 +30,9 @@ public sealed partial class DisciplinaryCasesController
         return pdf==null?NotFound():File(pdf,"application/pdf","actuacion.pdf");
     }
 
+    private async Task<bool> CanOpen(DisciplinaryNotice notice,CancellationToken ct)=>
+        notice.Available(clock.UtcNow) || notice.Available(clock.UtcNow,true) && await DisciplinaryNotifications.For(db,notice).AnyAsync(ct);
+
     [HttpPost("{id:guid}/actions")]
     public async Task<IActionResult> Advance(Guid id,CaseStep input,CancellationToken ct)
     {
@@ -59,7 +62,7 @@ public sealed partial class DisciplinaryCasesController
                 return Conflict(new{message="Hay un aviso en curso. Actualiza su estado antes de continuar."});
             if(input.Action=="deliverDigital")
             {
-                if(notice?.AccessedAt is not DateTime read || input.At==null || input.At<read.AddSeconds(-59) || !notice.Available(clock.UtcNow) || string.IsNullOrWhiteSpace(input.Text))
+                if(notice?.AccessedAt is not DateTime read || input.At==null || input.At<read.AddSeconds(-59) || !await CanOpen(notice,ct) || string.IsNullOrWhiteSpace(input.Text))
                     return Conflict(new{message="Verifica la consulta autenticada y registra la constancia de recepción."});
                 input=input with {Action="deliver", At=input.At<read?read:input.At,Text="Portal privado. "+input.Text};
             }
@@ -107,24 +110,32 @@ public sealed partial class DisciplinaryCasesController
         if(notice!=null && input.Action is "deliver" or "deadline")
         {
             var until=row.State=="waiting"?data.Deadline:data.ReviewUntil;
-            if(until.HasValue && notice.Available(clock.UtcNow) && notice.ExpiresAt<until.Value.AddDays(1))
+            if(until.HasValue && notice.ExpiresAt<until.Value.AddDays(1) && await CanOpen(notice,ct))
             {
                 notice.ExpiresAt=until.Value.AddDays(1);
                 notice.Revision=Guid.NewGuid();
             }
+        }
+        DisciplinaryNotice? queued=null;
+        if(input.NotifyContact!=null)
+        {
+            if(!NotifyBoth || !input.Confirmed || PortalOrigin==null || publication==null ||
+                !(input.Action is "approve" or "deadline" or "decide" or "resolve" or "close" ||
+                    input.Action=="deliver" && (input.Until!=null || row.State=="closed")))return BadRequest();
+            var until=row.State=="waiting"?data.Deadline:data.ReviewUntil;
+            queued=await QueueBoth(row,publication.PrintId(),input.NotifyContact,until,ct);
+            if(queued==null)return Conflict(new{message="Revisa los datos de contacto y las pruebas. No se guardó la actuación ni se enviaron avisos."});
         }
         if(publication!=null)
         {
             string? evidenceUrl=null;
             if(publication.Kind=="approve" && data.Facts.Any(f=>f.StayContext!=null))
             {
-                var baseUrl=config[$"{Policy}:WebBaseUrl"] ?? config["Discipline:WebBaseUrl"] ?? "https://senorarroz.up.railway.app";
-                if(DisciplinaryDispatcher.Active(config,row.TenantId) && Uri.TryCreate(baseUrl,UriKind.Absolute,out var origin)
-                    && (origin.Scheme==Uri.UriSchemeHttps || origin.IsLoopback && origin.Scheme==Uri.UriSchemeHttp))
+                if(DisciplinaryDispatcher.Active(config,row.TenantId) && PortalOrigin is {} origin)
                 {
-                    if(input.Action=="approve")
+                    if(input.Action=="approve" && queued==null)
                     {
-                        if(CanSend)
+                        if(CanSend && !NotifyBoth)
                         {
                             publication=publication with {EvidenceNoticeId=Guid.NewGuid()};
                             data.Publications[^1]=publication;
@@ -132,18 +143,20 @@ public sealed partial class DisciplinaryCasesController
                         else
                         {
                             var contact=await contacts.DisciplineContactAsync(row.TenantId,row.UserId,row.BranchId,ct);
-                            if(contact.Phone!=null)notice=AddAccess(row,publication,contact.Phone,clock.UtcNow.AddDays(7),"pdf");
+                            if(contact.Phone!=null)notice=AddAccess(row,publication.Id,contact.Phone,clock.UtcNow.AddDays(7),"pdf");
                         }
                     }
-                    var noticeId=notice?.Available(clock.UtcNow)==true ? notice.Id :
-                        input.Action=="approve" ? publication.EvidenceNoticeId : null;
-                    if(noticeId.HasValue)evidenceUrl=$"{origin.GetLeftPart(UriPartial.Authority)}/mi-caso#d-{noticeId:D}";
+                    var noticeId=input.Action=="approve" ? queued?.Id ?? notice?.Id ?? publication.EvidenceNoticeId :
+                        notice!=null && await CanOpen(notice,ct) ? notice.Id : queued?.Id;
+                    if(noticeId.HasValue)evidenceUrl=$"{origin}/mi-caso#d-{noticeId:D}";
                 }
             }
             db.DisciplinaryDocuments.Add(new DisciplinaryDocument{Id=publication.PrintId(),TenantId=row.TenantId,CaseId=id,
                 Pdf=DisciplinaryPdf.Render(row,data,publication,evidenceUrl)});
         }
-        return await Commit(row,data,input.Action,ct,publication==null || input.Action is "deliver" or "close"?input.Text:null);
+        var savedAction=await Commit(row,data,input.Action,ct,publication==null || input.Action is "deliver" or "close"?input.Text:null);
+        if(queued!=null && savedAction is OkObjectResult)mailSignal?.Pulse();
+        return savedAction;
     }
 
     [HttpPost("{id:guid}/responses/files"),RequestSizeLimit(6*1024*1024)]

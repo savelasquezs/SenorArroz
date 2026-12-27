@@ -8,6 +8,7 @@ using Moq;
 using PdfSharp.Pdf.IO;
 using SenorArroz.API.Controllers;
 using SenorArroz.Application.Common.Interfaces;
+using SenorArroz.Application.Common.Helpers;
 using SenorArroz.Application.Common.Models;
 using SenorArroz.Application.Features.Discipline;
 using SenorArroz.Domain.Entities;
@@ -45,6 +46,123 @@ public sealed class DisciplinaryCaseTests : IDisposable
     }
     public void Dispose()=>db.Dispose();
     Task<IActionResult> Create()=>Api().Save(id,new(0,2,1,[fact]),default);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PairedNoticesKeepChangesPrivateAndRequireIndependentVerification(bool appeal)
+    {
+        config["Discipline:1:Portal"]="true";
+        config["Discipline:1:NotifyBoth"]="true";
+        config["Discipline:1:Template"]="case_private";
+        config["Discipline:Dispatch"]="true";
+        config["StaffMfa:WhatsAppTemplate"]="otp";
+        config["StaffMfa:SenderBranchId"]="1";
+        config["StaffMfa:SenderNumberId"]="sender";
+        config["StaffMfa:SenderTokenSha256"]=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData("fixture"u8));
+        var owner=db.Users.Local.Single(x=>x.Id==2);
+        owner.Phone="3000000000";
+        owner.Email="demo@example.org";
+        db.WhatsAppBranchSettings.Add(new WhatsAppBranchSetting{BranchId=1,PhoneNumberId="sender",
+            AccessToken="fixture",IsActive=true,IsVerified=true});
+        await db.SaveChangesAsync();
+        var cloud=new Mock<IWhatsAppCloudClient>(MockBehavior.Strict);
+        var email=new Mock<SenorArroz.Domain.Interfaces.Services.IStaffMfaEmailSender>(MockBehavior.Strict);
+        var otp="";
+        email.Setup(x=>x.SendCodeAsync("demo@example.org",It.IsAny<string>(),It.IsAny<Guid>(),It.IsAny<CancellationToken>()))
+            .Callback((string _,string code,Guid _,CancellationToken _)=>otp=code).ReturnsAsync(true);
+        var messenger=new DeliveryCaseMessenger(db,config,cloud.Object);
+        using var services=new ServiceCollection().AddSingleton<IApplicationDbContext>(db)
+            .AddSingleton<ITenantExecutionContext>(TestTenantContext.Default).AddSingleton<IClock>(clock)
+            .AddSingleton(config).AddSingleton(messenger).BuildServiceProvider();
+        var portal=new DisciplinaryPortalController(db,TestTenantContext.Default,config,clock,
+            new Microsoft.AspNetCore.DataProtection.EphemeralDataProtectionProvider(),messenger,
+            new DisciplinaryStorage(config,TestTenantContext.Default),email.Object);
+        await Api().Save(id,new(0,2,1,[fact with {IncidentId=1}]),default);
+        Assert.Empty(db.EmailOutboxMessages);
+        Assert.Empty(db.DisciplinaryNotices);
+        var row=await db.DisciplinaryCases.SingleAsync();
+        async Task<JsonElement> Channel()=>JsonSerializer.SerializeToElement(
+            Assert.IsType<OkObjectResult>(await Api().Notices(id,messenger,default)).Value,JsonSerializerOptions.Web);
+        var other=db.Users.Local.Single(x=>x.Id==3);
+        other.Email="DEMO@example.org";
+        await db.SaveChangesAsync();
+        Assert.Equal(JsonValueKind.Null,(await Channel()).GetProperty("pair").ValueKind);
+        other.Email="";
+        await db.SaveChangesAsync();
+
+        async Task<DisciplinaryNotice> Publish(CaseStep step,bool fail=false)
+        {
+            var pair=(await Channel()).GetProperty("pair");
+            Assert.DoesNotContain(owner.Email,pair.GetRawText());
+            var input=step with {Confirmed=true,NotifyContact=pair.GetProperty("key").GetString()};
+            Assert.IsType<OkObjectResult>(await Api().Advance(id,input,default));
+            Assert.IsType<ConflictObjectResult>(await Api().Advance(id,input,default));
+            var doc=JsonSerializer.Deserialize<CaseContent>(row.Content)!.Publications.Last().PrintId();
+            var notice=await db.DisciplinaryNotices.SingleAsync(n=>n.DocumentId==doc);
+            var mail=await DisciplinaryNotifications.For(db,notice).SingleAsync();
+            Assert.True(await DisciplinaryNotifications.CanDeliver(db,mail,clock.UtcNow,default));
+            Assert.Contains($"/mi-caso#d-{notice.Id:D}/correo",mail.Body);
+            Assert.DoesNotContain("sanción",mail.Body+mail.Subject,StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(owner.Name,mail.Body);
+            Assert.DoesNotContain(fact.Story,mail.Body);
+            Assert.Equal("pending",mail.Status);
+            Assert.Equal("pending",notice.Status);
+            cloud.Setup(x=>x.SendPrivateLinkAsync("sender","fixture","573000000000","case_private","es_CO",
+                "d-"+notice.Id.ToString("D"),It.IsAny<CancellationToken>())).ReturnsAsync(new WhatsAppCloudSendResult(!fail,fail?null:"test-link",null));
+            Assert.True(await DisciplinaryDispatcher.Dispatch(services,default));
+            Assert.False(await DisciplinaryDispatcher.Dispatch(services,default));
+            Assert.Equal(fail?"failed":"accepted",notice.Status);
+            clock.UtcNow=clock.UtcNow.AddMinutes(1);
+            return notice;
+        }
+
+        async Task<JsonElement> View(DisciplinaryNotice notice)
+        {
+            Assert.IsType<NoContentResult>(await portal.Code(new(notice.Id,Email:true),default));
+            Assert.IsType<UnauthorizedResult>(await portal.Verify(new(notice.Id,otp),default));
+            var verified=Assert.IsType<OkObjectResult>(await portal.Verify(new(notice.Id,otp,Email:true),default));
+            Assert.IsType<BadRequestResult>(await portal.Verify(new(notice.Id,otp,Email:true),default));
+            return JsonSerializer.SerializeToElement(verified.Value,JsonSerializerOptions.Web);
+        }
+
+        var first=await Publish(new(row.Version,"approve"),true);
+        var access=await View(first);
+        Assert.Equal("approved",row.State);
+        Assert.Null(JsonSerializer.Deserialize<CaseContent>(row.Content)!.Deadline);
+        var session=access.GetProperty("session").GetString();
+        Assert.IsType<FileContentResult>(await portal.Download(new(first.Id,Session:session,FileId:first.DocumentId),default));
+        owner.Email="changed@example.org";
+        await db.SaveChangesAsync();
+        Assert.IsType<NotFoundResult>(await portal.Download(new(first.Id,Session:session,FileId:first.DocumentId),default));
+        Assert.False(await DisciplinaryNotifications.CanDeliver(db,db.EmailOutboxMessages.Single(),clock.UtcNow,default));
+        owner.Email="demo@example.org";
+        await db.SaveChangesAsync();
+        await Publish(new(row.Version,"deliverDigital","Recepción verificada",clock.UtcNow,clock.UtcNow.AddDays(9)));
+        var deadline=await Publish(new(row.Version,"deadline","Ampliación",Until:clock.UtcNow.AddDays(14)));
+        Assert.True(first.ExpiresAt>clock.UtcNow.AddDays(14));
+        var updated=await View(deadline);
+        Assert.Equal("waiting",updated.GetProperty("record").GetProperty("status").GetString());
+        var reply=new DisciplinaryPortalController.ResponseInput(deadline.Id,updated.GetProperty("session").GetString()!,
+            row.Version,"response","Respuesta privada");
+        Assert.IsType<OkObjectResult>(await portal.Respond(reply,null,default));
+        clock.UtcNow=clock.UtcNow.AddDays(15);
+        var decision=await Publish(new(row.Version,"decide","Sanción",Findings:["Valoración"],Review:"Por escrito",Outcome:"sanction"));
+        Assert.Equal("decided",(await View(decision)).GetProperty("record").GetProperty("status").GetString());
+        await Publish(new(row.Version,"deliver","Constancia",clock.UtcNow,clock.UtcNow.AddDays(2)));
+        if(appeal)Assert.IsType<OkObjectResult>(await Api().Advance(id,new(row.Version,"appeal","Revisar"),default));
+        clock.UtcNow=clock.UtcNow.AddDays(3);
+        if(appeal)await Publish(new(row.Version,"resolve","Revocada",Outcome:"archive"));
+        var closure=await Publish(appeal?new(row.Version,"deliver","Constancia",clock.UtcNow):new(row.Version,"close","Plazo vencido"));
+        var closed=(await View(closure)).GetProperty("record");
+        Assert.Equal("closed",closed.GetProperty("status").GetString());
+        Assert.False(string.IsNullOrEmpty(closed.GetProperty("closure").GetString()));
+        Assert.Equal(appeal?7:6,db.EmailOutboxMessages.Count());
+        Assert.Equal(db.DisciplinaryNotices.Count(),db.EmailOutboxMessages.Count());
+        Assert.IsType<OkObjectResult>(await Api().Revoke(id,closure.Id,new(row.Version,"Retiro"),default));
+        Assert.False(await DisciplinaryNotifications.CanDeliver(db,await DisciplinaryNotifications.For(db,closure).SingleAsync(),clock.UtcNow,default));
+        Assert.IsType<NotFoundResult>(await portal.Code(new(closure.Id,Email:true),default));
+    }
 
     [Fact]
     public async Task DraftsKeepGpsPrivateAndUnique()

@@ -20,7 +20,8 @@ namespace SenorArroz.API.Controllers;
 [ApiController, Route("api/disciplinary-cases"), Authorize(Roles = "Superadmin, Admin")]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public sealed partial class DisciplinaryCasesController(IApplicationDbContext db, ICurrentUser user, IBranchContext branches,
-    IClock clock, IConfiguration config, DisciplinaryStorage storage, DeliveryCaseMessenger contacts) : ControllerBase
+    IClock clock, IConfiguration config, DisciplinaryStorage storage, DeliveryCaseMessenger contacts,
+    IBackgroundWorkSignal<EmailOutboxWork>? mailSignal=null) : ControllerBase
 {
     private string Policy => $"Discipline:{user.TenantId}";
     private bool Enabled => user.TenantId > 0 && config.GetValue<bool>($"{Policy}:Enabled");

@@ -58,11 +58,19 @@ public sealed class DisciplinaryDispatcher(IServiceScopeFactory scopes,ILogger<D
         var row=await db.DisciplinaryCases.SingleAsync(x=>x.Id==entry.CaseId&&x.UserId==entry.UserId,ct);
         var sender=services.GetRequiredService<DeliveryCaseMessenger>();
         var (phone,verified)=await sender.DisciplineContactAsync(tenant,entry.UserId,row.BranchId,ct);
-        if(!Active(config,tenant)||!config.GetValue<bool>($"Discipline:{tenant}:Send")||
-            !verified || phone==null || DeliveryCaseMessenger.PhoneTag(phone)!=entry.PhoneTag || entry.CreatedAt<now.AddMinutes(-5)
-            || row.State=="amending" || row.State=="closed" || await Retracted(db,row.Id,ct))
+        var paired=await DisciplinaryNotifications.For(db,entry).AnyAsync(ct);
+        var enabled=paired ? config.GetValue<bool>($"Discipline:{tenant}:NotifyBoth") :
+            verified && config.GetValue<bool>($"Discipline:{tenant}:Send") && row.State!="closed";
+        if(!Active(config,tenant) || !enabled || entry.ExpiresAt<=now || row.State=="amending" || await DisciplinaryNotifications.Retracted(db,row.Id,ct))
         {
             entry.Status="revoked";entry.RevokedAt=now;
+            await db.SaveChangesAsync(ct);
+            return true;
+        }
+        if(phone==null || DeliveryCaseMessenger.PhoneTag(phone)!=entry.PhoneTag || entry.CreatedAt<now.AddMinutes(-5))
+        {
+            entry.Status=paired?"failed":"revoked";
+            if(!paired)entry.RevokedAt=now;
             await db.SaveChangesAsync(ct);
             return true;
         }
@@ -78,9 +86,4 @@ public sealed class DisciplinaryDispatcher(IServiceScopeFactory scopes,ILogger<D
             await hub.Clients.Group(EmployeeLeaveRealtime.UserGroup(tenant,entry.UserId)).SendAsync("DeliveryInboxChanged",new{},ct);
         return true;
     }
-
-    public static Task<bool> Retracted(IApplicationDbContext db,Guid id,CancellationToken ct)=>
-        (from source in db.DisciplinarySources join incident in db.DeliveryTrackingIncidents on source.IncidentId equals incident.Id
-         where source.CaseId==id && incident.ClassificationReason==DeliveryTrackingEvidencePolicy.RetractedStay
-         select source.IncidentId).AnyAsync(ct);
 }
