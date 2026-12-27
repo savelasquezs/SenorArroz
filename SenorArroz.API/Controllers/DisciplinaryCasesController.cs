@@ -31,7 +31,7 @@ public sealed partial class DisciplinaryCasesController(IApplicationDbContext db
     private object Display(DisciplinaryCase row,CaseContent data) => new {
         row.Id,row.State,row.Version,row.Employee,row.UserId,row.BranchId,row.UpdatedAt,
         data.Branch,data.Employer,data.Facts,data.Regulation,data.History, files=data.Files.Select(FileInfo),
-        data.Deadline,data.ReviewUntil,data.Publications,responses=data.Responses.Select(FileInfo)
+        data.Deadline,data.ReviewUntil,closure=CaseProcedure.Closure(row,data),data.Publications,responses=data.Responses.Select(FileInfo)
     };
     private async Task<DisciplinaryCase?> Find(Guid id,CancellationToken ct)
     {
@@ -270,7 +270,7 @@ public sealed partial class DisciplinaryCasesController(IApplicationDbContext db
         if(row==null)return NotFound();
         var data=Read(row);
         if(row.State is not ("draft" or "amending") && data.Publications.Count>0)
-            return await Document(id,data.Publications[^1].Id,ct);
+            return await StoredDocument(id,(data.Publications.LastOrDefault(p=>p.ClosedAt.HasValue) ?? data.Publications[^1]).PrintId(),ct);
         return File(DisciplinaryPdf.Render(row,data),"application/pdf","expediente.pdf");
     }
 }

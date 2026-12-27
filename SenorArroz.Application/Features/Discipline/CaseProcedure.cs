@@ -4,10 +4,25 @@ using SenorArroz.Domain.Exceptions;
 namespace SenorArroz.Application.Features.Discipline;
 
 public sealed record CaseStep(long Version, string Action, string? Text = null, DateTime? At = null, DateTime? Until = null,
-    string[]? Findings = null, string? Review = null, bool Confirmed = false);
+    string[]? Findings = null, string? Review = null, bool Confirmed = false, string? Outcome = null);
 
 public static class CaseProcedure
 {
+    public static string? ResultLabel(string? outcome) => outcome switch
+    {
+        "archive" => "Archivo sin sanción. Este expediente no genera antecedente disciplinario.",
+        "sanction" => "Sanción con antecedente disciplinario en este expediente.",
+        "sanctionNoRecord" => "Sanción sin antecedente disciplinario en este expediente.",
+        _ => null
+    };
+
+    public static string? Closure(DisciplinaryCase row, CaseContent data)
+    {
+        if (row.State != "closed") return null;
+        if (data.Publications.Count == 0) return "Borrador archivado sin sanción ni antecedente disciplinario.";
+        return ResultLabel(data.Publications.LastOrDefault(p => p.ClosedAt.HasValue)?.Outcome);
+    }
+
     public static DateOnly Day(DateTime utc) => DateOnly.FromDateTime(utc.AddHours(-5));
 
     public static DateOnly Earliest(DateTime start)
@@ -25,7 +40,7 @@ public static class CaseProcedure
     {
         if(!allowed) throw new BusinessException(message);
     }
-    public static CasePublication? Apply(DisciplinaryCase row,CaseContent data,CaseStep input,DateTime now,string signer,DateOnly? effective,bool viaPortal=false)
+    public static CasePublication? Apply(DisciplinaryCase row,CaseContent data,CaseStep input,DateTime now,string signer,DateOnly? effective,bool viaPortal=false,bool digital=false)
     {
         var state=row.State;
         var text=input.Text?.Trim()??"";
@@ -35,6 +50,25 @@ public static class CaseProcedure
         Check(text.Length<=12000 && input.Review?.Length is not >1200,"Acorta el texto de la actuación.");
         Check(input.Version==row.Version && state!="closed","El expediente cambió o está cerrado.");
         if(input.Action is not ("approve" or "deadline"))Check(text.Length>0,"Registra la actuación y su fundamento.");
+        string Result(string? existing = null)
+        {
+            var outcome = existing ?? input.Outcome;
+            Check(ResultLabel(outcome) != null, "Selecciona el resultado e indica si el caso genera un antecedente disciplinario.");
+            return outcome!;
+        }
+        CasePublication Replace(CasePublication copy)
+        {
+            data.Publications[data.Publications.IndexOf(last!)]=copy;
+            return copy;
+        }
+        if(input.Action is "decide" or "resolve" || input.Action=="deliver" && state=="resolved")
+            Result(input.Action=="deliver" ? last?.Outcome : null);
+        if(input.Action=="verbal")
+        {
+            foreach(var line in text.ReplaceLineEndings("\n").Split('\n',StringSplitOptions.TrimEntries))
+                Check(!line.Equals("Pregunta:",StringComparison.OrdinalIgnoreCase) && !line.Equals("Respuesta:",StringComparison.OrdinalIgnoreCase),
+                    "Completa las preguntas y las respuestas del acta.");
+        }
         void Deadline(DateTime start)
         {
             Check(input.Confirmed && until.HasValue && Day(until.Value)>=Earliest(start) && until>now &&
@@ -47,7 +81,8 @@ public static class CaseProcedure
             var publication=new CasePublication(Guid.NewGuid(),kind,row.Version+1,now,signer,text,
                 kind=="decide"?input.Findings!:[],kind=="decide"?input.Review:null,
                 data.Files.Select(f=>f.Id).ToArray(),
-                data.Facts.Where(f=>f.IncidentId.HasValue).Select(f=>f.IncidentId!.Value).ToArray());
+                data.Facts.Where(f=>f.IncidentId.HasValue).Select(f=>f.IncidentId!.Value).ToArray(),
+                Outcome:kind is "decide" or "resolve" ? input.Outcome : null);
             data.Publications.Add(publication);
             return publication;
         }
@@ -86,10 +121,13 @@ public static class CaseProcedure
                     row.State=data.Publications.Any(p=>p.Kind=="appeal" && p.Version>last!.Version)?"appealed":"review";
                 }
                 else row.State="closed";
-                data.Publications[data.Publications.IndexOf(last!)]=last! with {DeliveredAt=at,Receipt=text};
-                text=$"Se registró la entrega de la versión {last.Version} y sus soportes el {at!.Value.AddHours(-5):dd/MM/yyyy HH:mm} (Colombia).";
-                if(state!="resolved") text+=until.HasValue?$" Plazo hasta el {until.Value.AddHours(-5):dd/MM/yyyy HH:mm} (Colombia).":" Inicio pendiente de confirmar. No corre plazo.";
-                return Publish("receipt");
+                return Replace(last! with
+                {
+                    DeliveredAt=at, Receipt=text,
+                    Delivery=new(Guid.NewGuid(), digital ? "Portal privado" : "Personal", state=="resolved" ? null : until, signer),
+                    ClosedAt=state=="resolved" ? now : null,
+                    Outcome=state=="resolved" ? last!.Outcome ?? input.Outcome : last!.Outcome
+                });
             case "deadline":
                 Check(state=="waiting" && opening?.DeliveredAt!=null,"Primero registra la entrega.");
                 Deadline(now);
@@ -122,8 +160,10 @@ public static class CaseProcedure
                 return Publish("resolve");
             case "close":
                 Check(state=="review" && data.ReviewUntil<=now && input.Confirmed,"El plazo está abierto o hay una impugnación pendiente.");
+                Check(last?.Kind=="decide" && last.DeliveredAt!=null,"Falta la constancia de entrega de la decisión.");
+                var final=Replace(last! with {ClosureId=Guid.NewGuid(), ClosedAt=now, Outcome=Result(last!.Outcome)});
                 row.State="closed";
-                break;
+                return final;
             default: throw new BusinessException("Actuación no válida.");
         }
         return null;

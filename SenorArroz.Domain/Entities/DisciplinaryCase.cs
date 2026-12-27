@@ -62,7 +62,13 @@ public sealed class DisciplinaryDocument : ITenantOwned
 }
 
 public sealed record CasePublication(Guid Id, string Kind, long Version, DateTime At, string Signer, string Text,
-    string[] Findings, string? Review, Guid[] Files, long[] Sources, DateTime? DeliveredAt = null, string? Receipt = null);
+    string[] Findings, string? Review, Guid[] Files, long[] Sources, DateTime? DeliveredAt = null, string? Receipt = null,
+    string? Outcome = null, CaseDelivery? Delivery = null, DateTime? ClosedAt = null, Guid? ClosureId = null)
+{
+    public Guid PrintId() => ClosureId ?? Delivery?.CopyId ?? Id;
+}
+
+public sealed record CaseDelivery(Guid CopyId, string Channel, DateTime? Until, string ConfirmedBy);
 public sealed class CaseContent
 {
     public string Branch { get; set; } = "";

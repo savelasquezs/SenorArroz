@@ -412,6 +412,8 @@ Mutaciones reutilizan endpoints existentes y reciben `X-Order-Id` + `X-Order-Ver
 ## Faltas y seguimiento
 API en `DisciplinaryCasesController`, reglas en `Features/Discipline`, plantilla en `Helpers/DisciplinaryPdf`. La configuración por empresa `Discipline:{tenant}` utiliza `Enabled`, `Preparers:{userId}` y `Signers:{userId}` booleanos. Sin habilitación y permisos explícitos no se accede. Al activar se bloquean remisiones nuevas desde la antigua revisión, sin retirar accesos previos. Solo activar en empresas que usan el RIT El Señor Arroz de 31 de julio de 2026. El catálogo de deberes, prohibiciones y escala respeta el salto 27 a 29. `Provider` y `Model` eligen el proveedor del asistente. Las credenciales siguen en el servidor y la selección manual permanece disponible. No se comparte conversación ni herramientas con el agente de pedidos.
 
+Al confirmar una entrega se conserva el PDF emitido y se genera una copia con la constancia y el plazo comunicado. El portal descarga la copia sin la nota interna. El personal autorizado puede recuperar el original con `?original=true`. En el acta verbal se distinguen los renglones que comienzan por `Pregunta:` y `Respuesta:`. El firmante elige el resultado y el antecedente al decidir y de nuevo si resuelve una impugnación. Se muestran como definitivos solo al cerrar. Estos datos se guardan en el JSON de la actuación, sin migración ni cambios a los PDF históricos.
+
 ### Activación gradual
 
 1. Aplicar los tres scripts del [mapa de datos](DATABASE_MAP.md#faltas-y-seguimiento). Configurar el bucket privado `EmployeeLeaves:PrivateBucket` y verificar que impide acceso público. Usar `__` en lugar de `:` en variables de entorno.

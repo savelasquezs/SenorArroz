@@ -88,7 +88,8 @@ public sealed class DisciplinaryCaseTests : IDisposable
         var row=await db.DisciplinaryCases.SingleAsync();
         async Task Apply(string action,string text="Registro de prueba",DateTime? at=null,DateTime? until=null)
         {
-            var input=new CaseStep(row.Version,action,text,at,until,["Respuesta y pruebas valoradas"],"Por escrito ante el representante",true);
+            var input=new CaseStep(row.Version,action,text,at,until,["Respuesta y pruebas valoradas"],"Por escrito ante el representante",true,
+                action switch {"resolve"=>"archive","decide"=>"sanction",_=>null});
             Assert.IsType<OkObjectResult>(await Api().Advance(id,input,default));
         }
         Task Fails(string action)=>Assert.ThrowsAsync<SenorArroz.Domain.Exceptions.BusinessException>(()=>Apply(action));
@@ -113,7 +114,8 @@ public sealed class DisciplinaryCaseTests : IDisposable
         await Fails("decide");
         clock.UtcNow=clock.UtcNow.AddDays(10);
         await Fails("decide");
-        await Apply("verbal");
+        await Assert.ThrowsAsync<SenorArroz.Domain.Exceptions.BusinessException>(()=>Apply("verbal","Pregunta: ¿Qué pasó?\nRespuesta: "));
+        await Apply("verbal","Pregunta: ¿Qué pasó?\nRespuesta: Me cambiaron el turno.");
         await Apply("decide");
         await Apply("deliver",at:clock.UtcNow,until:clock.UtcNow.AddDays(3));
         await Apply("appeal");
@@ -123,6 +125,19 @@ public sealed class DisciplinaryCaseTests : IDisposable
         await Apply("deliver",at:clock.UtcNow);
         Assert.Equal("closed",row.State);
         Assert.Contains(db.DisciplinaryDocuments,x=>x.Pdf.SequenceEqual(frozen));
+        var data=JsonSerializer.Deserialize<CaseContent>(row.Content)!;
+        Assert.Equal(8,data.Publications.Count);
+        Assert.DoesNotContain(data.Publications,p=>p.Kind=="receipt");
+        Assert.Equal(3,data.Publications.Count(p=>p.Delivery!=null));
+        Assert.Contains("no genera antecedente",CaseProcedure.Closure(row,data));
+        var opening=data.Publications[0];
+        Assert.Null(opening.Delivery!.Until);
+        Assert.Equal(frozen,Assert.IsType<FileContentResult>(await Api().Document(id,opening.Id,default,original:true)).FileContents);
+        var copy=Assert.IsType<FileContentResult>(await Api().Document(id,opening.Id,default));
+        Assert.NotEqual(frozen,copy.FileContents);
+        Assert.Equal(db.DisciplinaryDocuments.Single(d=>d.Id==opening.PrintId()).Pdf,copy.FileContents);
+        Assert.Equal("archive",data.Publications.Last().Outcome);
+        Assert.Equal(clock.UtcNow,data.Publications.Last().ClosedAt);
     }
 
     [Fact]
@@ -205,6 +220,12 @@ public sealed class DisciplinaryCaseTests : IDisposable
         Assert.Equal(clock.UtcNow,content.Publications[0].DeliveredAt);
         Assert.Null(content.Publications[1].DeliveredAt);
         Assert.DoesNotContain("Recepción verificada",content.Publications.Last().Text);
+        Assert.Equal("Portal privado",content.Publications[0].Delivery!.Channel);
+        Assert.Equal(2,content.Publications.Count);
+        var delivered=Assert.IsType<FileContentResult>(await portal.Download(new(entry.Id,Session:token,FileId:document.Id),default));
+        var copyId=content.Publications[0].PrintId();
+        Assert.Equal(db.DisciplinaryDocuments.Single(d=>d.Id==copyId).Pdf,delivered.FileContents);
+        Assert.IsType<NotFoundResult>(await portal.Download(new(entry.Id,Session:token,FileId:copyId),default));
         owner.Phone="3000000001";
         await db.SaveChangesAsync();
         Assert.IsType<NotFoundResult>(await portal.Download(new(entry.Id,Session:token,FileId:document.Id),default));
@@ -226,6 +247,38 @@ public sealed class DisciplinaryCaseTests : IDisposable
         Assert.Equal("appealed",row.State);
         Assert.Equal(now,data.Publications[0].DeliveredAt);
         Assert.Null(data.Publications[1].DeliveredAt);
+    }
+
+    [Theory]
+    [InlineData("archive","sin sanción")]
+    [InlineData("sanction","con antecedente")]
+    [InlineData("sanctionNoRecord","sin antecedente")]
+    public async Task UncontestedDecisionKeepsTheSelectedOutcomeAndFreezesCopies(string outcome,string result)
+    {
+        await Api().Save(id,new(0,2,1,[fact with {IncidentId=1}]),default);
+        var row=await db.DisciplinaryCases.SingleAsync();
+        async Task Step(CaseStep step)=>Assert.IsType<OkObjectResult>(await Api().Advance(id,step,default));
+        await Step(new(row.Version,"approve",Confirmed:true));
+        await Step(new(row.Version,"deliver","Interno",clock.UtcNow,clock.UtcNow.AddDays(9),Confirmed:true));
+        clock.UtcNow=clock.UtcNow.AddDays(10);
+        var decision=new CaseStep(row.Version,"decide","Conclusión",Findings:["Valoración"],Review:"Por escrito",Confirmed:true);
+        await Assert.ThrowsAsync<SenorArroz.Domain.Exceptions.BusinessException>(()=>Step(decision));
+        Assert.Equal("waiting",row.State);
+        await Step(decision with {Outcome=outcome});
+        await Step(new(row.Version,"deliver","Recibido",clock.UtcNow,clock.UtcNow.AddDays(2),Confirmed:true));
+        var prior=JsonSerializer.Deserialize<CaseContent>(row.Content)!;
+        Assert.Null(CaseProcedure.Closure(row,prior));
+        clock.UtcNow=clock.UtcNow.AddDays(3);
+        await Step(new(row.Version,"close","Sin recurso",Confirmed:true,Outcome:"otro"));
+        var final=JsonSerializer.Deserialize<CaseContent>(row.Content)!;
+        var last=final.Publications.Last();
+        Assert.Equal("closed",row.State);
+        Assert.Contains(result,CaseProcedure.Closure(row,final));
+        Assert.Equal(outcome,last.Outcome);
+        Assert.NotEqual(last.PrintId(),prior.Publications.Last().PrintId());
+        Assert.Equal(5,db.DisciplinaryDocuments.Count());
+        Assert.Equal(db.DisciplinaryDocuments.Single(d=>d.Id==last.PrintId()).Pdf,
+            Assert.IsType<FileContentResult>(await Api().Pdf(id,default)).FileContents);
     }
 
     [Fact]

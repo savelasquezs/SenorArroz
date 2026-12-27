@@ -77,7 +77,8 @@ public sealed class DisciplinaryPortalController(IApplicationDbContext db, ITena
         var current=data.Publications.Last(x=>x.Kind is "approve" or "decide" or "resolve").Id==entry.DocumentId;
         return new {row.Employee,row.Version,data.Branch,data.Employer,data.Regulation,
             facts=data.Facts.Select(f=>new{f.Day,f.Story,f.Id,f.IncidentId,f.Observation,f.Articles}),
-            docs=docs.Select(p=>new{p.Id,p.Kind,p.Version,p.At}),
+            docs=docs.Select(p=>new{p.Id,p.Kind,p.Version,p.At,deliveredAt=p.Delivery==null?null:p.DeliveredAt}),
+            closure=current?CaseProcedure.Closure(row,data):null,
             files=data.Files.Where(f=>opening.Files.Contains(f.Id)).Select(f=>new{f.Id,f.FactId,f.Name}),
             responses=data.Responses.Where(f=>f.Author==entry.UserId).Select(f=>new{f.Id,f.Name}),
             status=current?row.State:"previous",deadline=current?data.Deadline:null,reviewUntil=current?data.ReviewUntil:null};
@@ -94,9 +95,11 @@ public sealed class DisciplinaryPortalController(IApplicationDbContext db, ITena
                 .Select(x=>x.Snapshot).SingleOrDefaultAsync(ct);
             if(snapshot!=null)return File(Encoding.UTF8.GetBytes(snapshot),"application/json","seguimiento.json");
         }
-        if(docs.Any(d=>d.Id==input.FileId))
+        var publication=docs.SingleOrDefault(d=>d.Id==input.FileId);
+        if(publication!=null)
         {
-            var pdf=await db.DisciplinaryDocuments.AsNoTracking().Where(x=>x.CaseId==row.Id&&x.Id==input.FileId)
+            var copy=publication.PrintId();
+            var pdf=await db.DisciplinaryDocuments.AsNoTracking().Where(x=>x.CaseId==row.Id&&x.Id==copy)
                 .Select(x=>x.Pdf).SingleOrDefaultAsync(ct);
             if(pdf!=null)return File(pdf,"application/pdf","documento.pdf");
         }

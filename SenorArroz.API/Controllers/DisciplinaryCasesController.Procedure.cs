@@ -11,9 +11,17 @@ namespace SenorArroz.API.Controllers;
 public sealed partial class DisciplinaryCasesController
 {
     [HttpGet("{id:guid}/documents/{documentId:guid}")]
-    public async Task<IActionResult> Document(Guid id,Guid documentId,CancellationToken ct)
+    public async Task<IActionResult> Document(Guid id,Guid documentId,CancellationToken ct,[FromQuery] bool original=false)
     {
-        if(await Find(id,ct)==null)return NotFound();
+        var row=await Find(id,ct);
+        if(row==null)return NotFound();
+        var publication=Read(row).Publications.SingleOrDefault(p=>p.Id==documentId);
+        if(publication==null)return NotFound();
+        return await StoredDocument(id,original?publication.Id:publication.PrintId(),ct);
+    }
+
+    private async Task<IActionResult> StoredDocument(Guid id,Guid documentId,CancellationToken ct)
+    {
         var pdf=await db.DisciplinaryDocuments.AsNoTracking().Where(x=>x.CaseId==id&&x.Id==documentId)
             .Select(x=>x.Pdf).SingleOrDefaultAsync(ct);
         return pdf==null?NotFound():File(pdf,"application/pdf","actuacion.pdf");
@@ -29,7 +37,9 @@ public sealed partial class DisciplinaryCasesController
         var data=Read(row);
         var signature=config[$"{Policy}:Signatures:{user.Id}"];
         if(string.IsNullOrWhiteSpace(signature))return BadRequest(new{message="Configura la persona autorizada para decidir."});
+        var digital=input.Action=="deliverDigital";
         var current=data.Publications.LastOrDefault(p=>p.Kind is "approve" or "decide" or "resolve");
+        if(digital && current==null)return ConflictVersion();
         if(current!=null && input.Action is "deliverDigital" or "deliver" or "amend" or "close" or "decide" or "resolve")
         {
             var notice=await db.DisciplinaryNotices.SingleOrDefaultAsync(n=>n.DocumentId==current.Id && n.RevokedAt==null,ct);
@@ -56,7 +66,7 @@ public sealed partial class DisciplinaryCasesController
                 foreach(var file in data.Files)await VerifiedBytes(file,ct);
         }
         var publication=CaseProcedure.Apply(row,data,input,clock.UtcNow,signature,
-            DateOnly.TryParseExact(config[$"{Policy}:EffectiveFrom"],"yyyy-MM-dd",out var effective)?effective:null);
+            DateOnly.TryParseExact(config[$"{Policy}:EffectiveFrom"],"yyyy-MM-dd",out var effective)?effective:null,digital:digital);
         if(current!=null && input.Action is "deliver" or "deadline")
         {
             var until=row.State=="waiting"?data.Deadline:data.ReviewUntil;
@@ -71,9 +81,9 @@ public sealed partial class DisciplinaryCasesController
             }
         }
         if(publication!=null)
-            db.DisciplinaryDocuments.Add(new DisciplinaryDocument{Id=publication.Id,TenantId=row.TenantId,CaseId=id,
+            db.DisciplinaryDocuments.Add(new DisciplinaryDocument{Id=publication.PrintId(),TenantId=row.TenantId,CaseId=id,
                 Pdf=DisciplinaryPdf.Render(row,data,publication)});
-        return await Commit(row,data,input.Action,ct,publication==null || input.Action=="deliver"?input.Text:null);
+        return await Commit(row,data,input.Action,ct,publication==null || input.Action is "deliver" or "close"?input.Text:null);
     }
 
     [HttpPost("{id:guid}/responses/files"),RequestSizeLimit(6*1024*1024)]

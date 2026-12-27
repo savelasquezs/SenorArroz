@@ -87,6 +87,29 @@ public static class DisciplinaryPdf
             return lines;
         }
 
+        static string Stamp(DateTime instant) => instant.AddHours(-5).ToString("d 'de' MMMM 'de' yyyy  ·  HH:mm", Spanish);
+
+        void Delivery(CasePublication publication)
+        {
+            if (publication.Delivery is not { } delivery || publication.DeliveredAt is not { } received) return;
+            var name = publication.Kind switch { "approve" => "Apertura", "decide" => "Decisión", _ => "Resolución" };
+            var channel = delivery.Channel == "Personal" ? "Entrega personal" : "Entrega por portal privado";
+            g.DrawString($"{name} v{publication.Version}  ·  {channel}", label, green, Left, y + 16);
+            g.DrawString(Stamp(received), small, ink, Left, y + 30);
+            if (publication.Kind == "resolve")
+            {
+                RightText("Cierre del expediente", label, green, y + 16);
+                RightText(Stamp(publication.ClosedAt!.Value), small, ink, y + 30);
+            }
+            else
+            {
+                RightText(publication.Kind == "approve" ? "Plazo inicial de descargos" : "Plazo de impugnación", label, green, y + 16);
+                RightText(delivery.Until is { } until ? "Hasta el " + Stamp(until) : "Inicio pendiente de confirmar", small, ink, y + 30);
+            }
+            y += 41;
+            g.DrawLine(separator, Left, y, Right, y);
+        }
+
         void Page()
         {
             g?.Dispose();
@@ -119,7 +142,8 @@ public static class DisciplinaryPdf
                 y += 16;
             }
             g.DrawLine(separator, Left, y, Right, y);
-            y += 17;
+            if (issued != null) Delivery(issued);
+            y += issued?.Delivery == null ? 17 : 13;
         }
 
         void Keep(double height)
@@ -151,6 +175,48 @@ public static class DisciplinaryPdf
             y += 3;
         }
 
+        void Transcript(string text)
+        {
+            var count = 0;
+            foreach (var raw in text.ReplaceLineEndings("\n").Split('\n', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var line = raw.Trim();
+                var question = line.StartsWith("Pregunta:", StringComparison.OrdinalIgnoreCase);
+                var answer = line.StartsWith("Respuesta:", StringComparison.OrdinalIgnoreCase);
+                if (question || answer) line = line[(line.IndexOf(':') + 1)..].TrimStart();
+                else
+                {
+                    question = line.Contains(" preguntó ", StringComparison.OrdinalIgnoreCase) || line.StartsWith('¿');
+                    answer = !question && line.Contains(" respondió ", StringComparison.OrdinalIgnoreCase);
+                }
+                if (!question && !answer)
+                {
+                    Paragraph(line, reserve: 40);
+                    y += 6;
+                    continue;
+                }
+                var font = question ? bold : body;
+                var lines = Wrap(line, font, Width - 95);
+                if (lines.Count == 0) continue;
+                Keep(Math.Min(130, 15 + lines.Count * 16 + (question ? 34 : 0)));
+                if (question)
+                {
+                    y += 6;
+                    g.DrawLine(separator, Left, y, Right, y);
+                    y += 10;
+                }
+                else y += 5;
+                g.DrawString(question ? $"Pregunta {++count}" : "Respuesta", label, question ? green : muted, Left, y + 10);
+                foreach (var value in lines)
+                {
+                    Keep(16);
+                    g.DrawString(value, font, ink, Left + 95, y + 11);
+                    y += 16;
+                }
+                y += 6;
+            }
+        }
+
         void Highlight(string caption, string text, double reserve = 0)
         {
             var lines = Wrap(text, body, Width - 32);
@@ -175,7 +241,14 @@ public static class DisciplinaryPdf
         Page();
         if (issued?.Kind == "approve")
             Paragraph("Abrimos una investigación sobre los hechos descritos a continuación. La valoración es provisional. Antes de decidir, escucharemos su versión y revisaremos las pruebas.");
-        if (issued?.Kind is "decide" or "resolve") Highlight("Resultado", issued.Text);
+        if (issued?.ClosedAt is { } closed && CaseProcedure.ResultLabel(issued.Outcome) is { } result)
+        {
+            Highlight("Resultado definitivo  ·  Expediente cerrado", result, 72);
+            Section(issued.Kind == "resolve" ? "Fundamento de la resolución" : "Decisión definitiva");
+            Paragraph(issued.Text, reserve: 45);
+            if (issued.Kind == "decide") Paragraph($"Cierre sin impugnación el {Stamp(closed)} (Colombia).", secondary: true);
+        }
+        else if (issued?.Kind is "decide" or "resolve") Highlight("Resultado", issued.Text);
         if (issued == null || issued.Kind is "approve" or "decide")
         {
             for (int i = 0; i < data.Facts.Count; i++)
@@ -229,12 +302,12 @@ public static class DisciplinaryPdf
             case "approve":
                 Paragraph(issued.Text);
                 Highlight("Cómo presentar sus descargos",
-                    "Dispone de al menos cinco días hábiles desde la entrega completa. Consulte el plazo en la constancia. Puede responder, controvertir pruebas y aportar soportes en la sede o en Mi caso, si está habilitado. Puede pedir una diligencia verbal con acta.", 104);
+                    "Dispone de al menos cinco días hábiles desde la entrega completa. Puede responder, controvertir pruebas y aportar soportes en la sede o en Mi caso, si está habilitado. Puede pedir una diligencia verbal con acta.", 99);
                 y += 15;
                 Paragraph("Si falta un anexo, avise a la administración de la sede. Puede solicitar ajustes de accesibilidad y acompañamiento sindical cuando corresponda.", secondary: true, reserve: 49);
                 break;
             case "decide":
-                Highlight("Cómo impugnar la decisión", issued.Review!, 52);
+                Highlight(issued.ClosedAt.HasValue ? "Información de impugnación al emitir la decisión" : "Cómo impugnar la decisión", issued.Review!, 42);
                 break;
             case "resolve":
                 break;
@@ -250,7 +323,8 @@ public static class DisciplinaryPdf
                     "appeal" => "Motivos de la impugnación",
                     _ => "Versión del trabajador"
                 });
-                Paragraph(issued.Text, reserve: 49);
+                if (issued.Kind == "verbal") Transcript(issued.Text);
+                else Paragraph(issued.Text, reserve: 49);
                 if (issued.Kind is "response" or "appeal" or "verbal" && data.Responses.Count > 0)
                 {
                     Section("Soportes recibidos");
