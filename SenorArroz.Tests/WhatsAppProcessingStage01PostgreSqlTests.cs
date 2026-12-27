@@ -37,6 +37,89 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
 {
     [PostgreSqlIntegrationTheory]
     [Trait("Category", "PostgreSqlIntegration")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Recovery_validates_context_and_expiry_before_dispatch(bool expire)
+    {
+        using var tenant = _tenant.BeginTenantScope(1);
+        await using var db = Db();
+        await SeedManualAsync(db);
+        var chat = await db.WhatsAppConversations.SingleAsync();
+        chat.ChannelSettingId = null;
+        chat.BranchLineId = 42;
+        db.WhatsAppBranchSettings.Add(new WhatsAppBranchSetting { Id = 42, BranchId = 1, PhoneNumberId = "test",
+            AccessToken = "local", IsActive = true, IsVerified = true, CoexistenceEnabled = true });
+        await db.SaveChangesAsync();
+        var (queue, cloud, _, http) = ManualQueue(db);
+        var request = http.HttpContext!.Request;
+        var key = Guid.Parse(request.Headers["X-WhatsApp-Request-Id"].ToString());
+        var context = new WhatsAppManualWorkQueue.Recovery(11, 42, chat.AttentionRevision, queue.Scope, _clock.UtcNow.AddSeconds(-299), "text");
+        request.Headers["X-WhatsApp-Recovery"] = JsonSerializer.Serialize(context with { Revision = 99 });
+        Assert.IsType<ConflictObjectResult>(await queue.FindRequestAsync(key, default, request));
+        request.Headers["X-WhatsApp-Recovery"] = JsonSerializer.Serialize(context);
+        Assert.IsType<OkObjectResult>(await queue.FindRequestAsync(key, default, request));
+        var body = JsonSerializer.SerializeToElement(new { text = "prueba" });
+        for (var n = 0; n < 2; n++)
+            Assert.Equal(202, Assert.IsType<ObjectResult>((await queue.EnqueueAsync<WhatsAppMessageDto>("send-message", 11, body, request, default)).Result).StatusCode);
+        Assert.Equal(202, Assert.IsType<ObjectResult>(await queue.FindRequestAsync(key, default, request)).StatusCode);
+        var job = (await Store(db).ClaimAsync(default, manualOnly: true))!;
+        if (expire) _clock.UtcNow = _clock.UtcNow.AddSeconds(1);
+        else await db.WhatsAppConversations.ExecuteUpdateAsync(x => x.SetProperty(c => c.AttentionRevision, 1L));
+        Assert.IsType<ConflictObjectResult>((await queue.EnqueueAsync<WhatsAppMessageDto>("send-message", 11, body, request, default)).Result);
+        await ExecuteManualWorkerAsync(queue, job, db);
+        await Store(db).FinishAsync(job, true, default);
+        Assert.Equal(409, Assert.IsType<ObjectResult>(await queue.GetResultAsync(job.Id, default)).StatusCode);
+        Assert.Single(await db.WhatsAppWebhookEvents.ToListAsync());
+        cloud.VerifyNoOtherCalls();
+    }
+
+    [PostgreSqlIntegrationTheory]
+    [Trait("Category", "PostgreSqlIntegration")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Recovery_inbound_preserves_concurrent_assignment_and_deduplicates(bool queued)
+    {
+        using var tenant = _tenant.BeginTenantScope(1);
+        await using var db = Db();
+        await SeedManualAsync(db);
+        var chat = await db.WhatsAppConversations.SingleAsync();
+        var payload = WhatsAppProcessingTests.Payload("wamid.concurrent").Replace("channel-1", "central").Replace("Hola", "Prueba de entrega");
+        await using var writer = Db();
+        await writer.WhatsAppConversations.ExecuteUpdateAsync(x => x.SetProperty(c => c.AttentionRevision, 3L)
+            .SetProperty(c => c.UnreadCount, 4).SetProperty(c => c.AssignedUserId, (int?)null)
+            .SetProperty(c => c.AttentionMode, WhatsAppAttentionMode.WaitingForHuman));
+        var processor = new WhatsAppWebhookProcessor(db, _clock, Mock.Of<IWhatsAppCloudClient>(), Mock.Of<IWhatsAppNotificationService>(),
+            Mock.Of<IFirebaseGcsStorage>(), Options.Create(new FirebaseStorageOptions()), Options.Create(new WhatsAppAiOrchestratorOptions()),
+            NullLogger<WhatsAppWebhookProcessor>.Instance, new WhatsAppAttentionService(), new WhatsAppAiWorkQueue(),
+            Mock.Of<IWhatsAppAutomaticMessageSender>(), Mock.Of<IBranchBusinessHoursService>(), null!, null!, _tenant);
+        for (var n = 0; n < 2; n++)
+        {
+            if (queued)
+            {
+                await Store(db).EnqueueAsync(1, payload, default);
+                var job = await Store(db).ClaimAsync(default);
+                if (n > 0) { Assert.Null(job); break; }
+                var tracked = await db.WhatsAppWebhookEvents.SingleAsync(x => x.Id == job!.Id);
+                await processor.ProcessAsync(tracked, Store(db).ReadPayload(job!), default);
+                await Store(db).FinishAsync(job!, true, default);
+            }
+            else
+            {
+                var entry = new WhatsAppWebhookEvent { EventType = "webhook", RawPayload = payload };
+                db.WhatsAppWebhookEvents.Add(entry);
+                await processor.ProcessAsync(entry, payload, default);
+            }
+        }
+        var saved = await writer.WhatsAppConversations.AsNoTracking().SingleAsync();
+        Assert.Equal(chat.Id, saved.Id);
+        Assert.Equal(3, saved.AttentionRevision);
+        Assert.Null(saved.AssignedUserId);
+        Assert.Equal(5, saved.UnreadCount);
+        Assert.Single(await db.WhatsAppMessages.ToListAsync());
+    }
+
+    [PostgreSqlIntegrationTheory]
+    [Trait("Category", "PostgreSqlIntegration")]
     [InlineData("Texto del piloto")]
     public async Task Embedded_consumer_reuses_the_request_and_claims_only_manual_jobs(string text)
     {
@@ -609,7 +692,8 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
         cloud.Setup(x => x.SendMediaMessageAsync("central", "local-token", "573000000001", mediaType, "media-id", null, fileName, It.IsAny<CancellationToken>())).ReturnsAsync(new WhatsAppCloudSendResult(true, "wamid.sent", null));
         using var stream = new MemoryStream(bytes);
         var file = new FormFile(stream, 0, bytes.Length, "file", fileName) { Headers = new HeaderDictionary(), ContentType = mimeType };
-        await queue.EnqueueMediaAsync(11, file, null, http.HttpContext!.Request, default, asSticker: asSticker);
+        for (var retry = 0; retry < 2; retry++)
+            await queue.EnqueueMediaAsync(11, file, null, http.HttpContext!.Request, default, asSticker: asSticker);
         var job = (await Store(db).ClaimAsync(default))!;
         Assert.DoesNotContain(Convert.ToBase64String(bytes), Store(db).ReadPayload(job));
         await ExecuteManualWorkerAsync(queue, job, db);
@@ -729,6 +813,6 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
             Options.Create(new WhatsAppCloudOptions()), NullLogger<WhatsAppController>.Instance, attention, null!, processor, _tenant,
             processing: Options.Create(new WhatsAppProcessingOptions { Mode = "External" }));
         return (new WhatsAppManualWorkQueue(db, current, branch, _tenant, _protector, _clock, operations,
-            storage.Object, http, NullLogger<WhatsAppManualWorkQueue>.Instance, Store(db)), cloud, storage, http);
+            storage.Object, http, NullLogger<WhatsAppManualWorkQueue>.Instance, Store(db), Options.Create(new WhatsAppProcessingOptions { QueuedTextLineIds = [42], QueuedMediaLineIds = [42] })), cloud, storage, http);
     }
 }

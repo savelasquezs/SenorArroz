@@ -50,6 +50,9 @@ public class WhatsAppStatusDto
 {
     public bool Enabled { get; set; }
     public IReadOnlyList<int> BranchIds { get; set; } = [];
+    public string? RecoveryScope { get; set; }
+    public IReadOnlyList<int> QueuedMediaLineIds { get; set; } = [];
+    public IReadOnlyList<string> RecoveryMediaKinds { get; set; } = [];
     public IReadOnlyList<int> QueuedTextLineIds { get; set; } = [];
 }
 
