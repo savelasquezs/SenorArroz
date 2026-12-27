@@ -205,6 +205,29 @@ public sealed class DisciplinaryCaseTests : IDisposable
     }
 
     [Fact]
+    public async Task LaterDefenseDeadlineExtendsActiveEvidencePastVacation()
+    {
+        config["Discipline:1:Portal"]="true";
+        config["Discipline:1:DefenseBusinessDays"]="3";
+        db.Users.Local.Single(x=>x.Id==2).Phone="3000000000";
+        await db.SaveChangesAsync();
+        clock.UtcNow=new DateTime(2026,12,31,18,0,0,DateTimeKind.Utc);
+        await Api().Save(id,new(0,2,1,[fact with {IncidentId=1}]),default);
+        var row=await db.DisciplinaryCases.SingleAsync();
+        await Api().Advance(id,new(row.Version,"approve",Confirmed:true),default);
+        var access=Assert.Single(db.DisciplinaryNotices);
+        var until=new DateTime(2027,1,22,22,0,0,DateTimeKind.Utc);
+        Assert.IsType<OkObjectResult>(await Api().Advance(id,new(row.Version,"deliver","Recibido, con anexos.",
+            clock.UtcNow,until,Confirmed:true),default));
+        Assert.Equal(until,row.DueAt);
+        Assert.Equal(until.AddDays(1),access.ExpiresAt);
+        var extension=until.AddDays(3);
+        Assert.IsType<OkObjectResult>(await Api().Advance(id,new(row.Version,"deadline","Ampliación",Until:extension,Confirmed:true),default));
+        Assert.Equal(extension,row.DueAt);
+        Assert.Equal(extension.AddDays(1),access.ExpiresAt);
+    }
+
+    [Fact]
     public async Task CorrectionKeepsOriginalAndInvalidatesOnlyUnusedAccess()
     {
         config["Discipline:1:Portal"]="true";

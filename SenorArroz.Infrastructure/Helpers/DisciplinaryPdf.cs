@@ -336,13 +336,14 @@ public static class DisciplinaryPdf
                 break;
             case "approve":
                 Paragraph(issued.Text);
-                if (hasStay)
-                    Highlight("Explique el motivo de la permanencia",
-                        $"Tiene {data.DefenseDays} días hábiles para responder, contados desde el día hábil siguiente a la entrega completa. Puede responder y aportar o controvertir pruebas en la sede o en Mi caso, o solicitar una diligencia verbal con acta. Si no responde, decidiremos con las pruebas comunicadas. Solo podrá haber sanción si se demuestra una falta.", 85);
-                else Highlight("Cómo presentar sus descargos",
-                    $"Tiene {data.DefenseDays} días hábiles para responder, contados desde el día hábil siguiente a la entrega completa. Puede responder, controvertir pruebas y aportar soportes en la sede o en Mi caso, si está habilitado. Puede pedir una diligencia verbal con acta.", 99);
-                y += 15;
-                Paragraph("Si falta un anexo, avise a la administración de la sede. Puede solicitar ajustes de accesibilidad y acompañamiento sindical cuando corresponda.", secondary: true, reserve: 49);
+                var term = issued.Delivery?.Until == null
+                    ? $"El plazo ordinario es de {data.DefenseDays} días hábiles desde el día hábil siguiente a la entrega completa. "
+                    : "";
+                var options = "Puede responder, aportar o controvertir pruebas en la sede o en Mi caso, o solicitar una diligencia verbal con acta.";
+                var decision = hasStay ? " Si no responde, se valorarán las pruebas entregadas. Solo podrá sancionarse una falta demostrada." : "";
+                Highlight(hasStay ? "Explique el motivo de la permanencia" : "Cómo presentar sus descargos", term + options + decision, 82);
+                y += 12;
+                Paragraph("Si falta un anexo, avise a la administración de la sede. Puede solicitar ajustes de accesibilidad y acompañamiento sindical cuando corresponda.", secondary: true, reserve: 40);
                 break;
             case "decide":
                 Highlight(issued.ClosedAt.HasValue ? "Información de impugnación al emitir la decisión" : "Cómo impugnar la decisión", issued.Review!, 42);
