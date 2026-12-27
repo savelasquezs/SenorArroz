@@ -11,17 +11,30 @@ public sealed partial class DisciplinaryCasesController
     private bool CanSend=>Signer && DisciplinaryDispatcher.Active(config,user.TenantId) && config.GetValue<bool>("Discipline:Dispatch")
         && config.GetValue<bool>($"{Policy}:Send") && !string.IsNullOrWhiteSpace(config[$"{Policy}:Template"]);
 
+    private bool CanCorrectTerm(DisciplinaryCase row,CaseContent data,IEnumerable<DisciplinaryNotice> notices)
+    {
+        if(row.State!="approved" || data.DefenseDays==ConfiguredDays || data.Publications.Count!=1 ||
+            data.Publications[0] is not {Kind:"approve",DeliveredAt:null,Delivery:null} ||
+            data.Deadline!=null || data.Responses.Count!=0)return false;
+        var docId=data.Publications[0].Id;
+        return notices.Where(n=>n.DocumentId==docId).All(n=>n.Status=="pdf" && n.SentAt==null &&
+            n.AccessedAt==null && n.Sends==0 && n.MessageId==null);
+    }
+
     [HttpGet("{id:guid}/notices")]
     public async Task<IActionResult> Notices(Guid id,[FromServices] DeliveryCaseMessenger sender,CancellationToken ct)
     {
         if(!Signer)return Forbid();
         var row=await Find(id,ct);
         if(row==null)return NotFound();
-        var document=Read(row).Publications.LastOrDefault(p=>p.Kind is "approve" or "decide" or "resolve");
+        var data=Read(row);
+        var document=data.Publications.LastOrDefault(p=>p.Kind is "approve" or "decide" or "resolve");
         var (phone,verified)=await sender.DisciplineContactAsync(row.TenantId,row.UserId,row.BranchId,ct);
-        var notices=await db.DisciplinaryNotices.AsNoTracking().Where(x=>x.CaseId==id).OrderByDescending(x=>x.CreatedAt)
-            .Select(x=>new{x.Id,x.DocumentId,x.Status,x.ExpiresAt,x.CreatedAt,x.AccessedAt,x.RevokedAt}).ToListAsync(ct);
-        return Ok(new {enabled=CanSend,documentId=document?.Id,ending=verified?phone?[^4..]:null,notices});
+        var entries=await db.DisciplinaryNotices.AsNoTracking().Where(x=>x.CaseId==id)
+            .OrderByDescending(x=>x.CreatedAt).ToListAsync(ct);
+        var notices=entries.Select(x=>new{x.Id,x.DocumentId,x.Status,x.ExpiresAt,x.CreatedAt,x.AccessedAt,x.RevokedAt});
+        var correctionDays=CanCorrectTerm(row,data,entries) ? ConfiguredDays : (int?)null;
+        return Ok(new {enabled=CanSend,documentId=document?.Id,ending=verified?phone?[^4..]:null,notices,correctionDays});
     }
 
     [HttpPost("{id:guid}/notices")]

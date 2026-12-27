@@ -185,6 +185,97 @@ public sealed class DisciplinaryCaseTests : IDisposable
     }
 
     [Fact]
+    public async Task NewOpeningsUseConfiguredDaysAndRespectColombianHolidays()
+    {
+        Assert.Equal(5,JsonSerializer.Deserialize<CaseContent>("{}")!.DefenseDays);
+        config["Discipline:1:DefenseBusinessDays"]="3";
+        await Api().Save(id,new(0,2,1,[fact with {IncidentId=1}]),default);
+        var row=await db.DisciplinaryCases.SingleAsync();
+        Assert.IsType<OkObjectResult>(await Api().Advance(id,new(row.Version,"approve",Confirmed:true),default));
+        Assert.Equal(3,JsonSerializer.Deserialize<CaseContent>(row.Content)!.DefenseDays);
+        config["Discipline:1:DefenseBusinessDays"]="5";
+        var delivery=new CaseStep(row.Version,"deliver","Recibido",clock.UtcNow,clock.UtcNow.AddDays(2),Confirmed:true);
+        await Assert.ThrowsAsync<SenorArroz.Domain.Exceptions.BusinessException>(()=>Api().Advance(id,delivery,default));
+        var until=clock.UtcNow.AddDays(5);
+        Assert.IsType<OkObjectResult>(await Api().Advance(id,delivery with {Until=until},default));
+        Assert.Equal(until,row.DueAt);
+        Assert.IsType<ConflictObjectResult>(await Api().Advance(id,new(row.Version,"correctTerm","Cambio",Confirmed:true),default));
+        Assert.Equal(new DateOnly(2026,12,10),CaseProcedure.Earliest(clock.UtcNow,5));
+        Assert.Equal(new DateOnly(2027,1,5),CaseProcedure.Earliest(new DateTime(2026,12,30,19,0,0,DateTimeKind.Utc),3));
+    }
+
+    [Fact]
+    public async Task LaterDefenseDeadlineExtendsActiveEvidencePastVacation()
+    {
+        config["Discipline:1:Portal"]="true";
+        config["Discipline:1:DefenseBusinessDays"]="3";
+        db.Users.Local.Single(x=>x.Id==2).Phone="3000000000";
+        await db.SaveChangesAsync();
+        clock.UtcNow=new DateTime(2026,12,31,18,0,0,DateTimeKind.Utc);
+        await Api().Save(id,new(0,2,1,[fact with {IncidentId=1}]),default);
+        var row=await db.DisciplinaryCases.SingleAsync();
+        await Api().Advance(id,new(row.Version,"approve",Confirmed:true),default);
+        var access=Assert.Single(db.DisciplinaryNotices);
+        var until=new DateTime(2027,1,22,22,0,0,DateTimeKind.Utc);
+        Assert.IsType<OkObjectResult>(await Api().Advance(id,new(row.Version,"deliver","Recibido, con anexos.",
+            clock.UtcNow,until,Confirmed:true),default));
+        Assert.Equal(until,row.DueAt);
+        Assert.Equal(until.AddDays(1),access.ExpiresAt);
+        var extension=until.AddDays(3);
+        Assert.IsType<OkObjectResult>(await Api().Advance(id,new(row.Version,"deadline","Ampliación",Until:extension,Confirmed:true),default));
+        Assert.Equal(extension,row.DueAt);
+        Assert.Equal(extension.AddDays(1),access.ExpiresAt);
+    }
+
+    [Fact]
+    public async Task CorrectionKeepsOriginalAndInvalidatesOnlyUnusedAccess()
+    {
+        config["Discipline:1:Portal"]="true";
+        db.Users.Local.Single(x=>x.Id==2).Phone="3000000000";
+        await db.SaveChangesAsync();
+        await Api().Save(id,new(0,2,1,[fact with {IncidentId=1}]),default);
+        var row=await db.DisciplinaryCases.SingleAsync();
+        await Api().Advance(id,new(row.Version,"approve",Confirmed:true),default);
+        var original=Assert.Single(db.DisciplinaryDocuments);
+        var bytes=original.Pdf.ToArray();
+        var notice=Assert.Single(db.DisciplinaryNotices);
+        var change=new CaseStep(row.Version,"correctTerm","No entregada. Aplicar el plazo del RIT.",Confirmed:true);
+        Assert.IsType<ConflictObjectResult>(await Api().Advance(id,change,default));
+        config["Discipline:1:DefenseBusinessDays"]="3";
+        Assert.Equal(5,JsonSerializer.Deserialize<CaseContent>(row.Content)!.DefenseDays);
+        Assert.IsType<ForbidResult>(await Api(8).Advance(id,change,default));
+        await Assert.ThrowsAsync<SenorArroz.Domain.Exceptions.BusinessException>(()=>Api().Advance(id,change with {Confirmed=false},default));
+        notice.AccessedAt=clock.UtcNow;
+        await db.SaveChangesAsync();
+        Assert.IsType<ConflictObjectResult>(await Api().Advance(id,change,default));
+        notice.AccessedAt=null;
+        notice.Status="accepted";
+        await db.SaveChangesAsync();
+        Assert.IsType<ConflictObjectResult>(await Api().Advance(id,change,default));
+        notice.Status="pdf";
+        notice.SentAt=clock.UtcNow;
+        await db.SaveChangesAsync();
+        Assert.IsType<ConflictObjectResult>(await Api().Advance(id,change,default));
+        notice.SentAt=null;
+        await db.SaveChangesAsync();
+        Assert.Null(notice.RevokedAt);
+        Assert.IsType<OkObjectResult>(await Api().Advance(id,change,default));
+        Assert.IsType<ConflictObjectResult>(await Api().Advance(id,change,default));
+        Assert.Equal("draft",row.State);
+        var data=JsonSerializer.Deserialize<CaseContent>(row.Content)!;
+        Assert.Equal(3,data.DefenseDays);
+        Assert.Equal(original.Id,Assert.Single(data.ReplacedOpenings).Id);
+        Assert.Empty(data.Publications);
+        Assert.Null(data.Deadline);
+        Assert.NotNull(notice.RevokedAt);
+        Assert.Single(db.DisciplinaryDocuments);
+        Assert.Equal(bytes,Assert.IsType<FileContentResult>(await Api().Document(id,original.Id,default)).FileContents);
+        Assert.IsType<OkObjectResult>(await Api().Advance(id,new(row.Version,"approve",Confirmed:true),default));
+        Assert.Equal(2,db.DisciplinaryDocuments.Count());
+        Assert.NotEqual(notice.Id,db.DisciplinaryNotices.Single(n=>n.RevokedAt==null).Id);
+    }
+
+    [Fact]
     public async Task PrintedEvidenceRequiresVerifiedContactAndOtpWithoutDispatch()
     {
         config["Discipline:1:Portal"]="true";

@@ -26,12 +26,19 @@ public sealed partial class DisciplinaryCasesController(IApplicationDbContext db
     private bool Enabled => user.TenantId > 0 && config.GetValue<bool>($"{Policy}:Enabled");
     private bool Signer => Enabled && config.GetValue<bool>($"{Policy}:Signers:{user.Id}");
     private bool Staff => Signer || Enabled && config.GetValue<bool>($"{Policy}:Preparers:{user.Id}");
-    private static CaseContent Read(DisciplinaryCase row) => JsonSerializer.Deserialize<CaseContent>(row.Content)!;
+    private int ConfiguredDays => config[$"{Policy}:DefenseBusinessDays"]=="3" ? 3 : 5;
+    private CaseContent Read(DisciplinaryCase row)
+    {
+        var data=JsonSerializer.Deserialize<CaseContent>(row.Content)!;
+        if(row.State=="draft")data.DefenseDays=ConfiguredDays;
+        return data;
+    }
     private static DateOnly LocalDay(DateTime time)=>DateOnly.FromDateTime(time.AddHours(-5));
     private static object FileInfo(CaseAttachment x) => new { x.Id,x.FactId,x.Name,x.Size,x.Mime,x.At };
     private object Display(DisciplinaryCase row,CaseContent data) => new {
         row.Id,row.State,row.Version,row.Employee,row.UserId,row.BranchId,row.UpdatedAt,
         data.Branch,data.Employer,data.Facts,data.Regulation,data.History, files=data.Files.Select(FileInfo),
+        data.DefenseDays,replacedOpenings=data.ReplacedOpenings.Select(p=>new{p.Id,p.Version,p.At}),
         data.Deadline,data.ReviewUntil,closure=CaseProcedure.Closure(row,data),data.Publications,responses=data.Responses.Select(FileInfo)
     };
     private async Task<DisciplinaryCase?> Find(Guid id,CancellationToken ct)
@@ -148,7 +155,7 @@ public sealed partial class DisciplinaryCasesController(IApplicationDbContext db
                 where u.Id==input.UserId && u.BranchId==input.BranchId && u.AccountType==EmployeeAccountType.Personal && u.Active
                 select new {u.Name,Branch=b.Name,t.LegalName,t.TaxId,b.BusinessName,b.Nit}).SingleOrDefaultAsync(ct);
             if(profile==null) return NotFound();
-            data=new CaseContent {Branch=profile.Branch,Regulation=Regulation.Version,
+            data=new CaseContent {Branch=profile.Branch,Regulation=Regulation.Version,DefenseDays=ConfiguredDays,
                 Employer=config[$"{Policy}:Employer"] ?? $"{profile.LegalName??profile.BusinessName} {profile.TaxId??profile.Nit}".Trim()};
             row=new DisciplinaryCase {Id=id,TenantId=user.TenantId,UserId=input.UserId,BranchId=input.BranchId,Employee=profile.Name};
 
@@ -268,6 +275,7 @@ public sealed partial class DisciplinaryCasesController(IApplicationDbContext db
         var data=Read(row);
         var file=data.Files.Find(x=>x.Id==fileId);
         if(file==null)return NotFound();
+        if(data.ReplacedOpenings.Any(p=>p.Files.Contains(fileId)))return Conflict(new{message="El soporte forma parte de una apertura anterior y debe conservarse."});
         data.Files.Remove(file);
         var result=await Commit(row,data,"removed",ct,file.Name);
         if(result is OkObjectResult)await storage.DeleteAsync(file.Key,CancellationToken.None);
