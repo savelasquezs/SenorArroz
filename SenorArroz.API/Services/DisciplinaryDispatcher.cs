@@ -24,6 +24,14 @@ public sealed class DisciplinaryDispatcher(IServiceScopeFactory scopes,ILogger<D
         }
     }
 
+    public static string? PortalOrigin(IConfiguration config,int tenant)
+    {
+        var url=config[$"Discipline:{tenant}:WebBaseUrl"] ?? config["Discipline:WebBaseUrl"] ?? "https://senorarroz.up.railway.app";
+        return Uri.TryCreate(url,UriKind.Absolute,out var origin) &&
+            (origin.Scheme==Uri.UriSchemeHttps || origin.IsLoopback && origin.Scheme==Uri.UriSchemeHttp)
+            ? origin.GetLeftPart(UriPartial.Authority) : null;
+    }
+
     public static bool Active(IConfiguration settings,int tenant)=> settings.GetValue<bool>($"Discipline:{tenant}:Enabled") &&
         settings.GetValue<bool>($"Discipline:{tenant}:Portal");
 

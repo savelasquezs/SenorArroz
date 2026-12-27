@@ -5,7 +5,8 @@ using SenorArroz.Domain.Exceptions;
 namespace SenorArroz.Application.Features.Discipline;
 
 public sealed record CaseStep(long Version, string Action, string? Text = null, DateTime? At = null, DateTime? Until = null,
-    string[]? Findings = null, string? Review = null, bool Confirmed = false, string? Outcome = null, string? NotifyContact = null);
+    string[]? Findings = null, string? Review = null, bool Confirmed = false, string? Outcome = null, string? NotifyContact = null,
+    DateOnly? VacationUntil = null);
 
 public static class CaseProcedure
 {
@@ -28,13 +29,25 @@ public static class CaseProcedure
 
     public static DateOnly Earliest(DateTime start,int days)
     {
-        var day=Day(start);
+        return Earliest(Day(start),days);
+    }
+
+    private static DateOnly Earliest(DateOnly day,int days)
+    {
         for(var count=0;count<days;)
         {
             day=day.AddDays(1);
             if(day.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday) && !ColombiaTimeHelper.IsColombianHoliday(day)) count++;
         }
         return day;
+    }
+
+    public static DateTime DefenseDeadline(DateTime received,int days,DateOnly? vacationUntil=null)
+    {
+        var day=Day(received);
+        if(vacationUntil>day)day=vacationUntil.Value;
+        var end=Earliest(day,days).ToDateTime(new TimeOnly(23,59,59,999));
+        return ColombiaTimeHelper.ConvertColombiaToUtc(end);
     }
 
     private static void Check(bool allowed,string message)
@@ -48,6 +61,17 @@ public static class CaseProcedure
         var last=data.Publications.LastOrDefault(p=>p.Kind is "approve" or "decide" or "resolve");
         var opening=data.Publications.LastOrDefault(x=>x.Kind=="approve");
         var until=input.Until?.ToUniversalTime();
+        if(input.VacationUntil is {} vacation)
+        {
+            Check(input.Action is "approve" or "deadline" && vacation>=Day(now) && vacation.Year<9999,
+                "Indica el último día de vacaciones, hoy o una fecha posterior.");
+            if(input.Action=="deadline")
+            {
+                Check(until==null,"Indica el fin de las vacaciones o un vencimiento manual.");
+                until=DefenseDeadline(now,data.DefenseDays,vacation);
+                text=$"Vacaciones hasta el {vacation:dd/MM/yyyy}. {text}".TrimEnd();
+            }
+        }
         Check(text.Length<=12000 && input.Review?.Length is not >1200,"Acorta el texto de la actuación.");
         Check(input.Version==row.Version && state!="closed","El expediente cambió o está cerrado.");
         if(input.Action is not ("approve" or "deadline"))Check(text.Length>0,"Registra la actuación y su fundamento.");
@@ -83,7 +107,7 @@ public static class CaseProcedure
                 kind=="decide"?input.Findings!:[],kind=="decide"?input.Review:null,
                 data.Files.Select(f=>f.Id).ToArray(),
                 data.Facts.Where(f=>f.IncidentId.HasValue).Select(f=>f.IncidentId!.Value).ToArray(),
-                Outcome:kind is "decide" or "resolve" ? input.Outcome : null);
+                Outcome:kind is "decide" or "resolve" ? input.Outcome : null,VacationUntil:input.VacationUntil);
             data.Publications.Add(publication);
             return publication;
         }
@@ -122,6 +146,12 @@ public static class CaseProcedure
                     "Confirma la fecha real y la entrega de todos los anexos después de la emisión.");
                 if(state=="approved")
                 {
+                    if(last!.VacationUntil is {} end)
+                    {
+                        var minimum=DefenseDeadline(at!.Value,data.DefenseDays,end);
+                        until??=minimum;
+                        Check(until>=minimum,"Respeta los días hábiles de defensa después de las vacaciones.");
+                    }
                     if(until!=null)Deadline(at!.Value);
                     row.State="waiting";
                 }

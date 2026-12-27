@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -290,14 +289,7 @@ public sealed partial class DisciplinaryCasesController(IApplicationDbContext db
         if(row==null)return NotFound();
         var data=Read(row);
         var file=data.Files.Concat(data.Responses).FirstOrDefault(x=>x.Id==fileId);
-        return file==null?NotFound():File(await VerifiedBytes(file,ct),file.Mime,file.Name);
-    }
-
-    private async Task<byte[]> VerifiedBytes(CaseAttachment item,CancellationToken ct)
-    {
-        var bytes=await storage.DownloadAsync(item.Key,item.Size,ct);
-        if(Convert.ToHexString(SHA256.HashData(bytes))!=item.Digest) throw new BusinessException("No se pudo verificar el soporte.");
-        return bytes;
+        return file==null?NotFound():File(await storage.VerifiedBytes(file,ct),file.Mime,file.Name);
     }
 
     [HttpGet("{id:guid}/sources/{incidentId:long}")]

@@ -342,6 +342,8 @@ public static class DisciplinaryPdf
                 var term = issued?.Delivery?.Until == null
                     ? $"El plazo ordinario es de {data.DefenseDays} días hábiles desde el día hábil siguiente a la entrega completa. "
                     : "";
+                if(issued is {Delivery:null,VacationUntil:{} end})
+                    term = $"Tiene {data.DefenseDays} días hábiles desde el día hábil siguiente a la entrega completa o al fin de vacaciones ({end:dd/MM/yyyy}), lo que ocurra después. ";
                 var options = "Puede responder, aportar o controvertir pruebas en la sede o en Mi caso, o solicitar una diligencia verbal con acta.";
                 var decision = hasStay ? " Si no responde, se valorarán las pruebas entregadas. Solo podrá sancionarse una falta demostrada." : "";
                 Highlight(hasStay ? "Explique el motivo de la permanencia" : "Cómo presentar sus descargos", term + options + decision, 82);

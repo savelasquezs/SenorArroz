@@ -1,4 +1,7 @@
 using System.Security.Cryptography;
+using Microsoft.EntityFrameworkCore;
+using SenorArroz.Application.Common.Helpers;
+using SenorArroz.Application.Common.Interfaces;
 using SenorArroz.Application.Features.EmployeeLeaves;
 using SenorArroz.Domain.Entities;
 using SenorArroz.Domain.Exceptions;
@@ -8,6 +11,18 @@ namespace SenorArroz.API.Services;
 
 internal static class DisciplinaryEvidence
 {
+    public static async Task<byte[]> VerifiedBytes(this DisciplinaryStorage storage,CaseAttachment item,CancellationToken ct)
+    {
+        var bytes=await storage.DownloadAsync(item.Key,item.Size,ct);
+        if(Convert.ToHexString(SHA256.HashData(bytes))!=item.Digest)throw new BusinessException("No se pudo verificar el soporte.");
+        return bytes;
+    }
+
+    public static IQueryable<DeliveryTrackingIncident> AvailableSources(IApplicationDbContext db,DisciplinaryCase row,long[] sources) =>
+        db.DeliveryTrackingIncidents.AsNoTracking().Where(x=>sources.Contains(x.Id)
+            && x.BranchId==row.BranchId && x.DeliverymanId==row.UserId && x.EvidenceComplete &&
+            x.ClassificationReason!=DeliveryTrackingEvidencePolicy.RetractedStay);
+
     public static async Task<CaseAttachment> Store(DisciplinaryStorage storage,Guid id,Guid factId,IFormFile file,int author,DateTime now,CancellationToken ct)
     {
         if(file.Length is <=0 or > EmployeeLeaveFiles.MaxBytes)throw new BusinessException("Usa PDF, JPEG o PNG de hasta 5 MiB.");
