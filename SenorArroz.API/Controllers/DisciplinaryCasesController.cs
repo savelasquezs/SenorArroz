@@ -316,6 +316,7 @@ public sealed partial class DisciplinaryCasesController(IApplicationDbContext db
         var data=Read(row);
         if(row.State is not ("draft" or "amending") && data.Publications.Count>0)
             return await StoredDocument(id,(data.Publications.LastOrDefault(p=>p.ClosedAt.HasValue) ?? data.Publications[^1]).PrintId(),ct);
-        return File(DisciplinaryPdf.Render(row,data),"application/pdf","expediente.pdf");
+        var name=row.State is "draft" or "amending" ? $"apertura-borrador-v{row.Version}.pdf" : "expediente.pdf";
+        return File(DisciplinaryPdf.Render(row,data),"application/pdf",name);
     }
 }
