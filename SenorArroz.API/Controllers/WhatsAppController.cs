@@ -1125,6 +1125,27 @@ public partial class WhatsAppController : ControllerBase, Microsoft.AspNetCore.M
         return await _manualOperations.ForwardMessageAsync(conversationId, request, cancellationToken);
     }
 
+    [HttpGet("conversations/{conversationId:int}/messages/{messageId:int}/download")]
+    [Authorize(Roles = "Superadmin, Admin")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> DownloadMedia(int conversationId, int messageId, CancellationToken ct)
+    {
+        if (!Roles.IsAdminOrSuperadmin(_currentUser.Role)) return Forbid();
+        var conversation = await _db.WhatsAppConversations.AsNoTracking()
+            .SingleOrDefaultAsync(x => x.TenantId == TenantId && x.Id == conversationId, ct);
+        if (conversation is null) return NotFound();
+        if (!await CanAccessConversationAsync(conversation, ct)) return Forbid();
+
+        var message = await _db.WhatsAppMessages.AsNoTracking()
+            .Where(x => x.TenantId == TenantId && x.ConversationId == conversationId && x.Id == messageId && x.HiddenAt == null)
+            .Select(x => new { x.MediaUrl, x.MediaFileName, x.MediaFileSize }).SingleOrDefaultAsync(ct);
+        if (string.IsNullOrWhiteSpace(message?.MediaUrl)) return NotFound();
+        const int maxBytes = 70_000_000;
+        if (message.MediaFileSize > maxBytes) return StatusCode(413);
+        var bytes = await _firebaseStorage.DownloadObjectFromUrlAsync(message.MediaUrl, maxBytes, ct);
+        return bytes is null ? NotFound() : File(bytes, "application/octet-stream", message.MediaFileName ?? $"whatsapp-{messageId}");
+    }
+
     [HttpGet("conversations/{conversationId:int}/messages/{messageId:int}/sticker")]
     [Authorize(Roles = "Superadmin, Admin, Cashier")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]

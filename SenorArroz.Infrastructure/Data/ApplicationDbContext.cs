@@ -482,7 +482,7 @@ namespace SenorArroz.Infrastructure.Data
                 builder.Property(x => x.Id).HasColumnName("id");
                 builder.Property(x => x.BranchId).HasColumnName("branch_id");
                 builder.Property(x => x.Phone).HasColumnName("phone").HasMaxLength(15).IsRequired();
-                builder.Property(x => x.DeviceInstallationId).HasColumnName("device_installation_id").HasMaxLength(64).IsRequired();
+                builder.Property(x => x.DeviceInstallationId).HasColumnName("device_installation_id").HasMaxLength(64).IsRequired().IsConcurrencyToken();
                 builder.Property(x => x.CreatedAt).HasColumnName("created_at").HasDefaultValueSql("NOW()");
                 builder.Property(x => x.UpdatedAt).HasColumnName("updated_at").HasDefaultValueSql("NOW()");
                 builder.HasIndex(x => new { x.TenantId, x.Phone }).IsUnique().HasDatabaseName("ux_delivery_work_phone_number");

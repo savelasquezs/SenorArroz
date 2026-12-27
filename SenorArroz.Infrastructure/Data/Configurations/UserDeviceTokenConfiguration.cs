@@ -18,6 +18,9 @@ public class UserDeviceTokenConfiguration : IEntityTypeConfiguration<UserDeviceT
         builder.Property(t => t.TenantId).HasColumnName("tenant_id").IsRequired();
         builder.Property(t => t.Token).HasColumnName("token").HasMaxLength(512).IsRequired();
         builder.Property(t => t.Platform).HasColumnName("platform").HasMaxLength(20).HasDefaultValue("android");
+        builder.Property(t => t.PhoneCheckHash).HasColumnName("phone_check_hash").HasMaxLength(64).IsConcurrencyToken();
+        builder.Property(t => t.PhoneCheckDevice).HasColumnName("phone_check_device").HasMaxLength(64);
+        builder.Property(t => t.PhoneCheckUntil).HasColumnName("phone_check_until");
         builder.Property(t => t.LastSeenAt).HasColumnName("last_seen_at").HasDefaultValueSql("NOW()");
 
         builder.Property(t => t.CreatedAt)

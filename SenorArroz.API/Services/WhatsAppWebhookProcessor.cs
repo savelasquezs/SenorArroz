@@ -579,6 +579,17 @@ public sealed partial class WhatsAppWebhookProcessor
 
             var beforeClosure = conversation.AttentionMode == WhatsAppAttentionMode.Closed && timestamp <= conversation.ClosedAt
                 && timestamp <= (conversation.LastMessageAt ?? conversation.LastCustomerMessageAt ?? conversation.ClosedAt);
+            if (manualContact && !beforeClosure && !phoneIdentityMismatch && !hasIdentityConflict
+                && typeText == "text" && !string.IsNullOrWhiteSpace(messageId)
+                && WhatsAppWebhookIdentityReader.NormalizePhone(TryGetString(messageElement, "from")) is { } sender
+                && sender == identity.PhoneNumber && sender == conversation.PhoneNumber
+                && !messageElement.TryGetProperty("context", out _)
+                && text?.Trim() is { Length: 18 } command && command.StartsWith("Vincular ", StringComparison.OrdinalIgnoreCase)
+                && command[9..].All(char.IsAsciiDigit))
+            {
+                var linked = await DeliveryPhoneVerification.ConfirmAsync(_db, TenantId, sender, command[9..], timestamp, _clock.UtcNow, cancellationToken);
+                text = linked ? "Celular de domicilios vinculado" : "No se pudo verificar el celular de domicilios";
+            }
             if (!beforeClosure && (conversation.AttentionMode == WhatsAppAttentionMode.Closed
                 || (manualContact || cart is not null) && conversation.AttentionMode == WhatsAppAttentionMode.Ai))
                 _attentionService.RequestHumanAfterNewMessage(conversation, _clock.UtcNow);

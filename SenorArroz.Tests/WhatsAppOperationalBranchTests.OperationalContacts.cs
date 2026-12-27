@@ -63,6 +63,11 @@ public sealed partial class WhatsAppOperationalBranchTests
         now = day.AddDays(1);
         Assert.IsType<BadRequestObjectResult>((await controller.GetConversationPage(new()
         { DeliverymenAssignedToday = true, Limit = 1, Cursor = first.NextCursor }, default)).Result);
+        now = day.AddDays(2);
+        db.Add(Chat(37, "573010000051"));
+        db.DeliveryWorkPhones.Add(new DeliveryWorkPhone { BranchId = 1, Phone = "573010000051", DeviceInstallationId = "nuevo" });
+        await db.SaveChangesAsync();
+        Assert.Equal(37, Assert.Single((await Read(new() { DeliverymenAssignedToday = true })).Items).Id);
         now = day.AddHours(4);
 
         var reassigned = await db.Orders.SingleAsync(x => x.Id == 60);
@@ -70,7 +75,7 @@ public sealed partial class WhatsAppOperationalBranchTests
         reassigned.DeliveryManId = 21;
         reassigned.TouchDeliveryManAssignedAtUtc(now);
         await db.SaveChangesAsync();
-        Assert.Equal(new[] { 31, 36 }, (await Read(new() { DeliverymenAssignedToday = true })).Items.Select(x => x.Id).Order());
+        Assert.Equal(new[] { 31, 36, 37 }, (await Read(new() { DeliverymenAssignedToday = true })).Items.Select(x => x.Id).Order());
 
         async Task<WhatsAppConversationPageDto> Read(WhatsAppConversationSearchDto request) =>
             Assert.IsType<ApiResponse<WhatsAppConversationPageDto>>(
@@ -280,6 +285,10 @@ public sealed partial class WhatsAppOperationalBranchTests
         Assert.Equal(new WhatsAppOperationalContactDto("deliveryman", "Ana", true, 20), dtos[1].OperationalContact);
         Assert.Equal(new WhatsAppOperationalContactDto("deliveryman", "Iván", true, 23), dtos[2].OperationalContact);
 
+        db.DeliveryWorkSessions.Add(Session(36, 20, 1, "equipo-a", now.AddMinutes(-45), closed: true));
+        await db.SaveChangesAsync();
+        Assert.Equal("Luis", (await WhatsAppOperationalContacts.FindForRoutesAsync(db, known, now, default))?.Name);
+        db.DeliveryWorkSessions.Remove(await db.DeliveryWorkSessions.SingleAsync(x => x.Id == 36));
         var first = await db.DeliveryWorkSessions.SingleAsync(x => x.Id == 31);
         first.Close(now, DeliveryWorkSessionEndReason.UserChange);
         await db.SaveChangesAsync();
@@ -292,6 +301,42 @@ public sealed partial class WhatsAppOperationalBranchTests
         Assert.Equal("Ana", next?.Name);
         Assert.Equal(20, (await WhatsAppOperationalContacts.FindForRoutesAsync(db, known, now.AddDays(1), default))?.Id);
         Assert.Null(await WhatsAppOperationalContacts.FindAsync(db, new() { TenantId = 2, PhoneNumber = known.PhoneNumber }, default));
+
+        var login = Guid.NewGuid();
+        var driver = new User { Id = 25, BranchId = 1, Role = UserRole.Deliveryman, Name = "Eva", Email = "eva@demo.test", ActiveSessionId = login };
+        var actor = Mock.Of<ICurrentUser>(u => u.Id == 25 && u.TenantId == 1 && u.BranchId == 1
+            && u.DeviceInstallationId == "reinstalado" && u.SessionId == login && u.IsAuthenticated);
+        db.AddRange(driver, Session(37, 25, 1, "reinstalado", now.AddMinutes(-1)),
+            new DeliveryWorkPhone { BranchId = 2, Phone = "573111111111", DeviceInstallationId = "otro" });
+        await db.SaveChangesAsync();
+        var push = new Mock<IFcmPushService>();
+        var handler = new SenorArroz.Application.Features.Deliverymen.Commands.RegisterDeviceTokenHandler(
+            db, actor, Mock.Of<IClock>(c => c.UtcNow == now), push.Object);
+        await handler.Handle(new() { Token = "test-push" }, default);
+        var body = Assert.IsType<string>(Assert.Single(push.Invocations).Arguments[2]);
+        var code = System.Text.RegularExpressions.Regex.Match(body, @"Vincular (\d{9})").Groups[1].Value;
+        Assert.Equal(9, code.Length);
+        var token = await db.UserDeviceTokens.SingleAsync(t => t.UserId == 25);
+        Assert.NotEqual(code, token.PhoneCheckHash);
+        await handler.Handle(new() { Token = "test-push" }, default);
+        Assert.Single(push.Invocations);
+        const string number = "573000000001";
+        Task<bool> Confirm(string phone, string input, DateTime at) =>
+            DeliveryPhoneVerification.ConfirmAsync(db, 1, phone, input, at, at, default);
+        Assert.False(await Confirm(number, "000000000", now));
+        Assert.False(await Confirm(number, code, now.AddMinutes(11)));
+        Assert.False(await Confirm("573111111111", code, now));
+        Assert.False(await Confirm("573020000003", code, now));
+        driver.ActiveSessionId = Guid.NewGuid();
+        await db.SaveChangesAsync();
+        Assert.False(await Confirm(number, code, now));
+        driver.ActiveSessionId = login;
+        await db.SaveChangesAsync();
+        Assert.True(await Confirm(number, code, now));
+        await db.SaveChangesAsync();
+        Assert.Null(token.PhoneCheckHash);
+        Assert.False(await Confirm(number, code, now));
+        Assert.Equal("Eva", (await WhatsAppOperationalContacts.FindForRoutesAsync(db, olderSessionChat, now, default))?.Name);
 
         static DeliveryWorkSession Session(int id, int driverId, int branchId, string device, DateTime start, bool closed = false) => new()
         {
