@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using SenorArroz.API.Services;
 using SenorArroz.Application.Common.Helpers;
 using SenorArroz.Application.Features.Discipline;
 using SenorArroz.Domain.Entities;
@@ -102,17 +103,27 @@ public sealed partial class DisciplinaryCasesController
             string? evidenceUrl=null;
             if(publication.Kind=="approve" && data.Facts.Any(f=>f.StayContext!=null))
             {
-                if(input.Action=="approve" && CanSend)
-                {
-                    publication=publication with {EvidenceNoticeId=Guid.NewGuid()};
-                    data.Publications[^1]=publication;
-                }
-                var noticeId=input.Action=="approve" ? publication.EvidenceNoticeId :
-                    notice?.Available(clock.UtcNow)==true ? notice.Id : null;
                 var baseUrl=config[$"{Policy}:WebBaseUrl"] ?? config["Discipline:WebBaseUrl"] ?? "https://senorarroz.up.railway.app";
-                if(noticeId.HasValue && Uri.TryCreate(baseUrl,UriKind.Absolute,out var origin)
+                if(DisciplinaryDispatcher.Active(config,row.TenantId) && Uri.TryCreate(baseUrl,UriKind.Absolute,out var origin)
                     && (origin.Scheme==Uri.UriSchemeHttps || origin.IsLoopback && origin.Scheme==Uri.UriSchemeHttp))
-                    evidenceUrl=$"{origin.GetLeftPart(UriPartial.Authority)}/mi-caso#d-{noticeId:D}";
+                {
+                    if(input.Action=="approve")
+                    {
+                        if(CanSend)
+                        {
+                            publication=publication with {EvidenceNoticeId=Guid.NewGuid()};
+                            data.Publications[^1]=publication;
+                        }
+                        else
+                        {
+                            var contact=await contacts.DisciplineContactAsync(row.TenantId,row.UserId,row.BranchId,ct);
+                            if(contact.Phone!=null)notice=AddAccess(row,publication,contact.Phone,clock.UtcNow.AddDays(7),"pdf");
+                        }
+                    }
+                    var noticeId=notice?.Available(clock.UtcNow)==true ? notice.Id :
+                        input.Action=="approve" ? publication.EvidenceNoticeId : null;
+                    if(noticeId.HasValue)evidenceUrl=$"{origin.GetLeftPart(UriPartial.Authority)}/mi-caso#d-{noticeId:D}";
+                }
             }
             db.DisciplinaryDocuments.Add(new DisciplinaryDocument{Id=publication.PrintId(),TenantId=row.TenantId,CaseId=id,
                 Pdf=DisciplinaryPdf.Render(row,data,publication,evidenceUrl)});

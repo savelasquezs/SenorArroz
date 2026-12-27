@@ -53,7 +53,7 @@ public sealed class DisciplinaryNotice : ITenantOwned
     public int Sends { get; set; }
     public Guid Revision { get; set; } = Guid.NewGuid();
 
-    public bool Available(DateTime now) => RevokedAt==null && ExpiresAt>now && Status is "accepted" or "delivered" or "uncertain";
+    public bool Available(DateTime now) => RevokedAt==null && ExpiresAt>now && Status is "pdf" or "accepted" or "delivered" or "uncertain";
 }
 
 public sealed class DisciplinaryDocument : ITenantOwned

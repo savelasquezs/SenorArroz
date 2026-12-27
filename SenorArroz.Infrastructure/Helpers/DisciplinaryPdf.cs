@@ -285,7 +285,7 @@ public static class DisciplinaryPdf
                         g.DrawString(caption, label, green, Left, y + 10);
                         g.DrawLine(new XPen(XColor.FromArgb(0, 94, 73), .6), Left, y + 12, Left + width, y + 12);
                         page.AddWebLink(new PdfRectangle(g.Transformer.WorldToDefaultPage(new XRect(Left, y, width, 15))), link);
-                        g.DrawString("Acceso con código al recibir el aviso privado.", small, muted, Left + width + 10, y + 10);
+                        g.DrawString("Use el código enviado a su WhatsApp personal.", small, muted, Left + width + 10, y + 10);
                         y += 18;
                     }
                     if (stay.Orders.Length == 0) Paragraph("Sin pedido vinculado a la permanencia.", rightInset: margin);

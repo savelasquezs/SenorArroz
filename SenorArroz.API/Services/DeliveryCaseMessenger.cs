@@ -42,11 +42,11 @@ public sealed class DeliveryCaseMessenger(IApplicationDbContext db, IConfigurati
     public async Task<(string? Phone, bool Verified)> DisciplineContactAsync(int tenant, int owner, int branch, CancellationToken ct)
     {
         var (phone, verified) = await ContactAsync(tenant, owner, branch, ct);
-        if (!verified || phone == null) return (null, false);
+        if (phone == null) return (null, false);
         var local = phone[2..];
         var shared = await db.Users.AsNoTracking().AnyAsync(o => o.TenantId == tenant && o.Active && o.Id != owner &&
             (o.Phone ?? "").Replace(" ", "").Replace("-", "").Replace("(", "").Replace(")", "").EndsWith(local), ct);
-        return shared ? (null, false) : (phone, true);
+        return shared ? (null, false) : (phone, verified);
     }
 
     private async Task<string?> RecipientAsync(DeliveryCaseAccess entry, CancellationToken ct)

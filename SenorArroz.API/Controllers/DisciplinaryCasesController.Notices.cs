@@ -42,11 +42,17 @@ public sealed partial class DisciplinaryCasesController
         foreach(var file in data.Files)await VerifiedBytes(file,ct);
         var deadline=row.State=="waiting"?data.Deadline:data.ReviewUntil;
         var expires=deadline>clock.UtcNow.AddDays(6)?deadline.Value.AddDays(1):clock.UtcNow.AddDays(7);
-        db.DisciplinaryNotices.Add(new DisciplinaryNotice{
-            Id=previous==null && document.EvidenceNoticeId is Guid reserved ? reserved : Guid.NewGuid(),
-            CaseId=id,DocumentId=document.Id,UserId=row.UserId,TenantId=row.TenantId,
-            PhoneTag=DeliveryCaseMessenger.PhoneTag(phone)!,CreatedAt=clock.UtcNow,NextAttempt=clock.UtcNow,ExpiresAt=expires});
+        AddAccess(row,document,phone,expires,"pending",previous==null ? document.EvidenceNoticeId : null);
         return await Commit(row,data,"notice",ct);
+    }
+
+    private DisciplinaryNotice AddAccess(DisciplinaryCase row,CasePublication document,string phone,DateTime expires,string status,Guid? id=null)
+    {
+        var access=new DisciplinaryNotice{
+            Id=id??Guid.NewGuid(),Status=status,CaseId=row.Id,DocumentId=document.Id,UserId=row.UserId,TenantId=row.TenantId,
+            PhoneTag=DeliveryCaseMessenger.PhoneTag(phone)!,CreatedAt=clock.UtcNow,NextAttempt=clock.UtcNow,ExpiresAt=expires};
+        db.DisciplinaryNotices.Add(access);
+        return access;
     }
 
     public record RevokeRequest(long Version,string Reason);

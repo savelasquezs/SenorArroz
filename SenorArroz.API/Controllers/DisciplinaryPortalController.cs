@@ -165,6 +165,8 @@ public sealed class DisciplinaryPortalController(IApplicationDbContext db, ITena
             var row=await db.DisciplinaryCases.SingleOrDefaultAsync(x=>x.Id==entry.CaseId && x.UserId==entry.UserId && x.TenantId==tenant,ct);
             if(row==null)return NotFound();
             var (phone,verified)=await messenger.DisciplineContactAsync(tenant,entry.UserId,row.BranchId,ct);
+            if(!verified && entry.Status=="pdf" && phone!=null && DeliveryCaseMessenger.PhoneTag(phone)==entry.PhoneTag)
+                return requireSession ? Unauthorized() : Conflict(new {reason="confirm_phone"});
             if(phone==null||!verified||DeliveryCaseMessenger.PhoneTag(phone)!=entry.PhoneTag)
             {
                 entry.RevokedAt=clock.UtcNow;

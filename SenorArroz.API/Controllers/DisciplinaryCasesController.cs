@@ -3,6 +3,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using SenorArroz.API.Services;
 using SenorArroz.Application.Common.Helpers;
 using SenorArroz.Application.Common.Interfaces;
 using SenorArroz.Application.Features.Discipline;
@@ -19,7 +20,7 @@ namespace SenorArroz.API.Controllers;
 [ApiController, Route("api/disciplinary-cases"), Authorize(Roles = "Superadmin, Admin")]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public sealed partial class DisciplinaryCasesController(IApplicationDbContext db, ICurrentUser user, IBranchContext branches,
-    IClock clock, IConfiguration config, DisciplinaryStorage storage) : ControllerBase
+    IClock clock, IConfiguration config, DisciplinaryStorage storage, DeliveryCaseMessenger contacts) : ControllerBase
 {
     private string Policy => $"Discipline:{user.TenantId}";
     private bool Enabled => user.TenantId > 0 && config.GetValue<bool>($"{Policy}:Enabled");
