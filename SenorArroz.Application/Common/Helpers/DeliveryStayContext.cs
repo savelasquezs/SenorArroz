@@ -97,6 +97,10 @@ public static class DeliveryStayContext
         var rows = await orders.Select(x => new
         {
             x.Id, x.StatusTimes,
+            Address = x.Address == null ? null : x.Address.AddressText,
+            RouteAddress = x.Address != null && !string.IsNullOrWhiteSpace(x.Address.AddressText) && x.DeliveryRouteStop != null &&
+                x.DeliveryRouteStop.DeliveryRouteId == x.DeliveryRouteId && x.DeliveryRouteStop.AddressSnapshotText != x.Notes
+                ? x.DeliveryRouteStop.AddressSnapshotText : null,
             Latitude = x.Address == null ? null : x.Address.Latitude,
             Longitude = x.Address == null ? null : x.Address.Longitude
         }).ToListAsync(ct);
@@ -106,7 +110,11 @@ public static class DeliveryStayContext
             var times = Order.ParseStatusTimes(row.StatusTimes);
             DateTime? delivered = times.TryGetValue("delivered", out var at) ? at : null;
             DateTime? assigned = times.TryGetValue(Order.DeliveryManAssignedStatusTimeKey, out var since) ? since : null;
-            return new { row.Id, row.Latitude, row.Longitude, Delivered = delivered, Assigned = assigned };
+            var address = row.Id == stay.OrderId ? stay.OrderAddressSnapshot : null;
+            if (string.IsNullOrWhiteSpace(address)) address = row.RouteAddress?.Split(" — ", 2)[0];
+            if (string.IsNullOrWhiteSpace(address)) address = row.Address;
+            address = string.IsNullOrWhiteSpace(address) ? null : address.ReplaceLineEndings(" ").Trim();
+            return new { row.Id, row.Latitude, row.Longitude, Address = address, Delivered = delivered, Assigned = assigned };
         }).Where(x => x.Assigned == null || (x.Delivered ?? end) >= x.Assigned)
           .OrderBy(x => x.Delivered ?? DateTime.MaxValue).ThenBy(x => x.Id).ToList();
         var before = candidates.LastOrDefault(x => x.Delivered < stay.StartedAt)?.Delivered;
@@ -127,7 +135,7 @@ public static class DeliveryStayContext
             if (row.Assigned is DateTime assigned) label += $" · Asignación {time(assigned)}";
             var snapshot = row.Id == stay.OrderId && stay.OrderLatitudeSnapshot != null && stay.OrderLongitudeSnapshot != null;
             result.Add(new(row.Id, role, label, snapshot ? stay.OrderLatitudeSnapshot : row.Latitude,
-                snapshot ? stay.OrderLongitudeSnapshot : row.Longitude));
+                snapshot ? stay.OrderLongitudeSnapshot : row.Longitude, row.Address));
         }
         return result.ToArray();
     }

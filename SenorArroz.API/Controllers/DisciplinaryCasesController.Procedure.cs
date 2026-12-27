@@ -41,10 +41,11 @@ public sealed partial class DisciplinaryCasesController
         var digital=input.Action=="deliverDigital";
         var current=data.Publications.LastOrDefault(p=>p.Kind is "approve" or "decide" or "resolve");
         if(digital && current==null)return ConflictVersion();
-        if(current!=null && input.Action is "deliverDigital" or "deliver" or "amend" or "close" or "decide" or "resolve")
+        DisciplinaryNotice? notice=null;
+        if(current!=null && input.Action is "deliverDigital" or "deliver" or "amend" or "close" or "decide" or "resolve" or "deadline")
         {
-            var notice=await db.DisciplinaryNotices.SingleOrDefaultAsync(n=>n.DocumentId==current.Id && n.RevokedAt==null,ct);
-            if(notice?.Status is "pending" or "sending")
+            notice=await db.DisciplinaryNotices.SingleOrDefaultAsync(n=>n.DocumentId==current.Id && n.RevokedAt==null,ct);
+            if(input.Action!="deadline" && notice?.Status is "pending" or "sending")
                 return Conflict(new{message="Hay un aviso en curso. Actualiza su estado antes de continuar."});
             if(input.Action=="deliverDigital")
             {
@@ -87,22 +88,35 @@ public sealed partial class DisciplinaryCasesController
         }
         var publication=CaseProcedure.Apply(row,data,input,clock.UtcNow,signature,
             DateOnly.TryParseExact(config[$"{Policy}:EffectiveFrom"],"yyyy-MM-dd",out var effective)?effective:null,digital:digital);
-        if(current!=null && input.Action is "deliver" or "deadline")
+        if(notice!=null && input.Action is "deliver" or "deadline")
         {
             var until=row.State=="waiting"?data.Deadline:data.ReviewUntil;
-            if(until.HasValue)
+            if(until.HasValue && notice.Available(clock.UtcNow) && notice.ExpiresAt<until.Value.AddDays(1))
             {
-                var access=await db.DisciplinaryNotices.SingleOrDefaultAsync(n=>n.DocumentId==current.Id && n.RevokedAt==null,ct);
-                if(access!=null && access.Available(clock.UtcNow) && access.ExpiresAt<until.Value.AddDays(1))
-                {
-                    access.ExpiresAt=until.Value.AddDays(1);
-                    access.Revision=Guid.NewGuid();
-                }
+                notice.ExpiresAt=until.Value.AddDays(1);
+                notice.Revision=Guid.NewGuid();
             }
         }
         if(publication!=null)
+        {
+            string? evidenceUrl=null;
+            if(publication.Kind=="approve" && data.Facts.Any(f=>f.StayContext!=null))
+            {
+                if(input.Action=="approve" && CanSend)
+                {
+                    publication=publication with {EvidenceNoticeId=Guid.NewGuid()};
+                    data.Publications[^1]=publication;
+                }
+                var noticeId=input.Action=="approve" ? publication.EvidenceNoticeId :
+                    notice?.Available(clock.UtcNow)==true ? notice.Id : null;
+                var baseUrl=config[$"{Policy}:WebBaseUrl"] ?? config["Discipline:WebBaseUrl"] ?? "https://senorarroz.up.railway.app";
+                if(noticeId.HasValue && Uri.TryCreate(baseUrl,UriKind.Absolute,out var origin)
+                    && (origin.Scheme==Uri.UriSchemeHttps || origin.IsLoopback && origin.Scheme==Uri.UriSchemeHttp))
+                    evidenceUrl=$"{origin.GetLeftPart(UriPartial.Authority)}/mi-caso#d-{noticeId:D}";
+            }
             db.DisciplinaryDocuments.Add(new DisciplinaryDocument{Id=publication.PrintId(),TenantId=row.TenantId,CaseId=id,
-                Pdf=DisciplinaryPdf.Render(row,data,publication)});
+                Pdf=DisciplinaryPdf.Render(row,data,publication,evidenceUrl)});
+        }
         return await Commit(row,data,input.Action,ct,publication==null || input.Action is "deliver" or "close"?input.Text:null);
     }
 

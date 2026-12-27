@@ -442,6 +442,7 @@ public class DeliveryTrackingIncidentsControllerTests(Xunit.Abstractions.ITestOu
         var stay = Incident(1, 7, 11);
         stay.DeliveryRouteId = 30;
         stay.OrderId = 103;
+        stay.OrderAddressSnapshot = "Carrera 10 # 20-30";
         stay.OrderLatitudeSnapshot = 4.6m;
         stay.OrderLongitudeSnapshot = -74.1m;
         db.DeliveryTrackingIncidents.Add(stay);
@@ -454,9 +455,14 @@ public class DeliveryTrackingIncidentsControllerTests(Xunit.Abstractions.ITestOu
         }
         var previous = Stop(108, -4);
         previous.Address = new Address { AddressText = "Dirección privada", Latitude = 4.60m, Longitude = -74.09m };
+        previous.DeliveryRouteStop = new DeliveryRouteStop { DeliveryRouteId = 30, AddressSnapshotText = "Calle 8 # 3-42 — Instrucción privada" };
+        var after = Stop(104, 14);
+        after.Address = new Address { AddressText = "Calle 20 # 19-10", AdditionalInfo = "Instrucción privada" };
+        after.Notes = "Instrucción privada";
+        after.DeliveryRouteStop = new DeliveryRouteStop { DeliveryRouteId = 30, AddressSnapshotText = after.Notes };
         var cancelled = Stop(109, -2);
         cancelled.Status = OrderStatus.Cancelled;
-        db.Orders.AddRange(previous, cancelled, Stop(101, -27), Stop(102, 32), Stop(103, 7), Stop(104, 14),
+        db.Orders.AddRange(previous, cancelled, Stop(101, -27), Stop(102, 32), Stop(103, 7), after,
             Stop(105, 13, driver: 12), Stop(106, -1, route: 99), Stop(107, null));
         db.EmployeeLunches.Add(new EmployeeLunch { UserId = 11, BranchId = 7, StartedAt = BaseTime.AddMinutes(-30), EndedAt = BaseTime });
         EmployeeLeaveRequest Leave(int driver, int branch, string status) => new() { UserId = driver, BranchId = branch,
@@ -476,6 +482,10 @@ public class DeliveryTrackingIncidentsControllerTests(Xunit.Abstractions.ITestOu
         Assert.Equal([108, 103, 104, 107], review.Orders.Select(o => o.OrderId));
         Assert.Equal(["before", "during", "after", "untimed"], review.Orders.Select(o => o.Role));
         Assert.Contains("12:56:00", review.Orders[0].Label);
+        Assert.Equal("Calle 8 # 3-42", review.Orders[0].Address);
+        Assert.Equal("Carrera 10 # 20-30", review.Orders[1].Address);
+        Assert.Equal("Calle 20 # 19-10", review.Orders[2].Address);
+        Assert.Null(review.Orders[3].Address);
         Assert.Equal(-74.09m, review.Orders[0].Longitude);
         Assert.Equal(-74.1m, review.Orders[1].Longitude);
         Assert.Contains("12:30:00 a 13:00:00", review.Lunch);
@@ -484,6 +494,7 @@ public class DeliveryTrackingIncidentsControllerTests(Xunit.Abstractions.ITestOu
         var json = System.Text.Json.JsonSerializer.Serialize(review);
         Assert.DoesNotContain("Privado", json);
         Assert.DoesNotContain("Dirección privada", json);
+        Assert.DoesNotContain("Instrucción privada", json);
     }
 
     [Fact]

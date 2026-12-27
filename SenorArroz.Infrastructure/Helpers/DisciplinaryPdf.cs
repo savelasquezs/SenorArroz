@@ -1,6 +1,7 @@
 using System.Globalization;
 using PdfSharp.Drawing;
 using PdfSharp.Pdf;
+using QRCoder;
 using SenorArroz.Application.Features.Discipline;
 using SenorArroz.Domain.Entities;
 
@@ -11,7 +12,7 @@ public static class DisciplinaryPdf
     private const double Left = 45, Width = 522, Right = Left + Width, Bottom = 711;
     private static readonly CultureInfo Spanish = CultureInfo.GetCultureInfo("es-CO");
 
-    public static byte[] Render(DisciplinaryCase row, CaseContent data, CasePublication? issued = null)
+    public static byte[] Render(DisciplinaryCase row, CaseContent data, CasePublication? issued = null, string? evidenceUrl = null)
     {
         InvoicePdf.EnsureFonts();
         using var doc = new PdfDocument();
@@ -159,12 +160,12 @@ public static class DisciplinaryPdf
             y += 21;
         }
 
-        void Paragraph(string? text, double inset = 0, bool secondary = false, double reserve = 0)
+        void Paragraph(string? text, double inset = 0, bool secondary = false, double reserve = 0, double rightInset = 0)
         {
             if (string.IsNullOrWhiteSpace(text)) return;
             var font = secondary ? small : body;
             var step = secondary ? 14 : 16.5;
-            var lines = Wrap(text, font, Width - inset);
+            var lines = Wrap(text, font, Width - inset - rightInset);
             for (int i = 0; i < lines.Count; i++)
             {
                 var remaining = lines.Count - i;
@@ -268,11 +269,36 @@ public static class DisciplinaryPdf
                 }
                 if (fact.StayContext is { } stay)
                 {
-                    Paragraph(stay.Orders.Length == 0 ? "Sin pedido vinculado a la permanencia."
-                        : string.Join("\n", stay.Orders.Select(o => o.Label)));
+                    var link = evidenceUrl == null ? null : $"{evidenceUrl}/evidencia/{i + 1}";
+                    var margin = link == null ? 0 : 70;
+                    Keep(74);
+                    var top = y;
+                    var firstPage = doc.PageCount;
+                    if (link != null)
+                    {
+                        using var code = QRCodeGenerator.GenerateQrCode(link, QRCodeGenerator.ECCLevel.M);
+                        InvoicePdf.DrawQr(g, code, Right - 64, y, 64);
+                        var page = doc.Pages[doc.PageCount - 1];
+                        page.AddWebLink(new PdfRectangle(g.Transformer.WorldToDefaultPage(new XRect(Right - 64, y, 64, 64))), link);
+                        const string caption = "Abrir evidencia GPS";
+                        var width = g.MeasureString(caption, label).Width;
+                        g.DrawString(caption, label, green, Left, y + 10);
+                        g.DrawLine(new XPen(XColor.FromArgb(0, 94, 73), .6), Left, y + 12, Left + width, y + 12);
+                        page.AddWebLink(new PdfRectangle(g.Transformer.WorldToDefaultPage(new XRect(Left, y, width, 15))), link);
+                        g.DrawString("Acceso con código al recibir el aviso privado.", small, muted, Left + width + 10, y + 10);
+                        y += 18;
+                    }
+                    if (stay.Orders.Length == 0) Paragraph("Sin pedido vinculado a la permanencia.", rightInset: margin);
+                    foreach (var order in stay.Orders)
+                    {
+                        Keep(35);
+                        Paragraph($"{order.Label}  ·  {order.Address ?? "Dirección no registrada"}", secondary: true, rightInset: margin);
+                    }
+                    if (link != null && doc.PageCount == firstPage) y = Math.Max(y, top + 65);
                     Paragraph($"Almuerzo · {stay.Lunch}     /     Permisos · {stay.Leave}");
                     Paragraph(stay.Assessment);
-                    Paragraph($"Prueba adjunta · Tramo de seguimiento #{fact.IncidentId} · {fact.Observation}", secondary: true);
+                    var consult = link == null ? " · Consulte la evidencia en la sede." : "";
+                    Paragraph($"Registro GPS #{fact.IncidentId} · {fact.Observation}{consult}", secondary: true);
                 }
                 else Paragraph(fact.Observation, secondary: true);
                 if (fact.Articles.Length > 0)
@@ -312,7 +338,7 @@ public static class DisciplinaryPdf
                 Paragraph(issued.Text);
                 if (hasStay)
                     Highlight("Explique el motivo de la permanencia",
-                        "Tiene al menos cinco días hábiles desde la entrega completa. Puede responder, controvertir pruebas y aportar soportes en la sede o en Mi caso, o pedir una diligencia verbal con acta. Si vence el plazo sin respuesta, decidiremos con las pruebas comunicadas. Solo podrá haber sanción si se demuestra una falta.", 99);
+                        "Tiene al menos cinco días hábiles desde la entrega completa. Puede responder, controvertir pruebas y aportar soportes en la sede o en Mi caso, o pedir una diligencia verbal con acta. Si vence el plazo sin respuesta, decidiremos con las pruebas comunicadas. Solo podrá haber sanción si se demuestra una falta.", 85);
                 else Highlight("Cómo presentar sus descargos",
                     "Dispone de al menos cinco días hábiles desde la entrega completa. Puede responder, controvertir pruebas y aportar soportes en la sede o en Mi caso, si está habilitado. Puede pedir una diligencia verbal con acta.", 99);
                 y += 15;

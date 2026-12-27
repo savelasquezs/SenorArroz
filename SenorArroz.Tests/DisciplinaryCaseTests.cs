@@ -86,7 +86,8 @@ public sealed class DisciplinaryCaseTests : IDisposable
         var source=db.DeliveryTrackingIncidents.Single(i=>i.Id==1);
         source.DurationSeconds=1200;
         source.DeliveryRouteId=20;
-        var order=new Order {Id=23,Type=OrderType.Delivery,DeliveryManId=2,BranchId=1,DeliveryRouteId=20};
+        var order=new Order {Id=23,Type=OrderType.Delivery,DeliveryManId=2,BranchId=1,DeliveryRouteId=20,
+            Address=new Address{AddressText="Calle 50 # 65-12"}};
         order.AddStatusTime(SenorArroz.Domain.Enums.OrderStatus.Delivered,source.StartedAt.AddMinutes(-2));
         db.Orders.Add(order);
         await db.SaveChangesAsync();
@@ -103,9 +104,13 @@ public sealed class DisciplinaryCaseTests : IDisposable
         Assert.Equal("draft",row.State);
         Assert.Empty(db.DisciplinaryDocuments);
         Assert.IsType<OkObjectResult>(await Api().Advance(id,new(row.Version,"approve",Confirmed:true),default));
+        using(var preview=PdfReader.Open(new MemoryStream(db.DisciplinaryDocuments.Single().Pdf),PdfDocumentOpenMode.Import))
+            Assert.Equal(0,preview.Pages[0].Annotations.Count);
+        order.Address.AddressText="Otra dirección";
         order.AddStatusTime(SenorArroz.Domain.Enums.OrderStatus.Delivered,source.StartedAt.AddMinutes(30));
         await db.SaveChangesAsync();
         Assert.Contains("07:58:00",Assert.Single(Review().Orders).Label);
+        Assert.Equal("Calle 50 # 65-12",Assert.Single(Review().Orders).Address);
     }
 
     [Fact]
@@ -219,6 +224,16 @@ public sealed class DisciplinaryCaseTests : IDisposable
         Assert.IsType<OkObjectResult>(await Notify());
         Assert.IsType<ConflictObjectResult>(await Notify());
         var entry=Assert.Single(db.DisciplinaryNotices);
+        var opening=JsonSerializer.Deserialize<CaseContent>(row.Content)!.Publications.Single();
+        Assert.Equal(opening.EvidenceNoticeId,entry.Id);
+        using(var preview=PdfReader.Open(new MemoryStream(document.Pdf),PdfDocumentOpenMode.Import))
+        {
+            var links=preview.Pages[0].Annotations;
+            Assert.Equal(2,links.Count);
+            var uri=links[0].Elements.GetDictionary("/A")!.Elements.GetString("/URI");
+            Assert.Equal($"https://senorarroz.up.railway.app/mi-caso#d-{entry.Id:D}/evidencia/1",uri);
+            Assert.Equal(uri,links[1].Elements.GetDictionary("/A")!.Elements.GetString("/URI"));
+        }
         cloud.Setup(x=>x.SendPrivateLinkAsync("sender","fixture","573000000000","case_private","es_CO",
             "d-"+entry.Id.ToString("D"),It.IsAny<CancellationToken>())).ReturnsAsync(new WhatsAppCloudSendResult(true,"test-link",null));
         Assert.True(await DisciplinaryDispatcher.Dispatch(services,default));
@@ -254,11 +269,18 @@ public sealed class DisciplinaryCaseTests : IDisposable
         var delivered=Assert.IsType<FileContentResult>(await portal.Download(new(entry.Id,Session:token,FileId:document.Id),default));
         var copyId=content.Publications[0].PrintId();
         Assert.Equal(db.DisciplinaryDocuments.Single(d=>d.Id==copyId).Pdf,delivered.FileContents);
+        using(var copy=PdfReader.Open(new MemoryStream(delivered.FileContents),PdfDocumentOpenMode.Import))
+            Assert.Equal(2,copy.Pages[0].Annotations.Count);
         Assert.IsType<NotFoundResult>(await portal.Download(new(entry.Id,Session:token,FileId:copyId),default));
         owner.Phone="3000000001";
         await db.SaveChangesAsync();
         Assert.IsType<NotFoundResult>(await portal.Download(new(entry.Id,Session:token,FileId:document.Id),default));
         Assert.NotNull(entry.RevokedAt);
+        owner.Phone="3000000000";
+        await db.SaveChangesAsync();
+        Assert.IsType<OkObjectResult>(await Notify());
+        Assert.NotEqual(entry.Id,db.DisciplinaryNotices.Single(x=>x.RevokedAt==null).Id);
+        Assert.IsType<NotFoundResult>(await portal.Download(new(entry.Id,Session:token,FileId:document.Id),default));
     }
 
     [Fact]

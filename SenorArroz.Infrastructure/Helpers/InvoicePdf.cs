@@ -289,11 +289,7 @@ public static class InvoicePdf
             using var footer = XGraphics.FromPdfPage(pdf.Pages[index], XGraphicsPdfPageOptions.Append);
             g = footer;
             g.DrawLine(new XPen(XColor.FromArgb(215, 227, 224), .7), left, 675, 559, 675);
-            var modules = qrData.ModuleMatrix.Count;
-            var unit = 112d / modules;
-            for (var row = 0; row < modules; row++)
-                for (var col = 0; col < modules; col++)
-                    if (qrData.ModuleMatrix[row][col]) g.DrawRectangle(XBrushes.Black, left + col * unit, 688 + row * unit, unit + .02, unit + .02);
+            DrawQr(g, qrData, left, 688, 112);
             double fy = 691;
             fy = Block(data.Credit ? "CUDE" : "CUFE", 161, fy, bold, 398);
             fy = Block(data.Uuid, 161, fy + 2, small, 398);
@@ -304,6 +300,16 @@ public static class InvoicePdf
             Right(data.Number, 559, 813, small, Muted);
         }
         using var output = new MemoryStream(); pdf.Save(output, false); return output.ToArray();
+    }
+
+    internal static void DrawQr(XGraphics g, QRCodeData code, double x, double y, double size)
+    {
+        var modules = code.ModuleMatrix.Count;
+        var unit = size / modules;
+        for (var row = 0; row < modules; row++)
+            for (var col = 0; col < modules; col++)
+                if (code.ModuleMatrix[row][col])
+                    g.DrawRectangle(XBrushes.Black, x + col * unit, y + row * unit, unit + .02, unit + .02);
     }
 
     internal static void EnsureFonts()
