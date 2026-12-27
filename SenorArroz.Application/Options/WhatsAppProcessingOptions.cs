@@ -18,7 +18,7 @@ public sealed class WhatsAppProcessingOptions
     public string WorkerKey { get; set; } = string.Empty;
     public int[] QueuedTextLineIds { get; set; } = [];
     public int[] QueuedMediaLineIds { get; set; } = [];
-    public string[] RecoveryMediaKinds { get; set; } = ["image", "audio", "video", "document", "sticker"];
+    public string[] RecoveryMediaKinds { get; set; } = [];
     public bool External => string.Equals(Mode, "External", StringComparison.OrdinalIgnoreCase);
     public bool QueuedText => QueuedTextLineIds.Length > 0;
 
@@ -27,6 +27,7 @@ public sealed class WhatsAppProcessingOptions
         && WorkTimeoutSeconds is >= 5 and <= 600 && LeaseSeconds > WorkTimeoutSeconds
         && LeaseSeconds <= 900 && MaxAttempts is >= 1 and <= 10
         && QueuedTextLineIds.All(id => id > 0) && QueuedMediaLineIds.All(QueuedTextLineIds.Contains)
+        && RecoveryMediaKinds.All(kind => kind is "image" or "audio" or "video" or "document" or "sticker")
         && MetricsIntervalSeconds is >= 5 and <= 300 && RealtimeRetentionDays is >= 1 and <= 30
         && PayloadRetentionDays is >= 1 and <= 90 && CleanupBatchSize is >= 1 and <= 2000;
 }

@@ -35,6 +35,55 @@ public sealed class PostgreSqlIntegrationTheoryAttribute : TheoryAttribute
 
 public sealed partial class WhatsAppProcessingPostgreSqlTests
 {
+    private static async Task<WhatsAppConversation> EnableRecoveryAsync(ApplicationDbContext db)
+    {
+        var chat = await db.WhatsAppConversations.SingleAsync();
+        chat.ChannelSettingId = null;
+        chat.BranchLineId = 42;
+        db.WhatsAppBranchSettings.Add(new WhatsAppBranchSetting { Id = 42, BranchId = 1, PhoneNumberId = "test",
+            AccessToken = "local", IsActive = true, IsVerified = true, CoexistenceEnabled = true });
+        await db.SaveChangesAsync();
+        return chat;
+    }
+
+    [PostgreSqlIntegrationFact]
+    [Trait("Category", "PostgreSqlIntegration")]
+    public async Task Recovery_concurrent_tabs_stage_only_one_file_and_reject_changed_content()
+    {
+        using var tenant = _tenant.BeginTenantScope(1);
+        await using var db = Db();
+        await SeedManualAsync(db);
+        var chat = await EnableRecoveryAsync(db);
+        var requestId = Guid.NewGuid().ToString("N");
+        var uploads = 0;
+        async Task<IActionResult> Stage(byte value, string kind = "audio")
+        {
+            await using var session = Db();
+            var (queue, _, storage, http) = ManualQueue(session);
+            storage.Setup(x => x.UploadPublicObjectAsync(It.IsAny<byte[]>(), It.IsAny<string>(), "audio/ogg", It.IsAny<CancellationToken>()))
+                .Returns(async () =>
+                {
+                    Interlocked.Increment(ref uploads);
+                    await Task.Delay(50);
+                    return "https://example.invalid/audio.ogg";
+                });
+            var request = http.HttpContext!.Request;
+            request.Headers["X-WhatsApp-Request-Id"] = requestId;
+            request.Headers["X-WhatsApp-Recovery"] = JsonSerializer.Serialize(
+                new WhatsAppManualWorkQueue.Recovery(11, 42, chat.AttentionRevision, queue.Scope, _clock.UtcNow, kind));
+            using var stream = new MemoryStream([value]);
+            var file = new FormFile(stream, 0, 1, "file", "audio.ogg") { Headers = new HeaderDictionary(), ContentType = kind + "/ogg" };
+            return (await queue.EnqueueMediaAsync(11, file, null, request, default)).Result!;
+        }
+
+        Assert.IsType<ConflictObjectResult>(await Stage(1, "video"));
+        var results = await Task.WhenAll(Stage(1), Stage(1));
+        Assert.All(results, result => Assert.Equal(202, Assert.IsType<ObjectResult>(result).StatusCode));
+        Assert.IsType<ConflictObjectResult>(await Stage(2));
+        Assert.Equal(1, uploads);
+        Assert.Single(await db.WhatsAppWebhookEvents.ToListAsync());
+    }
+
     [PostgreSqlIntegrationTheory]
     [Trait("Category", "PostgreSqlIntegration")]
     [InlineData("expire")]
@@ -45,12 +94,7 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
         using var tenant = _tenant.BeginTenantScope(1);
         await using var db = Db();
         await SeedManualAsync(db);
-        var chat = await db.WhatsAppConversations.SingleAsync();
-        chat.ChannelSettingId = null;
-        chat.BranchLineId = 42;
-        db.WhatsAppBranchSettings.Add(new WhatsAppBranchSetting { Id = 42, BranchId = 1, PhoneNumberId = "test",
-            AccessToken = "local", IsActive = true, IsVerified = true, CoexistenceEnabled = true });
-        await db.SaveChangesAsync();
+        var chat = await EnableRecoveryAsync(db);
         var (queue, cloud, _, http) = ManualQueue(db);
         var request = http.HttpContext!.Request;
         var key = Guid.Parse(request.Headers["X-WhatsApp-Request-Id"].ToString());
@@ -825,6 +869,6 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
             Options.Create(new WhatsAppCloudOptions()), NullLogger<WhatsAppController>.Instance, attention, null!, processor, _tenant,
             processing: Options.Create(new WhatsAppProcessingOptions { Mode = "External" }));
         return (new WhatsAppManualWorkQueue(db, current, branch, _tenant, _protector, _clock, operations,
-            storage.Object, http, NullLogger<WhatsAppManualWorkQueue>.Instance, Store(db), Options.Create(new WhatsAppProcessingOptions { QueuedTextLineIds = [42], QueuedMediaLineIds = [42] })), cloud, storage, http);
+            storage.Object, http, NullLogger<WhatsAppManualWorkQueue>.Instance, Store(db), Options.Create(new WhatsAppProcessingOptions { QueuedTextLineIds = [42], QueuedMediaLineIds = [42], RecoveryMediaKinds = ["audio"] })), cloud, storage, http);
     }
 }
