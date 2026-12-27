@@ -386,6 +386,18 @@ public sealed class DisciplinaryCaseTests : IDisposable
         Assert.Empty(data.Publications);
         Assert.Null(data.Deadline);
         Assert.NotNull(notice.RevokedAt);
+        var version=row.Version;
+        var preview=Assert.IsType<FileContentResult>(await Api().Pdf(id,default));
+        Assert.Equal($"apertura-borrador-v{version}.pdf",preview.FileDownloadName);
+        using(var pdf=PdfReader.Open(new MemoryStream(preview.FileContents),PdfDocumentOpenMode.Import))
+        {
+            Assert.Equal("Borrador de apertura",pdf.Info.Title);
+            Assert.Equal(0,pdf.Pages[0].Annotations.Count);
+        }
+        Assert.Equal(version,row.Version);
+        Assert.Equal("draft",row.State);
+        Assert.Empty(db.EmailOutboxMessages);
+        Assert.Single(db.DisciplinaryNotices);
         Assert.Single(db.DisciplinaryDocuments);
         Assert.Equal(bytes,Assert.IsType<FileContentResult>(await Api().Document(id,original.Id,default)).FileContents);
         Assert.IsType<OkObjectResult>(await Api().Advance(id,new(row.Version,"approve",Confirmed:true),default));

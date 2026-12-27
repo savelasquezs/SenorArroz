@@ -18,8 +18,10 @@ public static class DisciplinaryPdf
         using var doc = new PdfDocument();
         using var stream = typeof(DisciplinaryPdf).Assembly.GetManifestResourceStream("SenorArroz.Infrastructure.Assets.SenorArroz.png")!;
         using var logo = XImage.FromStream(stream);
+        var preview = issued == null && row.State is "draft" or "amending";
         var title = issued?.Kind switch
         {
+            null when preview => "Borrador de apertura",
             "approve" => "Apertura de proceso disciplinario",
             "receipt" => "Constancia de entrega",
             "deadline" => "Plazo de respuesta",
@@ -122,7 +124,7 @@ public static class DisciplinaryPdf
             g.DrawString("El Señor Arroz", brand, ink, Left + 54, 43);
             var branch = Wrap(data.Branch, small, 230);
             for (int i = 0; i < branch.Count; i++) g.DrawString(branch[i], small, muted, Left + 54, 60 + 12 * i);
-            RightText(issued == null ? "Borrador privado · Sin comunicar" : "Comunicación privada",
+            RightText(preview ? "Vista previa · Sin aprobar ni entregar" : issued == null ? "Borrador privado · Sin comunicar" : "Comunicación privada",
                 label, issued == null ? amber : green, 42);
             RightText($"Expediente {reference}   /   Versión {version}", small, muted, 60);
             y = 80 + Math.Max(0, branch.Count - 1) * 12;
@@ -241,7 +243,7 @@ public static class DisciplinaryPdf
 
         Page();
         var hasStay = data.Facts.Any(f => f.StayContext != null);
-        if (issued?.Kind == "approve" && !hasStay)
+        if ((preview || issued?.Kind == "approve") && !hasStay)
             Paragraph("Abrimos una investigación sobre los hechos descritos a continuación. La valoración es provisional. Antes de decidir, escucharemos su versión y revisaremos las pruebas.");
         if (issued?.ClosedAt is { } closed && CaseProcedure.ResultLabel(issued.Outcome) is { } result)
         {
@@ -269,7 +271,7 @@ public static class DisciplinaryPdf
                 }
                 if (fact.StayContext is { } stay)
                 {
-                    var link = evidenceUrl == null ? null : $"{evidenceUrl}/evidencia/{i + 1}";
+                    var link = issued == null || evidenceUrl == null ? null : $"{evidenceUrl}/evidencia/{i + 1}";
                     var margin = link == null ? 0 : 70;
                     Keep(74);
                     var top = y;
@@ -331,19 +333,22 @@ public static class DisciplinaryPdf
 
         switch (issued?.Kind)
         {
-            case null:
+            case null when !preview:
                 Highlight("Borrador pendiente de revisión", $"Dispondrá de {data.DefenseDays} días hábiles para sus descargos. Este borrador no inicia el plazo ni implica una sanción.");
                 break;
+            case null:
             case "approve":
-                Paragraph(issued.Text);
-                var term = issued.Delivery?.Until == null
+                if (issued != null) Paragraph(issued.Text);
+                var term = issued?.Delivery?.Until == null
                     ? $"El plazo ordinario es de {data.DefenseDays} días hábiles desde el día hábil siguiente a la entrega completa. "
                     : "";
                 var options = "Puede responder, aportar o controvertir pruebas en la sede o en Mi caso, o solicitar una diligencia verbal con acta.";
                 var decision = hasStay ? " Si no responde, se valorarán las pruebas entregadas. Solo podrá sancionarse una falta demostrada." : "";
                 Highlight(hasStay ? "Explique el motivo de la permanencia" : "Cómo presentar sus descargos", term + options + decision, 82);
                 y += 12;
-                Paragraph("Si falta un anexo, avise a la administración de la sede. Puede solicitar ajustes de accesibilidad y acompañamiento sindical cuando corresponda.", secondary: true, reserve: 40);
+                Paragraph(preview
+                    ? "Esta vista previa no inicia el plazo ni implica una sanción. Revise el contenido antes de aprobar la apertura."
+                    : "Si falta un anexo, avise a la administración de la sede. Puede solicitar ajustes de accesibilidad y acompañamiento sindical cuando corresponda.", secondary: true, reserve: 40);
                 break;
             case "decide":
                 Highlight(issued.ClosedAt.HasValue ? "Información de impugnación al emitir la decisión" : "Cómo impugnar la decisión", issued.Review!, 42);
