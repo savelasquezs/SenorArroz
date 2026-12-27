@@ -382,6 +382,83 @@ public sealed class DisciplinaryCaseTests : IDisposable
     }
 
     [Fact]
+    public async Task SuggestionsUseCurrentStayEvidenceWithoutSharingEmployeeData()
+    {
+        var source=db.DeliveryTrackingIncidents.Single(i=>i.Id==1);
+        source.DurationSeconds=1200;
+        source.EndedAt=source.StartedAt.AddSeconds(source.DurationSeconds);
+        source.DeliveryRouteId=87654;
+        source.AverageAccuracyMeters=8;
+        var lunch=new EmployeeLunch {UserId=2,BranchId=1,StartedAt=source.StartedAt.AddMinutes(-30),EndedAt=source.StartedAt};
+        var leave=new EmployeeLeaveRequest {UserId=2,BranchId=1,Status="approved",StartsAt=source.EndedAt,EndsAt=source.EndedAt.AddHours(1)};
+        db.EmployeeLunches.Add(lunch);
+        db.EmployeeLeaveRequests.Add(leave);
+        await db.SaveChangesAsync();
+        config["Discipline:1:Provider"]="fixture";
+        config["Discipline:1:Model"]="test";
+        var provider=new Mock<IAiChatProvider>();
+        string? sent=null;
+        provider.Setup(x=>x.GenerateAsync(It.IsAny<AiChatRequest>(),It.IsAny<CancellationToken>()))
+            .Callback<AiChatRequest,CancellationToken>((request,_)=>sent=JsonSerializer.Serialize(request.Messages))
+            .ReturnsAsync(new AiChatResponse("""[{"code":"118.22","reason":"Solo ante una diligencia personal.","question":"¿Qué motivó la parada?"}]""",[],"test",null,null,null));
+        var providers=Mock.Of<IAiChatProviderResolver>(x=>x.Resolve("fixture")==provider.Object);
+        var keys=Mock.Of<IAiApiKeyProvider>(x=>x.GetApiKey("fixture")=="key");
+        const string story="El GPS registró una permanencia de 08:00:00 a 08:20:00. Ruta #87654. NombreSecreto.";
+        async Task<Assessment> Suggest()=>Assert.IsType<Assessment>(Assert.IsType<OkObjectResult>(
+            await Api().Suggest(new(story,1),providers,keys,default)).Value);
+        var result=await Suggest();
+        Assert.Equal("ai",result.Mode);
+        Assert.Equal("118.22",Assert.Single(result.Items).Code);
+        Assert.Contains("no coincide",result.Message);
+        Assert.Contains("fuera de los horarios",sent);
+        Assert.DoesNotContain("NombreSecreto",sent);
+        Assert.DoesNotContain("87654",sent);
+        Assert.DoesNotContain("08:20:00",sent);
+        Assert.IsType<NotFoundResult>(await Api().Suggest(new(story,99),providers,keys,default));
+        Assert.IsType<ForbidResult>(await Api(2).Suggest(new(story,1),providers,keys,default));
+
+        lunch.EndedAt=null;
+        await db.SaveChangesAsync();
+        Assert.Contains("Falta la hora", (await Suggest()).Message);
+        lunch.EndedAt=source.StartedAt.AddMinutes(1);
+        await db.SaveChangesAsync();
+        Assert.Contains("Solo una parte", (await Suggest()).Message);
+        lunch.EndedAt=source.StartedAt;
+        leave.StartsAt=source.StartedAt;
+        leave.Status="pending";
+        await db.SaveChangesAsync();
+        Assert.Contains("sin aprobar", (await Suggest()).Message);
+        leave.Status="approved";
+        await db.SaveChangesAsync();
+        Assert.Contains("Toda la permanencia", (await Suggest()).Message);
+        leave.StartsAt=source.EndedAt;
+        source.AverageAccuracyMeters=80;
+        await db.SaveChangesAsync();
+        Assert.Contains("impreciso", (await Suggest()).Message);
+        source.AverageAccuracyMeters=8;
+        var order=new Order {Id=23,Type=OrderType.Delivery,DeliveryManId=2,BranchId=1,DeliveryRouteId=source.DeliveryRouteId};
+        order.AddStatusTime(OrderStatus.Delivered,source.StartedAt.AddMinutes(3));
+        db.Orders.Add(order);
+        await db.SaveChangesAsync();
+        Assert.Contains("entrega", (await Suggest()).Message);
+        provider.Verify(x=>x.GenerateAsync(It.IsAny<AiChatRequest>(),It.IsAny<CancellationToken>()),Times.Once);
+    }
+
+    [Theory]
+    [InlineData("Ruta","¿Tenía permiso aprobado?")]
+    [InlineData("Posible apagado de la ubicación.","¿Qué ocurrió?")]
+    public async Task ReviewedStayRejectsRepeatedChecksAndUnsupportedGpsClaims(string reason,string question)
+    {
+        var provider=new Mock<IAiChatProvider>();
+        provider.Setup(x=>x.GenerateAsync(It.IsAny<AiChatRequest>(),It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AiChatResponse(JsonSerializer.Serialize(new[]{new {code="124.20",reason,question}}),[],"test",null,null,null));
+        var result=await Regulation.Review("Permanencia GPS",provider.Object,"test","key",default,true);
+        Assert.Equal("local",result.Mode);
+        Assert.Equal(new[]{"118.22","124.20"},result.Items.Select(i=>i.Code));
+        Assert.All(result.Items,i=>Assert.NotEqual(question,i.Question));
+    }
+
+    [Fact]
     public async Task SuggestionsAreGroundedAndPrivate()
     {
         Assert.Equal(122,Regulation.Catalog.Count);

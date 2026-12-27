@@ -90,13 +90,20 @@ public sealed partial class DisciplinaryCasesController(IApplicationDbContext db
         return row==null?NotFound():Ok(Display(row,Read(row)));
     }
 
+    private async Task<DeliveryTrackingIncident?> FindIncident(long id,CancellationToken ct)
+    {
+        var source=await db.DeliveryTrackingIncidents.AsNoTracking().SingleOrDefaultAsync(x=>
+            x.Id==id && x.TenantId==user.TenantId && x.DeliverymanId!=user.Id,ct);
+        if(source!=null)branches.EnsureAccess(source.BranchId);
+        return source;
+    }
+
     [HttpGet("incident/{incidentId:long}")]
     public async Task<IActionResult> Incident(long incidentId,CancellationToken ct)
     {
         if (!Staff) return Forbid();
-        var source=await db.DeliveryTrackingIncidents.AsNoTracking().FirstOrDefaultAsync(x=>x.Id==incidentId && x.DeliverymanId!=user.Id,ct);
+        var source=await FindIncident(incidentId,ct);
         if(source==null) return NotFound();
-        branches.EnsureAccess(source.BranchId);
         var existing=await db.DisciplinarySources.Where(x=>x.IncidentId==incidentId).Select(x=>(Guid?)x.CaseId).SingleOrDefaultAsync(ct);
         var day=LocalDay(source.StartedAt);
         if(source.IncidentType==DeliveryTrackingIncidentType.Stay)
@@ -210,16 +217,28 @@ public sealed partial class DisciplinaryCasesController(IApplicationDbContext db
         return Ok(Display(row,data));
     }
 
-    public record ReviewRequest(string Story);
+    public record ReviewRequest(string Story,long? IncidentId=null);
     [HttpPost("suggest")]
     public async Task<IActionResult> Suggest(ReviewRequest input,[FromServices] IAiChatProviderResolver providers,
         [FromServices] IAiApiKeyProvider keys,CancellationToken ct)
     {
         if(!Staff) return Forbid();
         if(input.Story is not {Length: >0 and <=3000})return BadRequest();
+        var reviewRoute=false;
+        if(input.IncidentId is long incidentId)
+        {
+            var source=await FindIncident(incidentId,ct);
+            if(source==null)return NotFound();
+            if(source.IncidentType==DeliveryTrackingIncidentType.Stay)
+            {
+                var (_,issue)=await DeliveryStayContext.EvaluateAsync(db,source,ct);
+                if(issue!=null)return Ok(new Assessment("context",[],issue));
+                reviewRoute=true;
+            }
+        }
         var provider=config[$"{Policy}:Provider"];
         return Ok(await Regulation.Review(input.Story,provider==null?null:providers.Resolve(provider),
-            config[$"{Policy}:Model"],provider==null?null:keys.GetApiKey(provider),ct));
+            config[$"{Policy}:Model"],provider==null?null:keys.GetApiKey(provider),ct,reviewRoute));
     }
 
     [HttpPost("{id:guid}/files"),RequestSizeLimit(6*1024*1024)]
