@@ -76,7 +76,7 @@ public sealed class DisciplinaryPortalController(IApplicationDbContext db, ITena
         var opening=docs.Last(x=>x.Kind=="approve");
         var current=data.Publications.Last(x=>x.Kind is "approve" or "decide" or "resolve").Id==entry.DocumentId;
         return new {row.Employee,row.Version,data.Branch,data.Employer,data.Regulation,
-            facts=data.Facts.Select(f=>new{f.Day,f.Story,f.Id,f.IncidentId,f.Observation,f.Articles}),
+            facts=data.Facts.Select(f=>new{f.Day,f.Story,f.Id,f.IncidentId,f.Observation,f.StayContext,f.Articles}),
             docs=docs.Select(p=>new{p.Id,p.Kind,p.Version,p.At,deliveredAt=p.Delivery==null?null:p.DeliveredAt}),
             closure=current?CaseProcedure.Closure(row,data):null,
             files=data.Files.Where(f=>opening.Files.Contains(f.Id)).Select(f=>new{f.Id,f.FactId,f.Name}),

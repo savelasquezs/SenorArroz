@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using SenorArroz.Application.Common.Helpers;
 using SenorArroz.Application.Common.Interfaces;
+using SenorArroz.Domain.Entities;
 using SenorArroz.Domain.Enums;
 using SenorArroz.Shared.Models;
 
@@ -326,7 +327,11 @@ public class DeliveryTrackingIncidentsController : ControllerBase
             incident.ReviewedAt,
             incident.EvidenceComplete,
             locations,
-            events);
+            events)
+        {
+            StayContext = incident.IncidentType == DeliveryTrackingIncidentType.Stay
+                ? await DeliveryStayContext.LoadAsync(_db, incident, cancellationToken) : null
+        };
         return Ok(ApiResponse<DeliveryTrackingIncidentDetailDto>.SuccessResponse(dto));
     }
 
@@ -579,6 +584,7 @@ public record DeliveryTrackingIncidentDetailDto(
     IReadOnlyList<DeliveryIncidentLocationEvidenceDto> Locations,
     IReadOnlyList<DeliveryIncidentDeviceEventEvidenceDto> DeviceEvents)
 {
+    public DeliveryStayReview? StayContext { get; init; }
     public DateTime EvidenceThrough => IncidentType == DeliveryTrackingIncidentType.Stay
         ? StartedAt.AddSeconds(DurationSeconds) : EndedAt ?? StartedAt;
     public bool EvidenceRetracted => ClassificationReason == DeliveryTrackingEvidencePolicy.RetractedStay;

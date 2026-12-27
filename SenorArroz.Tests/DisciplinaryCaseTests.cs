@@ -81,6 +81,34 @@ public sealed class DisciplinaryCaseTests : IDisposable
     }
 
     [Fact]
+    public async Task StayIsRecheckedBeforeApprovalAndFrozenAfterwards()
+    {
+        var source=db.DeliveryTrackingIncidents.Single(i=>i.Id==1);
+        source.DurationSeconds=1200;
+        source.DeliveryRouteId=20;
+        var order=new Order {Id=23,Type=OrderType.Delivery,DeliveryManId=2,BranchId=1,DeliveryRouteId=20};
+        order.AddStatusTime(SenorArroz.Domain.Enums.OrderStatus.Delivered,source.StartedAt.AddMinutes(-2));
+        db.Orders.Add(order);
+        await db.SaveChangesAsync();
+        var forged=new DeliveryStayReview(source.StartedAt,source.EndedAt,null,null,0,[],"Falso","Falso","Falso");
+        await Api().Save(id,new(0,2,1,[fact with {IncidentId=1,StayContext=forged}]),default);
+        var row=db.DisciplinaryCases.Single();
+        DeliveryStayReview Review()=>JsonSerializer.Deserialize<CaseContent>(row.Content)!.Facts.Single().StayContext!;
+        Assert.DoesNotContain("Falso",row.Content);
+        Assert.Contains("07:58:00",Assert.Single(Review().Orders).Label);
+        db.EmployeeLunches.Add(new EmployeeLunch {UserId=2,BranchId=1,StartedAt=source.StartedAt,EndedAt=source.EndedAt});
+        await db.SaveChangesAsync();
+        Assert.IsType<ConflictObjectResult>(await Api().Advance(id,new(row.Version,"approve",Confirmed:true),default));
+        Assert.Contains("Toda la permanencia",Review().Assessment);
+        Assert.Equal("draft",row.State);
+        Assert.Empty(db.DisciplinaryDocuments);
+        Assert.IsType<OkObjectResult>(await Api().Advance(id,new(row.Version,"approve",Confirmed:true),default));
+        order.AddStatusTime(SenorArroz.Domain.Enums.OrderStatus.Delivered,source.StartedAt.AddMinutes(30));
+        await db.SaveChangesAsync();
+        Assert.Contains("07:58:00",Assert.Single(Review().Orders).Label);
+    }
+
+    [Fact]
     public async Task FullHearingWithAppealAndFrozenRecords()
     {
         var draft=fact with {IncidentId=1};
@@ -206,6 +234,7 @@ public sealed class DisciplinaryCaseTests : IDisposable
         Assert.IsType<BadRequestResult>(await portal.Verify(new(entry.Id,otp),default));
         var json=JsonSerializer.SerializeToElement(result.Value,JsonSerializerOptions.Web);
         Assert.False(json.GetProperty("record").TryGetProperty("history",out _));
+        Assert.Equal("Sin registro",json.GetProperty("record").GetProperty("facts")[0].GetProperty("stayContext").GetProperty("lunch").GetString());
         var token=json.GetProperty("session").GetString()!;
         Assert.Equal(document.Pdf,Assert.IsType<FileContentResult>(await portal.Download(new(entry.Id,Session:token,FileId:document.Id),default)).FileContents);
         Assert.IsType<NotFoundResult>(await portal.Download(new(entry.Id,Session:token,Source:2),default));

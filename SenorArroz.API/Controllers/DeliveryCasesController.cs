@@ -219,6 +219,8 @@ public sealed class DeliveryCasesController(IApplicationDbContext db, ICurrentUs
         if (points.Count > 20000) return StatusCode(413);
         var coverage = TrackingCoverage.Calculate(start, end, points.Select(p => (p.RecordedAt, p.TrackingMode)),
             session.DeliveryTrackingActiveIntervalSeconds, session.DeliveryTrackingLightIntervalSeconds);
+        var stayContext = incident.IncidentType == DeliveryTrackingIncidentType.Stay
+            ? await DeliveryStayContext.LoadAsync(db, incident, ct) : null;
         var now = clock.UtcNow;
         if (!entry.Available(now)) return NotFound();
         entry.ReadAt ??= now;
@@ -226,7 +228,7 @@ public sealed class DeliveryCasesController(IApplicationDbContext db, ICurrentUs
         entry.Views++;
         if (!await Save(entry, ct)) return Conflict();
         return Ok(new { from = start, to = end, entry.ExpiresAt, serverTime = now, incident.StartedAt,
-            endedAt = incident.EndedAt > end ? end : incident.EndedAt,
+            endedAt = (stayContext?.EndedAt ?? incident.EndedAt) > end ? end : stayContext?.EndedAt ?? incident.EndedAt, stayContext,
             isStay = incident.IncidentType == DeliveryTrackingIncidentType.Stay,
             incident.CenterLatitude, incident.CenterLongitude, incident.RadiusMeters, incident.AverageAccuracyMeters, points, coverage });
     }

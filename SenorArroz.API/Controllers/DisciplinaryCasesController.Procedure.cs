@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using SenorArroz.Application.Common.Helpers;
 using SenorArroz.Application.Features.Discipline;
 using SenorArroz.Domain.Entities;
+using SenorArroz.Domain.Enums;
 using SenorArroz.Domain.Exceptions;
 using SenorArroz.Infrastructure.Helpers;
 
@@ -57,10 +58,29 @@ public sealed partial class DisciplinaryCasesController
             var sources=data.Facts.Where(x=>x.IncidentId.HasValue).Select(x=>x.IncidentId!.Value).ToArray();
             if(sources.Length>0)
             {
-                var valid=await db.DeliveryTrackingIncidents.AsNoTracking().CountAsync(x=>sources.Contains(x.Id)
+                var valid=await db.DeliveryTrackingIncidents.AsNoTracking().Where(x=>sources.Contains(x.Id)
                     && x.BranchId==row.BranchId && x.DeliverymanId==row.UserId && x.EvidenceComplete &&
-                    x.ClassificationReason!=DeliveryTrackingEvidencePolicy.RetractedStay,ct);
-                if(valid!=sources.Length)return Conflict(new{message="Hay una prueba GPS incompleta, retirada o no disponible. Revisa el caso."});
+                    x.ClassificationReason!=DeliveryTrackingEvidencePolicy.RetractedStay).ToListAsync(ct);
+                if(valid.Count!=sources.Length)return Conflict(new{message="Hay una prueba GPS incompleta, retirada o no disponible. Revisa el caso."});
+                if(input.Action=="approve" && input.Confirmed && row.State=="draft")
+                {
+                    var changed=false;
+                    foreach(var stay in valid.Where(x=>x.IncidentType==DeliveryTrackingIncidentType.Stay))
+                    {
+                        var index=data.Facts.FindIndex(x=>x.IncidentId==stay.Id);
+                        var updated=await DeliveryStayContext.LoadAsync(db,stay,ct);
+                        var previous=data.Facts[index].StayContext;
+                        if(previous!=null && previous with {Orders=updated.Orders}==updated && previous.Orders.SequenceEqual(updated.Orders))continue;
+                        data.Facts[index]=data.Facts[index] with {StayContext=updated};
+                        changed=true;
+                    }
+                    if(changed)
+                    {
+                        var saved=await Commit(row,data,"edited",ct,"Se actualizaron los pedidos y horarios de la permanencia.");
+                        if(saved is not OkObjectResult)return saved;
+                        return Conflict(new{message="Cambiaron los pedidos o los horarios. Vuelve a abrir el borrador y revisa los datos actualizados antes de aprobar."});
+                    }
+                }
             }
             if(input.Action!="decide")
                 foreach(var file in data.Files)await VerifiedBytes(file,ct);

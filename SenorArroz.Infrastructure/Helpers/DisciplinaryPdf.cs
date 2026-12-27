@@ -239,7 +239,8 @@ public static class DisciplinaryPdf
         }
 
         Page();
-        if (issued?.Kind == "approve")
+        var hasStay = data.Facts.Any(f => f.StayContext != null);
+        if (issued?.Kind == "approve" && !hasStay)
             Paragraph("Abrimos una investigación sobre los hechos descritos a continuación. La valoración es provisional. Antes de decidir, escucharemos su versión y revisaremos las pruebas.");
         if (issued?.ClosedAt is { } closed && CaseProcedure.ResultLabel(issued.Outcome) is { } result)
         {
@@ -265,7 +266,15 @@ public static class DisciplinaryPdf
                     Paragraph(issued.Findings[i]);
                     continue;
                 }
-                Paragraph(fact.Observation, secondary: true);
+                if (fact.StayContext is { } stay)
+                {
+                    Paragraph(stay.Orders.Length == 0 ? "Sin pedido vinculado a la permanencia."
+                        : string.Join("\n", stay.Orders.Select(o => o.Label)));
+                    Paragraph($"Almuerzo · {stay.Lunch}     /     Permisos · {stay.Leave}");
+                    Paragraph(stay.Assessment);
+                    Paragraph($"Prueba adjunta · Tramo de seguimiento #{fact.IncidentId} · {fact.Observation}", secondary: true);
+                }
+                else Paragraph(fact.Observation, secondary: true);
                 if (fact.Articles.Length > 0)
                 {
                     Keep(82);
@@ -282,7 +291,7 @@ public static class DisciplinaryPdf
                     }
                 }
                 var files = data.Files.Where(x => x.FactId == fact.Id).Select(x => x.Name).ToList();
-                if (fact.IncidentId.HasValue) files.Add($"Tramo de seguimiento {fact.IncidentId}");
+                if (fact.IncidentId.HasValue && fact.StayContext == null) files.Add($"Tramo de seguimiento {fact.IncidentId}");
                 if (files.Count == 0) continue;
                 Section(issued == null ? "Soportes del reporte" : "Pruebas que acompañan esta comunicación");
                 for (int j = 0; j < files.Count; j++)
@@ -301,7 +310,10 @@ public static class DisciplinaryPdf
                 break;
             case "approve":
                 Paragraph(issued.Text);
-                Highlight("Cómo presentar sus descargos",
+                if (hasStay)
+                    Highlight("Explique el motivo de la permanencia",
+                        "Tiene al menos cinco días hábiles desde la entrega completa. Puede responder, controvertir pruebas y aportar soportes en la sede o en Mi caso, o pedir una diligencia verbal con acta. Si vence el plazo sin respuesta, decidiremos con las pruebas comunicadas. Solo podrá haber sanción si se demuestra una falta.", 99);
+                else Highlight("Cómo presentar sus descargos",
                     "Dispone de al menos cinco días hábiles desde la entrega completa. Puede responder, controvertir pruebas y aportar soportes en la sede o en Mi caso, si está habilitado. Puede pedir una diligencia verbal con acta.", 99);
                 y += 15;
                 Paragraph("Si falta un anexo, avise a la administración de la sede. Puede solicitar ajustes de accesibilidad y acompañamiento sindical cuando corresponda.", secondary: true, reserve: 49);
