@@ -285,11 +285,19 @@ public sealed class DisciplinaryCaseTests : IDisposable
     public async Task SuggestionsAreGroundedAndPrivate()
     {
         Assert.Equal(122,Regulation.Catalog.Count);
+        Assert.Equal(27,Regulation.Catalog["117.1"].Page);
+        Assert.Equal(37,Regulation.Catalog["124.1"].Page);
+        Assert.Equal(41,Regulation.Catalog["124.37"].Page);
         Assert.Contains((await Regulation.Review("Llegó 18 minutos después",null,null,null,default)).Items,x=>x.Code=="124.1");
         Assert.Empty((await Regulation.Review("Permanencia GPS 15 minutos",null,null,null,default)).Items);
         Assert.DoesNotContain((await Regulation.Review("Llegó tarde 35 minutos",null,null,null,default)).Items,x=>x.Code=="124.1");
         var provider=new Mock<IAiChatProvider>();
         string? sent=null;
+        provider.Setup(x=>x.GenerateAsync(It.IsAny<AiChatRequest>(),It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AiChatResponse(null,[],"test",null,null,null,Error:"Sin servicio"));
+        var fallback=await Regulation.Review("Tardanza de 18 minutos",provider.Object,"test","test",default);
+        Assert.Equal("local",fallback.Mode);
+        Assert.Contains(fallback.Items,x=>x.Code=="124.1");
         provider.Setup(x=>x.GenerateAsync(It.IsAny<AiChatRequest>(),It.IsAny<CancellationToken>()))
             .Callback<AiChatRequest,CancellationToken>((request,_)=>sent=JsonSerializer.Serialize(request.Messages))
             .ReturnsAsync(new AiChatResponse("[{\"code\":\"124.28\",\"reason\":\"inexistente\",\"question\":\"x\"}]",[],"test",null,null,null));

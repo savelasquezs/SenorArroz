@@ -90,10 +90,14 @@ public static class Regulation
         try
         {
             var reply = await provider.GenerateAsync(new AiChatRequest(model,key,[
-                new("system","Asiste al revisor del reglamento. Devuelve solo un array JSON de cero a tres objetos con code, reason y question en español. Usa únicamente los códigos aportados. Explica la coincidencia temática y pregunta qué condición verificar. Los temas son indicios, nunca hechos probados. No inventes hechos, no califiques gravedad, no propongas sanciones ni repitas conductas."),
+                new("system","Asiste al revisor del reglamento. Devuelve únicamente un array JSON válido, sin Markdown, de cero a tres objetos con code, reason y question en español. Conserva code como texto con el numeral exacto. Usa únicamente los códigos aportados. Explica la coincidencia temática y pregunta qué condición verificar. Los temas son indicios, nunca hechos probados. No inventes hechos, no califiques gravedad, no propongas sanciones ni repitas conductas."),
                 new("user",JsonSerializer.Serialize(context))],[],0),timeout.Token);
-            var items=JsonSerializer.Deserialize<Suggestion[]>(reply.Text ?? "[]",JsonSerializerOptions.Web) ?? [];
-            var valid=items.Where(x=>x is {Reason.Length: >0 and <=400,Question.Length: >0 and <=300} && candidates.Any(c=>c.Rule.Code==x.Code))
+            if (reply.Error != null || string.IsNullOrWhiteSpace(reply.Text)) return Manual();
+            var items=JsonSerializer.Deserialize<Suggestion[]>(reply.Text,JsonSerializerOptions.Web);
+            if (items == null) return Manual();
+            var valid=items.Where(x=>x is {Reason.Length: >0 and <=400,Question.Length: >0 and <=300}
+                    && !string.IsNullOrWhiteSpace(x.Reason) && !string.IsNullOrWhiteSpace(x.Question)
+                    && candidates.Any(c=>c.Rule.Code==x.Code))
                 .DistinctBy(x=>x.Code).Take(3).ToArray();
             return valid.Length!=items.Length ? Manual() : new("ai",valid,warning ?? (valid.Length==0?"Sin coincidencias suficientes.":null));
         }
