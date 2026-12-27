@@ -25,7 +25,7 @@ public static class Regulation
         .Where(c => CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark).ToArray());
     static readonly Dictionary<string,string[]> Topics = new()
     {
-        ["retraso|tarde|tardanza|retardo|puntual|marcacion"] = ["117.1","124.1","117.13"],
+        ["retraso|tarde|tardanza|retardo|puntual|marcacion|llego .{1,24}despues"] = ["117.1","124.1","117.13"],
         ["permanencia|parada|ubicacion|gps|desvio|ruta"] = ["118.22","124.20"],
         ["celular|llamada|telefono"] = ["117.12","124.3","124.16"],
         ["conducia|conduciendo|transito|impruden"] = ["117.24","124.21"],

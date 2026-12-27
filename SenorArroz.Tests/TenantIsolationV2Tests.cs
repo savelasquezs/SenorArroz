@@ -24,8 +24,9 @@ public sealed class TenantIsolationV2Tests
             .ToList();
         var global = entityTypes.Except(tenantOwned).ToList();
 
-        Assert.Equal(134, entityTypes.Count);
-        Assert.Equal(133, tenantOwned.Count);
+        Assert.Equal(135, entityTypes.Count);
+        Assert.Equal(134, tenantOwned.Count);
+        Assert.Contains(tenantOwned, x => x.ClrType == typeof(DisciplinaryNotice));
         Assert.Contains(tenantOwned, x => x.ClrType == typeof(DisciplinaryDocument));
         Assert.Contains(tenantOwned, x => x.ClrType == typeof(DisciplinaryCase));
         Assert.Contains(tenantOwned, x => x.ClrType == typeof(DisciplinarySource));

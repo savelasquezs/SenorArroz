@@ -25,11 +25,11 @@ public static class CaseProcedure
     {
         if(!allowed) throw new BusinessException(message);
     }
-    public static CasePublication? Apply(DisciplinaryCase row,CaseContent data,CaseStep input,DateTime now,string signer,DateOnly? effective)
+    public static CasePublication? Apply(DisciplinaryCase row,CaseContent data,CaseStep input,DateTime now,string signer,DateOnly? effective,bool viaPortal=false)
     {
         var state=row.State;
         var text=input.Text?.Trim()??"";
-        var last=data.Publications.LastOrDefault();
+        var last=data.Publications.LastOrDefault(p=>p.Kind is "approve" or "decide" or "resolve");
         var opening=data.Publications.LastOrDefault(x=>x.Kind=="approve");
         var until=input.Until?.ToUniversalTime();
         Check(text.Length<=12000 && input.Review?.Length is not >1200,"Acorta el texto de la actuación.");
@@ -83,11 +83,11 @@ public static class CaseProcedure
                 {
                     Check(until>now && until>at,"Indica un plazo de impugnación vigente.");
                     data.ReviewUntil=until;
-                    row.State="review";
+                    row.State=data.Publications.Any(p=>p.Kind=="appeal" && p.Version>last!.Version)?"appealed":"review";
                 }
                 else row.State="closed";
-                data.Publications[^1]=last! with {DeliveredAt=at,Receipt=text};
-                text=$"Se registró la entrega de la versión {last.Version} y sus soportes el {at!.Value.AddHours(-5):dd/MM/yyyy HH:mm} (Colombia). {text}";
+                data.Publications[data.Publications.IndexOf(last!)]=last! with {DeliveredAt=at,Receipt=text};
+                text=$"Se registró la entrega de la versión {last.Version} y sus soportes el {at!.Value.AddHours(-5):dd/MM/yyyy HH:mm} (Colombia).";
                 if(state!="resolved") text+=until.HasValue?$" Plazo hasta el {until.Value.AddHours(-5):dd/MM/yyyy HH:mm} (Colombia).":" Inicio pendiente de confirmar. No corre plazo.";
                 return Publish("receipt");
             case "deadline":
@@ -102,7 +102,7 @@ public static class CaseProcedure
             case "response":
             case "verbal":
             case "requestVerbal":
-                Check(state=="waiting","No se están recibiendo descargos en este estado.");
+                Check(state=="waiting" || viaPortal && state=="approved","No se están recibiendo descargos en este estado.");
                 return Publish(input.Action);
             case "decide":
                 Check(state=="waiting" && data.Deadline<=now && input.Confirmed,"Comprueba el plazo de defensa y valora la respuesta antes de decidir.");
@@ -113,8 +113,8 @@ public static class CaseProcedure
                 row.State="decided";
                 return Publish("decide");
             case "appeal":
-                Check(state is "review" or "appealed","La decisión debe haberse comunicado.");
-                row.State="appealed";
+                Check(state is "review" or "appealed" || viaPortal && state=="decided","La decisión debe haberse comunicado.");
+                if(state!="decided")row.State="appealed";
                 return Publish("appeal");
             case "resolve":
                 Check(state=="appealed" && input.Confirmed && data.ReviewUntil<=now,"Valora las impugnaciones y espera el plazo completo.");

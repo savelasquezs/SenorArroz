@@ -13,6 +13,8 @@ public sealed class DisciplinaryCase : ITenantOwned
     public long Version { get; set; }
     public DateTime UpdatedAt { get; set; }
     public string Content { get; set; } = "{}";
+    public string? Summary { get; private set; }
+    public DateTime? DueAt { get; set; }
 }
 
 public sealed class DisciplinarySource : ITenantOwned
@@ -26,6 +28,31 @@ public sealed class DisciplinarySource : ITenantOwned
 public sealed record CaseFact(Guid Id, DateOnly? Day, string Story, long? IncidentId, string[] Articles, string? Observation = null);
 public sealed record CaseAttachment(Guid Id, Guid FactId, string Name, string Mime, string Key, int Size, string Digest, int Author, DateTime At);
 public sealed record CaseActivity(string Kind, int Actor, DateTime At, long Version, string? Text = null);
+public sealed class DisciplinaryNotice : ITenantOwned
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public int TenantId { get; set; }
+    public Guid CaseId { get; set; }
+    public Guid DocumentId { get; set; }
+    public int UserId { get; set; }
+    public string PhoneTag { get; set; } = "";
+    public string Status { get; set; } = "pending";
+    public DateTime CreatedAt { get; set; }
+    public DateTime ExpiresAt { get; set; }
+    public DateTime NextAttempt { get; set; }
+    public DateTime? RevokedAt { get; set; }
+    public DateTime? AccessedAt { get; set; }
+    public string? MessageId { get; set; }
+    public string? Challenge { get; set; }
+    public DateTime? SentAt { get; set; }
+    public DateTime? CodeUntil { get; set; }
+    public int Attempts { get; set; }
+    public int Sends { get; set; }
+    public Guid Revision { get; set; } = Guid.NewGuid();
+
+    public bool Available(DateTime now) => RevokedAt==null && ExpiresAt>now && Status is "accepted" or "delivered" or "uncertain";
+}
+
 public sealed class DisciplinaryDocument : ITenantOwned
 {
     public Guid Id { get; set; } = Guid.NewGuid();

@@ -29,6 +29,19 @@ public sealed partial class DisciplinaryCasesController
         var data=Read(row);
         var signature=config[$"{Policy}:Signatures:{user.Id}"];
         if(string.IsNullOrWhiteSpace(signature))return BadRequest(new{message="Configura la persona autorizada para decidir."});
+        var current=data.Publications.LastOrDefault(p=>p.Kind is "approve" or "decide" or "resolve");
+        if(current!=null && input.Action is "deliverDigital" or "deliver" or "amend" or "close" or "decide" or "resolve")
+        {
+            var notice=await db.DisciplinaryNotices.SingleOrDefaultAsync(n=>n.DocumentId==current.Id && n.RevokedAt==null,ct);
+            if(notice?.Status is "pending" or "sending")
+                return Conflict(new{message="Hay un aviso en curso. Actualiza su estado antes de continuar."});
+            if(input.Action=="deliverDigital")
+            {
+                if(notice?.AccessedAt is not DateTime read || input.At==null || input.At<read.AddSeconds(-59) || !notice.Available(clock.UtcNow) || string.IsNullOrWhiteSpace(input.Text))
+                    return Conflict(new{message="Verifica la consulta autenticada y registra la constancia de recepción."});
+                input=input with {Action="deliver", At=input.At<read?read:input.At,Text="Portal privado. "+input.Text};
+            }
+        }
         if(input.Action is "approve" or "deliver" or "decide")
         {
             var sources=data.Facts.Where(x=>x.IncidentId.HasValue).Select(x=>x.IncidentId!.Value).ToArray();
@@ -44,10 +57,23 @@ public sealed partial class DisciplinaryCasesController
         }
         var publication=CaseProcedure.Apply(row,data,input,clock.UtcNow,signature,
             DateOnly.TryParseExact(config[$"{Policy}:EffectiveFrom"],"yyyy-MM-dd",out var effective)?effective:null);
+        if(current!=null && input.Action is "deliver" or "deadline")
+        {
+            var until=row.State=="waiting"?data.Deadline:data.ReviewUntil;
+            if(until.HasValue)
+            {
+                var access=await db.DisciplinaryNotices.SingleOrDefaultAsync(n=>n.DocumentId==current.Id && n.RevokedAt==null,ct);
+                if(access!=null && access.Available(clock.UtcNow) && access.ExpiresAt<until.Value.AddDays(1))
+                {
+                    access.ExpiresAt=until.Value.AddDays(1);
+                    access.Revision=Guid.NewGuid();
+                }
+            }
+        }
         if(publication!=null)
             db.DisciplinaryDocuments.Add(new DisciplinaryDocument{Id=publication.Id,TenantId=row.TenantId,CaseId=id,
                 Pdf=DisciplinaryPdf.Render(row,data,publication)});
-        return await Commit(row,data,input.Action,ct,publication==null?input.Text:null);
+        return await Commit(row,data,input.Action,ct,publication==null || input.Action=="deliver"?input.Text:null);
     }
 
     [HttpPost("{id:guid}/responses/files"),RequestSizeLimit(6*1024*1024)]

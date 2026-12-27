@@ -48,6 +48,11 @@ public static class DisciplinaryPdf
                     Line(line);
                     line = "";
                 }
+                if (gfx.MeasureString(word, font).Width <= 520)
+                {
+                    line += word + " ";
+                    continue;
+                }
                 foreach (var c in word)
                 {
                     if (gfx.MeasureString(line + c, font).Width > 520) { Line(line); line = ""; }
@@ -75,6 +80,7 @@ public static class DisciplinaryPdf
             Write(string.IsNullOrWhiteSpace(fact.Story) ? "Relato pendiente" : fact.Story);
             if (issued?.Kind=="decide")
             {
+                Write("Fundamento · " + string.Join(", ",fact.Articles.Select(code=>"Art. "+code)));
                 Write("Valoración de la prueba y de los descargos",bold);
                 Write(issued.Findings[n-1]);
                 continue;

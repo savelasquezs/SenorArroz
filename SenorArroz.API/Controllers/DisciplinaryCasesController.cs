@@ -12,6 +12,7 @@ using SenorArroz.Domain.Enums;
 using SenorArroz.Domain.Exceptions;
 using SenorArroz.Infrastructure.Helpers;
 using SenorArroz.Infrastructure.Storage;
+using SenorArroz.Shared.Models;
 
 namespace SenorArroz.API.Controllers;
 
@@ -53,6 +54,8 @@ public sealed partial class DisciplinaryCasesController(IApplicationDbContext db
         return Ok(new {people,branchId=branch,signer=Signer,regulation=Regulation.Version,rules=Regulation.Catalog.Values});
     }
 
+    public record InboxRow(Guid Id,string Employee,int UserId,string State,DateTime UpdatedAt,long Version,
+        string? Summary,DateTime? DueAt,bool CheckDelivery);
     [HttpGet]
     public async Task<IActionResult> List(int? branchId,int? userId,string? state,int page=1,CancellationToken ct=default)
     {
@@ -60,10 +63,23 @@ public sealed partial class DisciplinaryCasesController(IApplicationDbContext db
         var branch=branches.RequireBranch(branchId);
         var query=db.DisciplinaryCases.AsNoTracking().Where(x=>x.BranchId==branch && x.UserId!=user.Id);
         if(userId.HasValue) query=query.Where(x=>x.UserId==userId);
-        if(!string.IsNullOrEmpty(state)) query=query.Where(x=>x.State==state);
-        var rows=await query.OrderByDescending(x=>x.UpdatedAt).ThenBy(x=>x.Id).Skip((Math.Clamp(page,1,50000)-1)*20)
-            .Take(21).Select(x=>new{x.Id,x.Employee,x.UserId,x.State,x.UpdatedAt,x.Version}).ToListAsync(ct);
-        return Ok(new {items=rows.Take(20),hasMore=rows.Count>20});
+        var now=clock.UtcNow;
+        query=state switch
+        {
+            "drafts"=>query.Where(x=>x.State=="draft" || x.State=="amending"),
+            "waitingResponse"=>query.Where(x=>(x.State=="waiting" || x.State=="review") && (x.DueAt==null || x.DueAt>now)),
+            "todo"=>query.Where(x=>x.State=="approved" || x.State=="decided" || x.State=="appealed" || x.State=="resolved"
+                || (x.State=="waiting" || x.State=="review") && x.DueAt<=now),
+            null or ""=>query,
+            _=>query.Where(x=>x.State==state)
+        };
+        page=Math.Clamp(page,1,50000);
+        var total=await query.CountAsync(ct);
+        var rows=await query.OrderByDescending(x=>x.UpdatedAt).ThenBy(x=>x.Id).Skip((page-1)*20)
+            .Take(20).Select(x=>new InboxRow(x.Id,x.Employee,x.UserId,x.State,x.UpdatedAt,x.Version,x.Summary,x.DueAt,
+                x.State!="closed" && db.DisciplinaryNotices.Any(n=>n.CaseId==x.Id && n.RevokedAt==null &&
+                (n.Status=="uncertain" || n.Status=="failed")))).ToListAsync(ct);
+        return Ok(new PagedResult<InboxRow>{Items=rows,Page=page,PageSize=20,TotalCount=total,TotalPages=(total+19)/20});
     }
 
     [HttpGet("{id:guid}")]
@@ -168,6 +184,7 @@ public sealed partial class DisciplinaryCasesController(IApplicationDbContext db
     {
         row.Version++;
         row.UpdatedAt=clock.UtcNow;
+        row.DueAt=row.State switch {"waiting"=>data.Deadline,"review" or "appealed"=>data.ReviewUntil,_=>null};
         data.History.Add(new(action,user.Id,row.UpdatedAt,row.Version,text));
         row.Content=JsonSerializer.Serialize(data);
         try {await db.SaveChangesAsync(ct);}
@@ -203,17 +220,8 @@ public sealed partial class DisciplinaryCasesController(IApplicationDbContext db
         return result;
     }
 
-    private async Task<CaseAttachment> StoreFile(Guid id,Guid factId,IFormFile file,int author,CancellationToken ct)
-    {
-        if(file.Length is <=0 or > EmployeeLeaveFiles.MaxBytes)throw new BusinessException("Usa PDF, JPEG o PNG de hasta 5 MiB.");
-        using var stream=new MemoryStream();
-        await file.CopyToAsync(stream,ct);
-        var bytes=stream.ToArray();
-        var (name,mime)=EmployeeLeaveFiles.Validate(file.FileName,file.ContentType,bytes);
-        var key=Guid.NewGuid();
-        var path=await storage.UploadAsync(id,key,bytes,mime,ct);
-        return new(key,factId,name,mime,path,bytes.Length,Convert.ToHexString(SHA256.HashData(bytes)),author,clock.UtcNow);
-    }
+    private Task<CaseAttachment> StoreFile(Guid id,Guid factId,IFormFile file,int author,CancellationToken ct) =>
+        Services.DisciplinaryEvidence.Store(storage,id,factId,file,author,clock.UtcNow,ct);
 
     [HttpDelete("{id:guid}/files/{fileId:guid}")]
     public async Task<IActionResult> Remove(Guid id,Guid fileId,long version,CancellationToken ct)
