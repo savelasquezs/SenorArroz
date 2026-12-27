@@ -156,7 +156,7 @@ public static class InvoicePdf
     public static byte[] Create(ElectronicInvoiceDocument document, ElectronicInvoiceBranding? branding = null)
     {
         var data = Read(document);
-        lock (FontLock) { GlobalFontSettings.FontResolver ??= new EmbeddedFonts(); }
+        EnsureFonts();
         using var pdf = new PdfDocument();
         pdf.Info.Title = $"{(data.Credit ? "Nota crédito" : "Factura electrónica de venta")} {data.Number}";
         pdf.Info.Author = data.Issuer;
@@ -306,9 +306,15 @@ public static class InvoicePdf
         using var output = new MemoryStream(); pdf.Save(output, false); return output.ToArray();
     }
 
+    internal static void EnsureFonts()
+    {
+        lock (FontLock) { GlobalFontSettings.FontResolver ??= new EmbeddedFonts(); }
+    }
+
     private sealed class EmbeddedFonts : IFontResolver
     {
-        public FontResolverInfo ResolveTypeface(string familyName, bool bold, bool italic) => new(bold ? "VeraBd" : "Vera");
+        public FontResolverInfo ResolveTypeface(string familyName, bool bold, bool italic) =>
+            new(familyName.Equals("Vera Serif", StringComparison.OrdinalIgnoreCase) ? "VeraSe" : bold ? "VeraBd" : "Vera");
         public byte[] GetFont(string faceName)
         {
             using var stream = typeof(InvoicePdf).Assembly.GetManifestResourceStream($"SenorArroz.Infrastructure.Assets.Fonts.{faceName}.ttf")!;

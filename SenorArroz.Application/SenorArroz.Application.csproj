@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
+    <EmbeddedResource Include="Features/Discipline/rit-2026-07.json" LogicalName="discipline.rit-2026-07.json" />
     <ProjectReference Include="..\SenorArroz.Domain\SenorArroz.Domain.csproj" />
     <ProjectReference Include="..\SenorArroz.Shared\SenorArroz.Shared.csproj" />
   </ItemGroup>

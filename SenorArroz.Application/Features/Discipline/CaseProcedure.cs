@@ -1,0 +1,171 @@
+using SenorArroz.Domain.Entities;
+using SenorArroz.Domain.Exceptions;
+
+namespace SenorArroz.Application.Features.Discipline;
+
+public sealed record CaseStep(long Version, string Action, string? Text = null, DateTime? At = null, DateTime? Until = null,
+    string[]? Findings = null, string? Review = null, bool Confirmed = false, string? Outcome = null);
+
+public static class CaseProcedure
+{
+    public static string? ResultLabel(string? outcome) => outcome switch
+    {
+        "archive" => "Archivo sin sanción. Este expediente no genera antecedente disciplinario.",
+        "sanction" => "Sanción con antecedente disciplinario en este expediente.",
+        "sanctionNoRecord" => "Sanción sin antecedente disciplinario en este expediente.",
+        _ => null
+    };
+
+    public static string? Closure(DisciplinaryCase row, CaseContent data)
+    {
+        if (row.State != "closed") return null;
+        if (data.Publications.Count == 0) return "Borrador archivado sin sanción ni antecedente disciplinario.";
+        return ResultLabel(data.Publications.LastOrDefault(p => p.ClosedAt.HasValue)?.Outcome);
+    }
+
+    public static DateOnly Day(DateTime utc) => DateOnly.FromDateTime(utc.AddHours(-5));
+
+    public static DateOnly Earliest(DateTime start)
+    {
+        var day=Day(start);
+        for(var count=0;count<5;)
+        {
+            day=day.AddDays(1);
+            if(day.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday)) count++;
+        }
+        return day;
+    }
+
+    private static void Check(bool allowed,string message)
+    {
+        if(!allowed) throw new BusinessException(message);
+    }
+    public static CasePublication? Apply(DisciplinaryCase row,CaseContent data,CaseStep input,DateTime now,string signer,DateOnly? effective,bool viaPortal=false,bool digital=false)
+    {
+        var state=row.State;
+        var text=input.Text?.Trim()??"";
+        var last=data.Publications.LastOrDefault(p=>p.Kind is "approve" or "decide" or "resolve");
+        var opening=data.Publications.LastOrDefault(x=>x.Kind=="approve");
+        var until=input.Until?.ToUniversalTime();
+        Check(text.Length<=12000 && input.Review?.Length is not >1200,"Acorta el texto de la actuación.");
+        Check(input.Version==row.Version && state!="closed","El expediente cambió o está cerrado.");
+        if(input.Action is not ("approve" or "deadline"))Check(text.Length>0,"Registra la actuación y su fundamento.");
+        string Result(string? existing = null)
+        {
+            var outcome = existing ?? input.Outcome;
+            Check(ResultLabel(outcome) != null, "Selecciona el resultado e indica si el caso genera un antecedente disciplinario.");
+            return outcome!;
+        }
+        CasePublication Replace(CasePublication copy)
+        {
+            data.Publications[data.Publications.IndexOf(last!)]=copy;
+            return copy;
+        }
+        if(input.Action is "decide" or "resolve" || input.Action=="deliver" && state=="resolved")
+            Result(input.Action=="deliver" ? last?.Outcome : null);
+        if(input.Action=="verbal")
+        {
+            foreach(var line in text.ReplaceLineEndings("\n").Split('\n',StringSplitOptions.TrimEntries))
+                Check(!line.Equals("Pregunta:",StringComparison.OrdinalIgnoreCase) && !line.Equals("Respuesta:",StringComparison.OrdinalIgnoreCase),
+                    "Completa las preguntas y las respuestas del acta.");
+        }
+        void Deadline(DateTime start)
+        {
+            Check(input.Confirmed && until.HasValue && Day(until.Value)>=Earliest(start) && until>now &&
+                (data.Deadline==null || until>data.Deadline),
+                "Confirma descansos y festivos. Concede al menos cinco días hábiles desde la entrega y no reduzcas el plazo.");
+            data.Deadline=until;
+        }
+        CasePublication Publish(string kind)
+        {
+            var publication=new CasePublication(Guid.NewGuid(),kind,row.Version+1,now,signer,text,
+                kind=="decide"?input.Findings!:[],kind=="decide"?input.Review:null,
+                data.Files.Select(f=>f.Id).ToArray(),
+                data.Facts.Where(f=>f.IncidentId.HasValue).Select(f=>f.IncidentId!.Value).ToArray(),
+                Outcome:kind is "decide" or "resolve" ? input.Outcome : null);
+            data.Publications.Add(publication);
+            return publication;
+        }
+        switch(input.Action)
+        {
+            case "archive":
+                Check(state=="draft","Solo se archiva directamente un borrador.");
+                row.State="closed";
+                break;
+            case "approve":
+                Check(state is "draft" or "amending" && input.Confirmed,"Comprueba el contenido y los soportes antes de aprobar.");
+                Check(effective.HasValue && !string.IsNullOrWhiteSpace(data.Employer) && !string.IsNullOrWhiteSpace(signer) &&
+                    data.Regulation==Regulation.Version,"Falta validar el empleador, la firma o la vigencia del reglamento.");
+                Check(data.Facts.Count>0 && data.Facts.All(f=>f.Day>=effective && f.Day<=Day(now) && !string.IsNullOrWhiteSpace(f.Story)
+                    && f.Articles.Length>0 && f.Articles.All(c=>Regulation.Allowed(c,f.Story)) &&
+                    (f.IncidentId!=null || data.Files.Any(a=>a.FactId==f.Id))),
+                    "Confirma fecha, vigencia, relato, fundamento y al menos un soporte por hecho.");
+                Check(state!="amending" || data.Files.Any(f=>!opening!.Files.Contains(f.Id)),"Añade la prueba nueva antes de emitir otra apertura.");
+                row.State="approved";
+                data.Deadline=null;
+                return Publish("approve");
+            case "deliver":
+                Check(state is "approved" or "decided" or "resolved" && last!=null && last.DeliveredAt==null,"No hay una comunicación pendiente.");
+                var at=input.At?.ToUniversalTime();
+                Check(input.Confirmed && at!=null && at>=last!.At.AddSeconds(-59) && at<=now,
+                    "Confirma la fecha real y la entrega de todos los anexos después de la emisión.");
+                if(state=="approved")
+                {
+                    if(until!=null)Deadline(at!.Value);
+                    row.State="waiting";
+                }
+                else if(state=="decided")
+                {
+                    Check(until>now && until>at,"Indica un plazo de impugnación vigente.");
+                    data.ReviewUntil=until;
+                    row.State=data.Publications.Any(p=>p.Kind=="appeal" && p.Version>last!.Version)?"appealed":"review";
+                }
+                else row.State="closed";
+                return Replace(last! with
+                {
+                    DeliveredAt=at, Receipt=text,
+                    Delivery=new(Guid.NewGuid(), digital ? "Portal privado" : "Personal", state=="resolved" ? null : until, signer),
+                    ClosedAt=state=="resolved" ? now : null,
+                    Outcome=state=="resolved" ? last!.Outcome ?? input.Outcome : last!.Outcome
+                });
+            case "deadline":
+                Check(state=="waiting" && opening?.DeliveredAt!=null,"Primero registra la entrega.");
+                Deadline(now);
+                text=$"Plazo para descargos hasta el {until!.Value.AddHours(-5):dd/MM/yyyy HH:mm} (Colombia). {text}";
+                return Publish("deadline");
+            case "amend":
+                Check(state is "waiting" or "approved","Solo una apertura admite traslado de pruebas nuevas.");
+                row.State="amending";
+                break;
+            case "response":
+            case "verbal":
+            case "requestVerbal":
+                Check(state=="waiting" || viaPortal && state=="approved","No se están recibiendo descargos en este estado.");
+                return Publish(input.Action);
+            case "decide":
+                Check(state=="waiting" && data.Deadline<=now && input.Confirmed,"Comprueba el plazo de defensa y valora la respuesta antes de decidir.");
+                Check(data.History.FindLastIndex(x=>x.Kind=="requestVerbal")<=data.History.FindLastIndex(x=>x.Kind=="verbal"),
+                    "Hay una diligencia verbal pendiente.");
+                Check(input.Findings?.Length==data.Facts.Count && input.Findings.All(f=>!string.IsNullOrWhiteSpace(f)&&f.Length<=2000)
+                    && !string.IsNullOrWhiteSpace(input.Review),"Motiva cada hecho y registra cómo y ante quién se puede impugnar.");
+                row.State="decided";
+                return Publish("decide");
+            case "appeal":
+                Check(state is "review" or "appealed" || viaPortal && state=="decided","La decisión debe haberse comunicado.");
+                if(state!="decided")row.State="appealed";
+                return Publish("appeal");
+            case "resolve":
+                Check(state=="appealed" && input.Confirmed && data.ReviewUntil<=now,"Valora las impugnaciones y espera el plazo completo.");
+                row.State="resolved";
+                return Publish("resolve");
+            case "close":
+                Check(state=="review" && data.ReviewUntil<=now && input.Confirmed,"El plazo está abierto o hay una impugnación pendiente.");
+                Check(last?.Kind=="decide" && last.DeliveredAt!=null,"Falta la constancia de entrega de la decisión.");
+                var final=Replace(last! with {ClosureId=Guid.NewGuid(), ClosedAt=now, Outcome=Result(last!.Outcome)});
+                row.State="closed";
+                return final;
+            default: throw new BusinessException("Actuación no válida.");
+        }
+        return null;
+    }
+}

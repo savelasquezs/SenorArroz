@@ -8,13 +8,19 @@ using SenorArroz.Domain.Exceptions;
 namespace SenorArroz.Infrastructure.Storage;
 
 /// <summary>Almacenamiento privado: no emite URLs ni tokens de descarga Firebase.</summary>
-public sealed class EmployeeLeaveStorage(IConfiguration configuration, ICurrentTenant tenant) : IEmployeeLeaveStorage
+public sealed class EmployeeLeaveStorage(IConfiguration configuration, ICurrentTenant tenant)
+    : PrivateEvidenceStorage(configuration, tenant, "employee-leaves"), IEmployeeLeaveStorage { }
+
+public sealed class DisciplinaryStorage(IConfiguration configuration, ICurrentTenant tenant)
+    : PrivateEvidenceStorage(configuration, tenant, "disciplinary-cases") { }
+
+public abstract class PrivateEvidenceStorage(IConfiguration configuration, ICurrentTenant tenant, string folder)
 {
     private StorageClient? client;
     private StorageClient Client => client ??= StorageClient.Create();
     private string Bucket => configuration["EmployeeLeaves:PrivateBucket"]?.Trim()
         is { Length: > 0 } name ? name : throw new BusinessException("Los soportes privados aún no están configurados.");
-    private string Prefix => tenant.HasTenant ? $"tenants/{tenant.TenantId}/employee-leaves/"
+    private string Prefix => tenant.HasTenant ? $"tenants/{tenant.TenantId}/{folder}/"
         : throw new UnauthorizedAccessException();
 
     private async Task EnsurePrivateAsync(CancellationToken ct)

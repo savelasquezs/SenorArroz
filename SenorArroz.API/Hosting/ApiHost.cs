@@ -185,6 +185,8 @@ public static class ApiHost
         builder.Services.Configure<DeliveryAppVersionOptions>(
             builder.Configuration.GetSection(DeliveryAppVersionOptions.SectionName));
 
+        if (!whatsappWorker && builder.Configuration.GetValue<bool>("Discipline:Dispatch"))
+            builder.Services.AddHostedService<SenorArroz.API.Services.DisciplinaryDispatcher>();
         builder.Services.AddScoped<IBranchReceiptLogoStorage>(sp =>
         {
             var opts = sp.GetRequiredService<IOptions<FirebaseStorageOptions>>().Value;

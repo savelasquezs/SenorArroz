@@ -1,0 +1,315 @@
+using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
+using SenorArroz.API.Services;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Moq;
+using PdfSharp.Pdf.IO;
+using SenorArroz.API.Controllers;
+using SenorArroz.Application.Common.Interfaces;
+using SenorArroz.Application.Common.Models;
+using SenorArroz.Application.Features.Discipline;
+using SenorArroz.Domain.Entities;
+using SenorArroz.Domain.Enums;
+using SenorArroz.Infrastructure.Data;
+using SenorArroz.Infrastructure.Storage;
+
+namespace SenorArroz.Tests;
+
+public sealed class DisciplinaryCaseTests : IDisposable
+{
+    readonly FakeClock clock = new(new DateTime(2026,12,2,14,0,0,DateTimeKind.Utc));
+    readonly ApplicationDbContext db;
+    readonly IConfiguration config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?> {
+        ["Discipline:1:Enabled"]="true",["Discipline:1:Signers:9"]="true",["Discipline:1:Preparers:8"]="true",
+        ["Discipline:1:EffectiveFrom"]="2026-08-01",["Discipline:1:Employer"]="Restaurante de prueba",
+        ["Discipline:1:Signatures:9"]="Responsable de prueba"
+    }).Build();
+    readonly Guid id=Guid.NewGuid();
+    readonly CaseFact fact = new(Guid.NewGuid(),new DateOnly(2026,12,1),"Se informó un retraso de 18 minutos.",null,["117.1","124.1"]);
+    ICurrentUser Actor(int actor)=>Mock.Of<ICurrentUser>(x=>x.Id==actor && x.BranchId==1 && x.TenantId==1 && x.Role=="admin");
+    DisciplinaryCasesController Api(int actor=9)=>new(db,Actor(actor),new TestBranchContext(1),clock,config,new DisciplinaryStorage(config,TestTenantContext.Default));
+    public DisciplinaryCaseTests()
+    {
+        db=new ApplicationDbContext(new DbContextOptionsBuilder<ApplicationDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options,
+            currentTenant:TestTenantContext.Default,tenantExecutionContext:TestTenantContext.Default);
+        db.Tenants.Add(new Tenant {Id=1,Name="Prueba"});
+        db.Branches.Add(new Branch{Id=1,Name="Demo"});
+        foreach(var i in new[]{2,3,4,8,9})
+            db.Users.Add(new User{Id=i,Name="Empleado "+i,BranchId=i==3?2:1,AccountType=i==4?EmployeeAccountType.Terminal:EmployeeAccountType.Personal});
+        for(int i=1;i<=2;i++)db.DeliveryTrackingIncidents.Add(new DeliveryTrackingIncident{Id=i,BranchId=1,
+            DeliverymanId=2,StartedAt=clock.UtcNow.AddHours(-1),EndedAt=clock.UtcNow,EvidenceComplete=true});
+        db.SaveChanges();
+    }
+    public void Dispose()=>db.Dispose();
+    Task<IActionResult> Create()=>Api().Save(id,new(0,2,1,[fact]),default);
+
+    [Fact]
+    public async Task DraftsKeepGpsPrivateAndUnique()
+    {
+        var gps = fact with {IncidentId=1,Articles=[]};
+        var draft=new DisciplinaryCasesController.Draft(0,2,1,[gps,gps with{Id=Guid.NewGuid(),IncidentId=2}]);
+        Assert.IsType<OkObjectResult>(await Api().Save(id,draft,default));
+        Assert.IsType<ConflictObjectResult>(await Api().Save(Guid.NewGuid(),draft,default));
+        for(int i=0;i<3;i++)Assert.IsType<OkObjectResult>(await Api().Save(Guid.NewGuid(),new(0,2,1,[fact]),default));
+        Assert.Equal(4,db.DisciplinaryCases.Count());
+        var inbox=Assert.IsType<OkObjectResult>(await Api().List(1,2,"drafts",1,default));
+        var items=JsonSerializer.SerializeToElement(inbox.Value,JsonSerializerOptions.Web).GetProperty("items");
+        Assert.Equal(4,items.GetArrayLength());
+        Assert.False(items[0].TryGetProperty("content",out _));
+        Assert.Equal(2,db.DisciplinarySources.Count());
+        Assert.Empty(db.DeliveryCaseAccesses);
+        Assert.All(db.DeliveryTrackingIncidents,x=>Assert.Equal(DeliveryIncidentReviewStatus.Pending,x.ReviewStatus));
+        Assert.IsType<ConflictObjectResult>((await new DeliveryTrackingIncidentsController(db,Actor(9),new TestBranchContext(1),clock,null,config)
+            .Review(1,new(){ReviewStatus=DeliveryIncidentReviewStatus.ReferredToDisciplinaryProcess},default)).Result);
+        var pdf=Assert.IsType<FileContentResult>(await Api().Pdf(id,default));
+        Assert.True(pdf.FileContents.AsSpan().StartsWith("%PDF"u8));
+    }
+
+    [Fact]
+    public async Task InvalidAccountRoleVersionAndRulesAreDenied()
+    {
+        foreach(var target in new[]{3,4}) Assert.IsType<NotFoundResult>(await Api().Save(id,new(0,target,1,[fact]),default));
+        Assert.IsType<ForbidResult>(await Api(2).Save(id,new(0,2,1,[fact]),default));
+        Assert.IsType<BadRequestObjectResult>(await Api().Save(id,new(0,2,1,[fact with{Articles=["124.28"]}]),default));
+        Assert.IsType<OkObjectResult>(await Create());
+        Assert.IsType<ConflictObjectResult>(await Create());
+        Assert.IsType<NotFoundResult>(await Api(4).Detail(id,default));
+        Assert.IsType<NotFoundResult>(await Api(2).Detail(id,default));
+        Assert.IsType<OkObjectResult>(await Api(8).Save(id,new(1,2,1,[fact]),default));
+    }
+
+    [Fact]
+    public async Task FullHearingWithAppealAndFrozenRecords()
+    {
+        var draft=fact with {IncidentId=1};
+        await Api().Save(id,new(0,2,1,[draft]),default);
+        var row=await db.DisciplinaryCases.SingleAsync();
+        async Task Apply(string action,string text="Registro de prueba",DateTime? at=null,DateTime? until=null)
+        {
+            var input=new CaseStep(row.Version,action,text,at,until,["Respuesta y pruebas valoradas"],"Por escrito ante el representante",true,
+                action switch {"resolve"=>"archive","decide"=>"sanction",_=>null});
+            Assert.IsType<OkObjectResult>(await Api().Advance(id,input,default));
+        }
+        Task Fails(string action)=>Assert.ThrowsAsync<SenorArroz.Domain.Exceptions.BusinessException>(()=>Apply(action));
+        Assert.IsType<ForbidResult>(await Api(8).Advance(id,new(row.Version,"approve"),default));
+        await Apply("approve");
+        var frozen=(await db.DisciplinaryDocuments.SingleAsync()).Pdf.ToArray();
+        using (var pdf=PdfReader.Open(new MemoryStream(frozen),PdfDocumentOpenMode.Import))
+        {
+            Assert.Equal(1,pdf.PageCount);
+            var resources=pdf.Pages[0].Elements.GetDictionary("/Resources");
+            Assert.NotNull(resources?.Elements.GetDictionary("/XObject"));
+        }
+        Assert.Empty(db.DeliveryCaseAccesses);
+        Assert.Equal("approved",row.State);
+        await Fails("decide");
+        await Assert.ThrowsAsync<SenorArroz.Domain.Exceptions.BusinessException>(()=>Apply("deliver",at:clock.UtcNow,until:clock.UtcNow.AddDays(3)));
+        await Apply("deliver",at:clock.UtcNow);
+        await Fails("decide");
+        await Apply("deadline",until:clock.UtcNow.AddDays(9));
+        await Apply("requestVerbal");
+        await Apply("response");
+        await Fails("decide");
+        clock.UtcNow=clock.UtcNow.AddDays(10);
+        await Fails("decide");
+        await Assert.ThrowsAsync<SenorArroz.Domain.Exceptions.BusinessException>(()=>Apply("verbal","Pregunta: ¿Qué pasó?\nRespuesta: "));
+        await Apply("verbal","Pregunta: ¿Qué pasó?\nRespuesta: Me cambiaron el turno.");
+        await Apply("decide");
+        await Apply("deliver",at:clock.UtcNow,until:clock.UtcNow.AddDays(3));
+        await Apply("appeal");
+        clock.UtcNow=clock.UtcNow.AddDays(4);
+        await Fails("close");
+        await Apply("resolve");
+        await Apply("deliver",at:clock.UtcNow);
+        Assert.Equal("closed",row.State);
+        Assert.Contains(db.DisciplinaryDocuments,x=>x.Pdf.SequenceEqual(frozen));
+        var data=JsonSerializer.Deserialize<CaseContent>(row.Content)!;
+        Assert.Equal(8,data.Publications.Count);
+        Assert.DoesNotContain(data.Publications,p=>p.Kind=="receipt");
+        Assert.Equal(3,data.Publications.Count(p=>p.Delivery!=null));
+        Assert.Contains("no genera antecedente",CaseProcedure.Closure(row,data));
+        var opening=data.Publications[0];
+        Assert.Null(opening.Delivery!.Until);
+        Assert.Equal(frozen,Assert.IsType<FileContentResult>(await Api().Document(id,opening.Id,default,original:true)).FileContents);
+        var copy=Assert.IsType<FileContentResult>(await Api().Document(id,opening.Id,default));
+        Assert.NotEqual(frozen,copy.FileContents);
+        Assert.Equal(db.DisciplinaryDocuments.Single(d=>d.Id==opening.PrintId()).Pdf,copy.FileContents);
+        Assert.Equal("archive",data.Publications.Last().Outcome);
+        Assert.Equal(clock.UtcNow,data.Publications.Last().ClosedAt);
+    }
+
+    [Fact]
+    public async Task RetractedGpsCannotBeIssued()
+    {
+        await Api().Save(id,new(0,2,1,[fact with {IncidentId=1}]),default);
+        (await db.DeliveryTrackingIncidents.FirstAsync()).ClassificationReason="recomputed_insufficient_evidence";
+        await db.SaveChangesAsync();
+        Assert.IsType<ConflictObjectResult>(await Api().Advance(id,new(1,"approve",Confirmed:true),default));
+        Assert.Empty(db.DisciplinaryDocuments);
+    }
+
+    [Fact]
+    public async Task PrivatePortalKeepsEarlyResponseAndConfirmsDeliverySeparately()
+    {
+        config["Discipline:1:Portal"]="true";
+        config["Discipline:1:Send"]="true";
+        config["Discipline:1:Template"]="case_private";
+        config["Discipline:Dispatch"]="true";
+        config["StaffMfa:Accounts:1:2"]="+573000000000";
+        config["StaffMfa:WhatsAppTemplate"]="otp";
+        config["StaffMfa:SenderBranchId"]="1";
+        config["StaffMfa:SenderNumberId"]="sender";
+        config["StaffMfa:SenderTokenSha256"]=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData("fixture"u8));
+        var owner=db.Users.Local.Single(x=>x.Id==2);
+        owner.Phone="3000000000";
+        db.WhatsAppBranchSettings.Add(new WhatsAppBranchSetting{BranchId=1,PhoneNumberId="sender",
+            AccessToken="fixture",IsActive=true,IsVerified=true});
+        await db.SaveChangesAsync();
+        var cloud=new Mock<IWhatsAppCloudClient>(MockBehavior.Strict);
+        var otp="";
+        cloud.Setup(x=>x.SendAuthenticationTemplateMessageAsync("sender","fixture","573000000000","otp","es_CO",
+                It.IsAny<string>(),It.IsAny<CancellationToken>()))
+            .Callback((string _,string _,string _,string _,string _,string value,CancellationToken _)=>otp=value)
+            .ReturnsAsync(new WhatsAppCloudSendResult(true,"test-code",null));
+        var messenger=new DeliveryCaseMessenger(db,config,cloud.Object);
+        var other=db.Users.Local.Single(x=>x.Id==3);
+        other.Phone="+57 300 000-0000";
+        await db.SaveChangesAsync();
+        Assert.False((await messenger.DisciplineContactAsync(1,2,1,default)).Verified);
+        other.Phone="";
+        await db.SaveChangesAsync();
+        using var services=new ServiceCollection().AddSingleton<IApplicationDbContext>(db)
+            .AddSingleton<ITenantExecutionContext>(TestTenantContext.Default).AddSingleton<IClock>(clock)
+            .AddSingleton(config).AddSingleton(messenger).BuildServiceProvider();
+        await Api().Save(id,new(0,2,1,[fact with {IncidentId=1}]),default);
+        var row=await db.DisciplinaryCases.SingleAsync();
+        await Api().Advance(id,new(row.Version,"approve",Confirmed:true),default);
+        var document=await db.DisciplinaryDocuments.SingleAsync();
+        async Task<IActionResult> Notify()=>await Api().Send(id,new(row.Version,document.Id,"0000",true),messenger,default);
+        Assert.IsType<OkObjectResult>(await Notify());
+        Assert.IsType<ConflictObjectResult>(await Notify());
+        var entry=Assert.Single(db.DisciplinaryNotices);
+        cloud.Setup(x=>x.SendPrivateLinkAsync("sender","fixture","573000000000","case_private","es_CO",
+            "d-"+entry.Id.ToString("D"),It.IsAny<CancellationToken>())).ReturnsAsync(new WhatsAppCloudSendResult(true,"test-link",null));
+        Assert.True(await DisciplinaryDispatcher.Dispatch(services,default));
+        Assert.False(await DisciplinaryDispatcher.Dispatch(services,default));
+        Assert.Equal("accepted",entry.Status);
+        var portal=new DisciplinaryPortalController(db,TestTenantContext.Default,config,clock,
+            new Microsoft.AspNetCore.DataProtection.EphemeralDataProtectionProvider(),messenger,
+            new DisciplinaryStorage(config,TestTenantContext.Default));
+        Assert.IsType<UnauthorizedResult>(await portal.Download(new(entry.Id,FileId:document.Id),default));
+        Assert.IsType<NoContentResult>(await portal.Code(new(entry.Id),default));
+        Assert.Equal(429,Assert.IsType<StatusCodeResult>(await portal.Code(new(entry.Id),default)).StatusCode);
+        var result=Assert.IsType<OkObjectResult>(await portal.Verify(new(entry.Id,otp),default));
+        Assert.IsType<BadRequestResult>(await portal.Verify(new(entry.Id,otp),default));
+        var json=JsonSerializer.SerializeToElement(result.Value,JsonSerializerOptions.Web);
+        Assert.False(json.GetProperty("record").TryGetProperty("history",out _));
+        var token=json.GetProperty("session").GetString()!;
+        Assert.Equal(document.Pdf,Assert.IsType<FileContentResult>(await portal.Download(new(entry.Id,Session:token,FileId:document.Id),default)).FileContents);
+        Assert.IsType<NotFoundResult>(await portal.Download(new(entry.Id,Session:token,Source:2),default));
+        var reply=new DisciplinaryPortalController.ResponseInput(entry.Id,token,row.Version,"response","Solicité permiso.");
+        Assert.IsType<OkObjectResult>(await portal.Respond(reply,null,default));
+        Assert.IsType<ConflictResult>(await portal.Respond(reply,null,default));
+        Assert.Equal("approved",row.State);
+        Assert.IsType<OkObjectResult>(await Api().Advance(id,new(row.Version,"deliverDigital","Recepción verificada",At:clock.UtcNow,Confirmed:true),default));
+        var content=JsonSerializer.Deserialize<CaseContent>(row.Content)!;
+        Assert.Equal("waiting",row.State);
+        Assert.Null(content.Deadline);
+        Assert.Equal(clock.UtcNow,content.Publications[0].DeliveredAt);
+        Assert.Null(content.Publications[1].DeliveredAt);
+        Assert.DoesNotContain("Recepción verificada",content.Publications.Last().Text);
+        Assert.Equal("Portal privado",content.Publications[0].Delivery!.Channel);
+        Assert.Equal(2,content.Publications.Count);
+        var delivered=Assert.IsType<FileContentResult>(await portal.Download(new(entry.Id,Session:token,FileId:document.Id),default));
+        var copyId=content.Publications[0].PrintId();
+        Assert.Equal(db.DisciplinaryDocuments.Single(d=>d.Id==copyId).Pdf,delivered.FileContents);
+        Assert.IsType<NotFoundResult>(await portal.Download(new(entry.Id,Session:token,FileId:copyId),default));
+        owner.Phone="3000000001";
+        await db.SaveChangesAsync();
+        Assert.IsType<NotFoundResult>(await portal.Download(new(entry.Id,Session:token,FileId:document.Id),default));
+        Assert.NotNull(entry.RevokedAt);
+    }
+
+    [Fact]
+    public void EarlyAppealStillRequiresDeliveryAndResolution()
+    {
+        var row=new DisciplinaryCase{State="decided",Version=4};
+        var now=clock.UtcNow;
+        var data=new CaseContent{Publications=[new CasePublication(Guid.NewGuid(),"decide",4,now,"Demo","Decisión",[],null,[],[])]};
+        var appeal=new CaseStep(4,"appeal","Solicito revisión.");
+        Assert.Throws<SenorArroz.Domain.Exceptions.BusinessException>(()=>CaseProcedure.Apply(row,data,appeal,now,"Demo",null));
+        CaseProcedure.Apply(row,data,appeal,now,"Demo",null,viaPortal:true);
+        Assert.Equal("decided",row.State);
+        row.Version++;
+        CaseProcedure.Apply(row,data,new(5,"deliver","Constancia",now,now.AddDays(2),Confirmed:true),now,"Demo",null);
+        Assert.Equal("appealed",row.State);
+        Assert.Equal(now,data.Publications[0].DeliveredAt);
+        Assert.Null(data.Publications[1].DeliveredAt);
+    }
+
+    [Theory]
+    [InlineData("archive","sin sanción")]
+    [InlineData("sanction","con antecedente")]
+    [InlineData("sanctionNoRecord","sin antecedente")]
+    public async Task UncontestedDecisionKeepsTheSelectedOutcomeAndFreezesCopies(string outcome,string result)
+    {
+        await Api().Save(id,new(0,2,1,[fact with {IncidentId=1}]),default);
+        var row=await db.DisciplinaryCases.SingleAsync();
+        async Task Step(CaseStep step)=>Assert.IsType<OkObjectResult>(await Api().Advance(id,step,default));
+        await Step(new(row.Version,"approve",Confirmed:true));
+        await Step(new(row.Version,"deliver","Interno",clock.UtcNow,clock.UtcNow.AddDays(9),Confirmed:true));
+        clock.UtcNow=clock.UtcNow.AddDays(10);
+        var decision=new CaseStep(row.Version,"decide","Conclusión",Findings:["Valoración"],Review:"Por escrito",Confirmed:true);
+        await Assert.ThrowsAsync<SenorArroz.Domain.Exceptions.BusinessException>(()=>Step(decision));
+        Assert.Equal("waiting",row.State);
+        await Step(decision with {Outcome=outcome});
+        await Step(new(row.Version,"deliver","Recibido",clock.UtcNow,clock.UtcNow.AddDays(2),Confirmed:true));
+        var prior=JsonSerializer.Deserialize<CaseContent>(row.Content)!;
+        Assert.Null(CaseProcedure.Closure(row,prior));
+        clock.UtcNow=clock.UtcNow.AddDays(3);
+        await Step(new(row.Version,"close","Sin recurso",Confirmed:true,Outcome:"otro"));
+        var final=JsonSerializer.Deserialize<CaseContent>(row.Content)!;
+        var last=final.Publications.Last();
+        Assert.Equal("closed",row.State);
+        Assert.Contains(result,CaseProcedure.Closure(row,final));
+        Assert.Equal(outcome,last.Outcome);
+        Assert.NotEqual(last.PrintId(),prior.Publications.Last().PrintId());
+        Assert.Equal(5,db.DisciplinaryDocuments.Count());
+        Assert.Equal(db.DisciplinaryDocuments.Single(d=>d.Id==last.PrintId()).Pdf,
+            Assert.IsType<FileContentResult>(await Api().Pdf(id,default)).FileContents);
+    }
+
+    [Fact]
+    public async Task SuggestionsAreGroundedAndPrivate()
+    {
+        Assert.Equal(122,Regulation.Catalog.Count);
+        Assert.Equal(27,Regulation.Catalog["117.1"].Page);
+        Assert.Equal(37,Regulation.Catalog["124.1"].Page);
+        Assert.Equal(41,Regulation.Catalog["124.37"].Page);
+        Assert.Contains((await Regulation.Review("Llegó 18 minutos después",null,null,null,default)).Items,x=>x.Code=="124.1");
+        Assert.Empty((await Regulation.Review("Permanencia GPS 15 minutos",null,null,null,default)).Items);
+        Assert.DoesNotContain((await Regulation.Review("Llegó tarde 35 minutos",null,null,null,default)).Items,x=>x.Code=="124.1");
+        var provider=new Mock<IAiChatProvider>();
+        string? sent=null;
+        provider.Setup(x=>x.GenerateAsync(It.IsAny<AiChatRequest>(),It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AiChatResponse(null,[],"test",null,null,null,Error:"Sin servicio"));
+        var fallback=await Regulation.Review("Tardanza de 18 minutos",provider.Object,"test","test",default);
+        Assert.Equal("local",fallback.Mode);
+        Assert.Contains(fallback.Items,x=>x.Code=="124.1");
+        provider.Setup(x=>x.GenerateAsync(It.IsAny<AiChatRequest>(),It.IsAny<CancellationToken>()))
+            .Callback<AiChatRequest,CancellationToken>((request,_)=>sent=JsonSerializer.Serialize(request.Messages))
+            .ReturnsAsync(new AiChatResponse("[{\"code\":\"124.28\",\"reason\":\"inexistente\",\"question\":\"x\"}]",[],"test",null,null,null));
+        var result=await Regulation.Review("PruebaZeta llegó tarde 18 minutos, 3000000000",provider.Object,"test","test",default);
+        Assert.Equal("local",result.Mode);
+        Assert.Contains(result.Items,x=>x.Code=="124.1");
+        Assert.DoesNotContain("PruebaZeta",sent);
+        Assert.DoesNotContain("3000000000",sent);
+        provider.Setup(x=>x.GenerateAsync(It.IsAny<AiChatRequest>(),It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AiChatResponse("[{\"code\":\"117.1\",\"reason\":\"Se reporta una tardanza.\",\"question\":\"¿Cambió el horario?\"}]",[],"test",null,null,null));
+        var valid=await Regulation.Review("Tardanza de 18 minutos",provider.Object,"test","test",default);
+        Assert.Equal("ai",valid.Mode);
+        Assert.Equal("117.1",Assert.Single(valid.Items).Code);
+    }
+}

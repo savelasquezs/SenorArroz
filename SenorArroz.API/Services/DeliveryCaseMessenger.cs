@@ -39,6 +39,16 @@ public sealed class DeliveryCaseMessenger(IApplicationDbContext db, IConfigurati
         return (phone, configured == phone || current.Verified == PhoneTag(phone));
     }
 
+    public async Task<(string? Phone, bool Verified)> DisciplineContactAsync(int tenant, int owner, int branch, CancellationToken ct)
+    {
+        var (phone, verified) = await ContactAsync(tenant, owner, branch, ct);
+        if (!verified || phone == null) return (null, false);
+        var local = phone[2..];
+        var shared = await db.Users.AsNoTracking().AnyAsync(o => o.TenantId == tenant && o.Active && o.Id != owner &&
+            (o.Phone ?? "").Replace(" ", "").Replace("-", "").Replace("(", "").Replace(")", "").EndsWith(local), ct);
+        return shared ? (null, false) : (phone, true);
+    }
+
     private async Task<string?> RecipientAsync(DeliveryCaseAccess entry, CancellationToken ct)
     {
         if (entry.PhoneTag == null) return null;
@@ -59,9 +69,12 @@ public sealed class DeliveryCaseMessenger(IApplicationDbContext db, IConfigurati
     public Task<WhatsAppCloudSendResult> SendEnrollmentAsync(int tenant, string phone, string code, CancellationToken ct) =>
         SendTemplateAsync(tenant, phone, code, null, ct);
 
-    private async Task<WhatsAppCloudSendResult> SendTemplateAsync(int tenant, string phone, string? code, Guid? link, CancellationToken ct)
+    public Task<WhatsAppCloudSendResult> SendNoticeAsync(int tenant,string phone,Guid link,CancellationToken ct) =>
+        SendTemplateAsync(tenant,phone,null,link,ct,true);
+
+    private async Task<WhatsAppCloudSendResult> SendTemplateAsync(int tenant, string phone, string? code, Guid? link, CancellationToken ct, bool discipline=false)
     {
-        var template = config[link.HasValue ? "DeliveryCases:LinkTemplate" : "StaffMfa:WhatsAppTemplate"];
+        var template = config[discipline ? $"Discipline:{tenant}:Template" : link.HasValue ? "DeliveryCases:LinkTemplate" : "StaffMfa:WhatsAppTemplate"];
         var branch = config.GetValue<int>("StaffMfa:SenderBranchId");
         var number = config["StaffMfa:SenderNumberId"];
         if (string.IsNullOrWhiteSpace(template) ||
@@ -74,7 +87,7 @@ public sealed class DeliveryCaseMessenger(IApplicationDbContext db, IConfigurati
             return new(false, null, "unverified");
         return link.HasValue
             ? await cloud.SendPrivateLinkAsync(line.PhoneNumberId, line.AccessToken, phone, template,
-                config["DeliveryCases:Language"] ?? "es_CO", link.Value.ToString("D"), ct)
+                config["DeliveryCases:Language"] ?? "es_CO", (discipline ? "d-" : "") + link.Value.ToString("D"), ct)
             : await cloud.SendAuthenticationTemplateMessageAsync(line.PhoneNumberId, line.AccessToken, phone, template,
                 config["StaffMfa:WhatsAppLanguage"] ?? "es_CO", code!, ct);
     }

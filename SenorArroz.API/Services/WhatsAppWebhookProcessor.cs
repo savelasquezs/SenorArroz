@@ -50,6 +50,7 @@ public sealed partial class WhatsAppWebhookProcessor
     private readonly bool _externalProcessing;
     private readonly WhatsAppCloudOptions _cloudOptions;
     private readonly IAiApiKeyProvider? _aiKeys;
+    private readonly IConfiguration? _disciplineSettings;
 
     public WhatsAppWebhookProcessor(
         IApplicationDbContext db,
@@ -74,10 +75,11 @@ public sealed partial class WhatsAppWebhookProcessor
         IOrderNotificationService? orderNotifications = null,
         IMapper? orderMapper = null,
         IOrderRepository? orderRepository = null,
-        IAiApiKeyProvider? aiKeys = null)
+        IAiApiKeyProvider? aiKeys = null, IConfiguration? disciplineSettings = null)
     {
         _db = db;
         _aiKeys = aiKeys;
+        _disciplineSettings=disciplineSettings;
         _clock = clock;
         _whatsAppCloudClient = whatsAppCloudClient;
         _whatsAppNotificationService = whatsAppNotificationService;
@@ -772,6 +774,24 @@ public sealed partial class WhatsAppWebhookProcessor
                         webhookEvent.EventType = "status";
                         webhookEvent.WhatsAppMessageId ??= messageId;
                         await _db.SaveChangesAsync(cancellationToken);
+                    }
+                    else if (_disciplineSettings!=null && DisciplinaryDispatcher.Active(_disciplineSettings,TenantId)
+                        && phoneNumberId==_disciplineSettings["StaffMfa:SenderNumberId"] && !string.IsNullOrWhiteSpace(messageId))
+                    {
+                        var notice=await _db.DisciplinaryNotices.FirstOrDefaultAsync(n=>n.TenantId==TenantId &&
+                            n.MessageId==messageId && n.RevokedAt==null,cancellationToken);
+                        if(notice!=null)
+                        {
+                            if(notice.Status!="delivered")
+                            {
+                                notice.Status=status==WhatsAppMessageStatus.Failed?"failed":"delivered";
+                                notice.Revision=Guid.NewGuid();
+                            }
+                            processed=true;
+                            webhookEvent.EventType="status";
+                            webhookEvent.WhatsAppMessageId??=messageId;
+                            await _db.SaveChangesAsync(cancellationToken);
+                        }
                     }
                 }
                 continue;

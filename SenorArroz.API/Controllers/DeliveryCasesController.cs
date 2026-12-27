@@ -15,13 +15,19 @@ namespace SenorArroz.API.Controllers;
 [ApiController, Route("api/delivery-cases"), Authorize(Roles = "Deliveryman")]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public sealed class DeliveryCasesController(IApplicationDbContext db, ICurrentUser user, ITenantExecutionContext execution,
-    IClock clock, DeliveryCaseMessenger messenger, IDataProtectionProvider protection) : ControllerBase
+    IClock clock, DeliveryCaseMessenger messenger, IDataProtectionProvider protection, IConfiguration? disciplineConfig = null) : ControllerBase
 {
     private IQueryable<DeliveryCaseAccess> Mine => db.DeliveryCaseAccesses.Where(x =>
         x.DeliverymanId == user.Id && x.BranchId == user.BranchId && x.RevokedAt == null &&
         x.Incident.DeliverymanId == user.Id && x.Incident.BranchId == user.BranchId &&
         x.Incident.ReviewStatus == DeliveryIncidentReviewStatus.ReferredToDisciplinaryProcess &&
         x.Incident.ClassificationReason != DeliveryTrackingEvidencePolicy.RetractedStay);
+
+    private bool IncludesDiscipline => disciplineConfig!=null && DisciplinaryDispatcher.Active(disciplineConfig,user.TenantId) &&
+        ControllerContext.HttpContext?.Request.Query["includeDiscipline"].ToString()=="true";
+    private IQueryable<DisciplinaryNotice> PrivateNotices(DateTime now) => db.DisciplinaryNotices.Where(x=>
+        x.UserId==user.Id && x.RevokedAt==null && x.ExpiresAt>now && (x.Status=="accepted"||x.Status=="delivered") &&
+        db.DisciplinaryCases.Any(c=>c.Id==x.CaseId && c.UserId==user.Id && c.BranchId==user.BranchId));
 
     [HttpGet("summary")]
     public async Task<IActionResult> Summary(CancellationToken ct)
@@ -30,6 +36,7 @@ public sealed class DeliveryCasesController(IApplicationDbContext db, ICurrentUs
         var unread = await Mine.Where(x => x.ReadAt == null && x.ExpiresAt > now).Select(x => 1)
             .Concat(db.EmployeeLeaveRequests.Where(x => x.UserId == user.Id && x.Version > x.LastReadVersion)
                 .Select(x => 1)).CountAsync(ct);
+        if(IncludesDiscipline)unread+=await PrivateNotices(now).CountAsync(n=>n.AccessedAt==null,ct);
         return Ok(new { unread });
     }
 
@@ -44,6 +51,8 @@ public sealed class DeliveryCasesController(IApplicationDbContext db, ICurrentUs
         var leaves = db.EmployeeLeaveRequests.Where(x => x.UserId == user.Id && (x.Version > 1 || x.Version > x.LastReadVersion))
             .Select(x => new { id = x.PublicId, kind = "leave", at = x.UpdatedAt, unread = x.Version > x.LastReadVersion,
                 status = x.Status, support = x.SupportStatus, expires = (DateTime?)null });
+        if(IncludesDiscipline)cases=cases.Concat(PrivateNotices(now).Select(n=>new {id=n.Id,kind="discipline",at=n.CreatedAt,
+            unread=n.AccessedAt==null,status="published",support="",expires=(DateTime?)n.ExpiresAt}));
         var rows = await cases.Concat(leaves).OrderByDescending(x => x.at).ThenBy(x => x.id)
             .Skip((page - 1) * 20).Take(21).ToListAsync(ct);
         var contact = user.TenantId > 0 && page == 1
