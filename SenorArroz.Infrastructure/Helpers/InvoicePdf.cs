@@ -313,7 +313,8 @@ public static class InvoicePdf
 
     private sealed class EmbeddedFonts : IFontResolver
     {
-        public FontResolverInfo ResolveTypeface(string familyName, bool bold, bool italic) => new(bold ? "VeraBd" : "Vera");
+        public FontResolverInfo ResolveTypeface(string familyName, bool bold, bool italic) =>
+            new(familyName.Equals("Vera Serif", StringComparison.OrdinalIgnoreCase) ? "VeraSe" : bold ? "VeraBd" : "Vera");
         public byte[] GetFont(string faceName)
         {
             using var stream = typeof(InvoicePdf).Assembly.GetManifestResourceStream($"SenorArroz.Infrastructure.Assets.Fonts.{faceName}.ttf")!;

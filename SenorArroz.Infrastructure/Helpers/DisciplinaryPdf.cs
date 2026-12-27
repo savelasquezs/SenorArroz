@@ -1,3 +1,4 @@
+using System.Globalization;
 using PdfSharp.Drawing;
 using PdfSharp.Pdf;
 using SenorArroz.Application.Features.Discipline;
@@ -7,107 +8,287 @@ namespace SenorArroz.Infrastructure.Helpers;
 
 public static class DisciplinaryPdf
 {
+    private const double Left = 45, Width = 522, Right = Left + Width, Bottom = 711;
+    private static readonly CultureInfo Spanish = CultureInfo.GetCultureInfo("es-CO");
+
     public static byte[] Render(DisciplinaryCase row, CaseContent data, CasePublication? issued = null)
     {
         InvoicePdf.EnsureFonts();
         using var doc = new PdfDocument();
-        var regular = new XFont("InvoiceVera", 10);
-        var bold = new XFont("InvoiceVera", 10, XFontStyleEx.Bold);
-        var title = new XFont("InvoiceVera", 17, XFontStyleEx.Bold);
-        var green = new XSolidBrush(XColor.FromArgb(0, 90, 72));
-        XGraphics gfx = null!;
+        using var stream = typeof(DisciplinaryPdf).Assembly.GetManifestResourceStream("SenorArroz.Infrastructure.Assets.SenorArroz.png")!;
+        using var logo = XImage.FromStream(stream);
+        var title = issued?.Kind switch
+        {
+            "approve" => "Apertura de proceso disciplinario",
+            "receipt" => "Constancia de entrega",
+            "deadline" => "Plazo de respuesta",
+            "verbal" => "Acta de descargos verbales",
+            "response" => "Acuse de descargos",
+            "decide" => "Decisión motivada",
+            "appeal" => "Acuse de impugnación",
+            "resolve" => "Resolución de impugnación",
+            "requestVerbal" => "Solicitud de diligencia verbal",
+            _ => "Reporte de novedad"
+        };
+        doc.Info.Title = title;
+        doc.Info.Author = "El Señor Arroz";
+        var date = (issued?.At ?? row.UpdatedAt).AddHours(-5);
+        var version = issued?.Version ?? row.Version;
+        var reference = row.Id.ToString("N")[..8].ToUpperInvariant();
+        var ink = new XSolidBrush(XColor.FromArgb(24, 42, 54));
+        var muted = new XSolidBrush(XColor.FromArgb(74, 96, 109));
+        var green = new XSolidBrush(XColor.FromArgb(0, 94, 73));
+        var tint = new XSolidBrush(XColor.FromArgb(236, 246, 242));
+        var amber = new XSolidBrush(XColor.FromArgb(168, 66, 8));
+        var separator = new XPen(XColor.FromArgb(190, 209, 207), .7);
+        var heading = new XFont("Vera Serif", 21);
+        var brand = new XFont("InvoiceVera", 13, XFontStyleEx.Bold);
+        var bold = new XFont("InvoiceVera", 10.7, XFontStyleEx.Bold);
+        var body = new XFont("InvoiceVera", 10.3);
+        var label = new XFont("InvoiceVera", 9.3, XFontStyleEx.Bold);
+        var small = new XFont("InvoiceVera", 9.2);
+        var footer = new XFont("InvoiceVera", 8.1);
+        XGraphics g = null!;
         double y = 0;
-        string heading = issued==null ? "Borrador privado · Sin comunicar" :
-            $"Documento privado · {issued.At.AddHours(-5):dd/MM/yyyy HH:mm} · Colombia";
+
+        void RightText(string text, XFont font, XBrush brush, double baseline) =>
+            g.DrawString(text, font, brush, Right - g.MeasureString(text, font).Width, baseline);
+
+        List<string> Wrap(string text, XFont font, double width)
+        {
+            var lines = new List<string>();
+            foreach (var paragraph in text.ReplaceLineEndings("\n").Split('\n', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var line = "";
+                foreach (var word in paragraph.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var candidate = line.Length == 0 ? word : line + " " + word;
+                    if (g.MeasureString(candidate, font).Width <= width)
+                    {
+                        line = candidate;
+                        continue;
+                    }
+                    if (line.Length != 0) lines.Add(line);
+                    line = word;
+                    if (g.MeasureString(word, font).Width <= width) continue;
+                    line = "";
+                    foreach (var rune in word.EnumerateRunes())
+                    {
+                        if (g.MeasureString(line + rune, font).Width > width)
+                        {
+                            lines.Add(line);
+                            line = "";
+                        }
+                        line += rune;
+                    }
+                }
+                if (line.Length != 0) lines.Add(line);
+            }
+            return lines;
+        }
+
         void Page()
         {
-            gfx?.Dispose();
+            g?.Dispose();
             var page = doc.AddPage();
             page.Width = XUnit.FromPoint(612);
             page.Height = XUnit.FromPoint(792);
-            gfx = XGraphics.FromPdfPage(page);
-            gfx.DrawString(heading, bold, green, 43, 43);
-            gfx.DrawString($"Exp. {row.Id:N}  ·  v{issued?.Version??row.Version}  ·  Pág. {doc.PageCount}", regular, XBrushes.DimGray, 43, 758);
-            gfx.DrawLine(new XPen(green.Color), 43, 53, 569, 53);
-            y = 77;
-        }
-        void Write(string text, XFont? face = null)
-        {
-            var font = face ?? regular;
-            void Line(string value)
+            g = XGraphics.FromPdfPage(page);
+            g.DrawImage(logo, Left - 9, 17, 61, 61);
+            g.DrawString("El Señor Arroz", brand, ink, Left + 54, 43);
+            var branch = Wrap(data.Branch, small, 230);
+            for (int i = 0; i < branch.Count; i++) g.DrawString(branch[i], small, muted, Left + 54, 60 + 12 * i);
+            RightText(issued == null ? "Borrador privado · Sin comunicar" : "Comunicación privada",
+                label, issued == null ? amber : green, 42);
+            RightText($"Expediente {reference}   /   Versión {version}", small, muted, 60);
+            y = 80 + Math.Max(0, branch.Count - 1) * 12;
+            g.DrawLine(separator, Left, y, Right, y);
+            if (doc.PageCount > 1)
             {
-                if (y > 722) Page();
-                gfx.DrawString(value, font, font == regular ? XBrushes.Black : green, 43, y);
-                y += font.Size + 4;
+                g.DrawString(title, bold, ink, Left, y + 22);
+                RightText("Continuación", small, muted, y + 22);
+                y += 40;
+                return;
             }
-            var line = "";
-            foreach (var word in text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+            g.DrawString(title, heading, ink, Left, y + 37);
+            y += 63;
+            RightText(date.ToString("d 'de' MMMM 'de' yyyy", Spanish), body, muted, y);
+            foreach (var line in Wrap("Para " + row.Employee, bold, 330))
             {
-                if (gfx.MeasureString(line + word, font).Width > 520 && line.Length > 0)
+                g.DrawString(line, bold, ink, Left, y);
+                y += 16;
+            }
+            g.DrawLine(separator, Left, y, Right, y);
+            y += 17;
+        }
+
+        void Keep(double height)
+        {
+            if (y + height > Bottom) Page();
+        }
+
+        void Section(string text)
+        {
+            Keep(70);
+            y += 13;
+            g.DrawString(text, bold, green, Left, y + 11);
+            y += 21;
+        }
+
+        void Paragraph(string? text, double inset = 0, bool secondary = false, double reserve = 0)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return;
+            var font = secondary ? small : body;
+            var step = secondary ? 14 : 16.5;
+            var lines = Wrap(text, font, Width - inset);
+            for (int i = 0; i < lines.Count; i++)
+            {
+                var remaining = lines.Count - i;
+                Keep(remaining <= 2 ? step * remaining + reserve : step);
+                g.DrawString(lines[i], font, secondary ? muted : ink, Left + inset, y + font.Size);
+                y += step;
+            }
+            y += 3;
+        }
+
+        void Highlight(string caption, string text, double reserve = 0)
+        {
+            var lines = Wrap(text, body, Width - 32);
+            for (int first = 0; first < lines.Count;)
+            {
+                var total = 46 + (lines.Count - first) * 16;
+                if (total + reserve < 560) Keep(16 + total + reserve);
+                else Keep(110);
+                y += 16;
+                int count = Math.Min(lines.Count - first, (int)((Bottom - y - 46) / 16));
+                if (lines.Count - first - count == 1 && count > 1) count--;
+                var height = 46 + count * 16;
+                g.DrawRoundedRectangle(tint, Left, y, Width, height, 12, 12);
+                g.DrawString(caption, bold, green, Left + 16, y + 22);
+                for (var i = 0; i < count; i++)
+                    g.DrawString(lines[first + i], body, ink, Left + 16, y + 41 + i * 16);
+                y += height;
+                first += count;
+            }
+        }
+
+        Page();
+        if (issued?.Kind == "approve")
+            Paragraph("Abrimos una investigación sobre los hechos descritos a continuación. La valoración es provisional. Antes de decidir, escucharemos su versión y revisaremos las pruebas.");
+        if (issued?.Kind is "decide" or "resolve") Highlight("Resultado", issued.Text);
+        if (issued == null || issued.Kind is "approve" or "decide")
+        {
+            for (int i = 0; i < data.Facts.Count; i++)
+            {
+                var fact = data.Facts[i];
+                var day = fact.Day?.ToString("d 'de' MMMM 'de' yyyy", Spanish) ?? "Fecha por confirmar";
+                var subject = data.Facts.Count > 1 ? $"Hecho {i + 1}" : issued?.Kind == "decide" ? "Hecho revisado" : "Hecho que se revisa";
+                Section($"{subject}   ·   {day}");
+                Paragraph(string.IsNullOrWhiteSpace(fact.Story) ? "Relato pendiente" : fact.Story);
+                if (issued?.Kind == "decide")
                 {
-                    Line(line);
-                    line = "";
-                }
-                if (gfx.MeasureString(word, font).Width <= 520)
-                {
-                    line += word + " ";
+                    Paragraph("Fundamento en el RIT · " + string.Join(", ", fact.Articles.Select(c => "Art. " + c)), secondary: true);
+                    Section("Valoración de las pruebas y los descargos");
+                    Paragraph(issued.Findings[i]);
                     continue;
                 }
-                foreach (var c in word)
+                Paragraph(fact.Observation, secondary: true);
+                if (fact.Articles.Length > 0)
                 {
-                    if (gfx.MeasureString(line + c, font).Width > 520) { Line(line); line = ""; }
-                    line += c;
+                    Keep(82);
+                    Section("Posible falta y fundamento en el reglamento");
+                    foreach (var code in fact.Articles)
+                    {
+                        var rule = Regulation.Catalog[code];
+                        Keep(37);
+                        g.DrawString($"Art. {code}", label, ink, Left, y + 10);
+                        g.DrawString($"Pág. {rule.Page}", small, muted, Left, y + 24);
+                        var start = y;
+                        Paragraph(rule.Text.TrimEnd().TrimEnd('.') + ".", 81);
+                        y = Math.Max(start + 32, y) + 3;
+                    }
                 }
-                line += " ";
+                var files = data.Files.Where(x => x.FactId == fact.Id).Select(x => x.Name).ToList();
+                if (fact.IncidentId.HasValue) files.Add($"Tramo de seguimiento {fact.IncidentId}");
+                if (files.Count == 0) continue;
+                Section(issued == null ? "Soportes del reporte" : "Pruebas que acompañan esta comunicación");
+                for (int j = 0; j < files.Count; j++)
+                {
+                    Keep(34);
+                    g.DrawString($"{j + 1}.", label, ink, Left, y + 10);
+                    Paragraph(files[j], 21);
+                }
             }
-            if (line.Length > 0) Line(line);
-            y += 4;
         }
-        Page();
-        Write(issued?.Kind switch {
-            "receipt"=>"Constancia de entrega","deadline"=>"Plazo de respuesta","approve"=>"Apertura de proceso disciplinario","verbal"=>"Acta de descargos verbales",
-            "response"=>"Acuse de descargos","decide"=>"Decisión motivada","appeal"=>"Acuse de impugnación",
-            "resolve"=>"Resolución de impugnación","requestVerbal"=>"Solicitud de diligencia verbal",
-            _=>"Reporte de novedad"},title);
-        Write($"{data.Employer} · {data.Branch}");
-        Write($"Para {row.Employee} · RIT {data.Regulation}",bold);
-        int n = 0;
-        if (issued?.Kind=="approve") Write("Se abre una investigación sobre los hechos siguientes. La calificación es provisional y usted puede controvertirla.");
-        if (issued==null || issued.Kind is "approve" or "decide")
-        foreach (var fact in data.Facts)
+
+        switch (issued?.Kind)
         {
-            Write($"Hecho {++n} · {fact.Day?.ToString("dd/MM/yyyy") ?? "Fecha por confirmar"}",bold);
-            Write(string.IsNullOrWhiteSpace(fact.Story) ? "Relato pendiente" : fact.Story);
-            if (issued?.Kind=="decide")
-            {
-                Write("Fundamento · " + string.Join(", ",fact.Articles.Select(code=>"Art. "+code)));
-                Write("Valoración de la prueba y de los descargos",bold);
-                Write(issued.Findings[n-1]);
-                continue;
-            }
-            if (!string.IsNullOrWhiteSpace(fact.Observation)) Write(fact.Observation);
-            foreach (var code in fact.Articles) Write($"Art. {code} (p. {Regulation.Catalog[code].Page}). {Regulation.Catalog[code].Text}");
-            var files = data.Files.Where(x=>x.FactId==fact.Id).Select(x=>x.Name).ToList();
-            if (fact.IncidentId.HasValue) files.Add($"Tramo de seguimiento {fact.IncidentId}");
-            if (files.Count>0) Write("Anexos · " + string.Join(", ",files));
+            case null:
+                Highlight("Borrador pendiente de revisión", "Este reporte no implica una sanción ni inicia plazos.");
+                break;
+            case "approve":
+                Paragraph(issued.Text);
+                Highlight("Cómo presentar sus descargos",
+                    "Dispone de al menos cinco días hábiles desde la entrega completa. Consulte el plazo en la constancia. Puede responder, controvertir pruebas y aportar soportes en la sede o en Mi caso, si está habilitado. Puede pedir una diligencia verbal con acta.", 104);
+                y += 15;
+                Paragraph("Si falta un anexo, avise a la administración de la sede. Puede solicitar ajustes de accesibilidad y acompañamiento sindical cuando corresponda.", secondary: true, reserve: 49);
+                break;
+            case "decide":
+                Highlight("Cómo impugnar la decisión", issued.Review!, 52);
+                break;
+            case "resolve":
+                break;
+            case "receipt":
+            case "deadline":
+                Highlight(issued.Kind == "receipt" ? "Entrega y plazo" : "Plazo para responder", issued.Text, 52);
+                break;
+            default:
+                Section(issued.Kind switch
+                {
+                    "requestVerbal" => "Solicitud recibida",
+                    "verbal" => "Transcripción de la diligencia",
+                    "appeal" => "Motivos de la impugnación",
+                    _ => "Versión del trabajador"
+                });
+                Paragraph(issued.Text, reserve: 49);
+                if (issued.Kind is "response" or "appeal" or "verbal" && data.Responses.Count > 0)
+                {
+                    Section("Soportes recibidos");
+                    foreach (var item in data.Responses) Paragraph(item.Name, reserve: 49);
+                }
+                break;
         }
-        if(issued==null) Write("Pendiente de valoración. Este borrador no implica una sanción ni inicia plazos.");
-        else
+
+        if (!string.IsNullOrWhiteSpace(issued?.Signer))
         {
-            if(issued.Kind=="approve")
+            var signature = Wrap(issued.Signer, label, Width);
+            Keep(23 + signature.Count * 14);
+            y += 23;
+            foreach (var line in signature)
             {
-                Write("Cómo presentar sus descargos",bold);
-                Write("Puede controvertir las pruebas, aportar soportes o pedir una diligencia verbal con acta en la administración de la sede o en Mi caso si está habilitado. Dispone de al menos cinco días hábiles desde la entrega completa. Verifique la fecha final en la constancia de entrega. Si falta un anexo, avise a la sede. Puede pedir ajustes de accesibilidad y acompañamiento sindical cuando corresponda.");
+                g.DrawString(line, label, ink, Left, y + 10);
+                y += 14;
             }
-            Write(issued.Text);
-            if(issued.Kind=="decide") { Write("Impugnación",bold); Write(issued.Review!); }
-            if(issued.Kind is "response" or "appeal" or "verbal")
-                foreach(var item in data.Responses)Write("Soporte recibido · "+item.Name);
-            Write(issued.Signer,bold);
         }
-        gfx.Dispose();
+        var identity = Wrap($"{data.Employer} / RIT {data.Regulation}", footer, Width - 90);
+        if (identity.Count > 2)
+        {
+            Paragraph(data.Employer, secondary: true);
+            identity = [$"Reglamento Interno de Trabajo   /   {data.Regulation}"];
+        }
+        g.Dispose();
+        for (int i = 0; i < doc.PageCount; i++)
+        {
+            using var page = XGraphics.FromPdfPage(doc.Pages[i], XGraphicsPdfPageOptions.Append);
+            page.DrawLine(separator, Left, 731, Right, 731);
+            for (int line = 0; line < identity.Count; line++)
+                page.DrawString(identity[line], footer, muted, Left, 749 + 11 * line);
+            page.DrawString($"Exp. {row.Id:N}   ·   {date:dd/MM/yyyy HH:mm} (Colombia)", footer, muted, Left, 752 + 11 * identity.Count);
+            var number = $"Página {i + 1} de {doc.PageCount}";
+            page.DrawString(number, label, muted, Right - page.MeasureString(number, label).Width, 749);
+        }
         using var output = new MemoryStream();
-        doc.Save(output,false);
+        doc.Save(output, false);
         return output.ToArray();
     }
 }

@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Moq;
+using PdfSharp.Pdf.IO;
 using SenorArroz.API.Controllers;
 using SenorArroz.Application.Common.Interfaces;
 using SenorArroz.Application.Common.Models;
@@ -94,6 +95,12 @@ public sealed class DisciplinaryCaseTests : IDisposable
         Assert.IsType<ForbidResult>(await Api(8).Advance(id,new(row.Version,"approve"),default));
         await Apply("approve");
         var frozen=(await db.DisciplinaryDocuments.SingleAsync()).Pdf.ToArray();
+        using (var pdf=PdfReader.Open(new MemoryStream(frozen),PdfDocumentOpenMode.Import))
+        {
+            Assert.Equal(1,pdf.PageCount);
+            var resources=pdf.Pages[0].Elements.GetDictionary("/Resources");
+            Assert.NotNull(resources?.Elements.GetDictionary("/XObject"));
+        }
         Assert.Empty(db.DeliveryCaseAccesses);
         Assert.Equal("approved",row.State);
         await Fails("decide");
