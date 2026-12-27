@@ -136,6 +136,7 @@ namespace SenorArroz.Infrastructure.Data
 
         public virtual DbSet<DeliveryStay> DeliveryStays { get; set; }
 
+        public virtual DbSet<DisciplinaryDocument> DisciplinaryDocuments { get; set; }
         public virtual DbSet<DisciplinaryCase> DisciplinaryCases { get; set; }
         public virtual DbSet<DisciplinarySource> DisciplinarySources { get; set; }
         public virtual DbSet<DeliveryCaseAccess> DeliveryCaseAccesses { get; set; }
@@ -379,6 +380,16 @@ namespace SenorArroz.Infrastructure.Data
                 b.Property(x => x.Version).HasColumnName("version").IsConcurrencyToken();
                 b.Property(x => x.UpdatedAt).HasColumnName("updated_at");
                 b.Property(x => x.Content).HasColumnName("content").HasColumnType("jsonb");
+            });
+            modelBuilder.Entity<DisciplinaryDocument>(b =>
+            {
+                b.ToTable("disciplinary_document");
+                b.HasKey(x => x.Id);
+                b.Property(x => x.Id).HasColumnName("id");
+                b.Property(x => x.CaseId).HasColumnName("case_id");
+                b.Property(x => x.Pdf).HasColumnName("pdf");
+                b.HasOne<DisciplinaryCase>().WithMany().HasForeignKey(x => new { x.TenantId,x.CaseId })
+                    .HasPrincipalKey(x => new { x.TenantId,x.Id }).OnDelete(DeleteBehavior.Restrict);
             });
             modelBuilder.Entity<DisciplinarySource>(b =>
             {

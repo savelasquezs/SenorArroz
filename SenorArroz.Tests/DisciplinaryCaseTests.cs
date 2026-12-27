@@ -74,6 +74,55 @@ public sealed class DisciplinaryCaseTests : IDisposable
     }
 
     [Fact]
+    public async Task FullHearingWithAppealAndFrozenRecords()
+    {
+        var draft=fact with {IncidentId=1};
+        await Api().Save(id,new(0,2,1,[draft]),default);
+        var row=await db.DisciplinaryCases.SingleAsync();
+        async Task Apply(string action,string text="Registro de prueba",DateTime? at=null,DateTime? until=null)
+        {
+            var input=new CaseStep(row.Version,action,text,at,until,["Respuesta y pruebas valoradas"],"Por escrito ante el representante",true);
+            Assert.IsType<OkObjectResult>(await Api().Advance(id,input,default));
+        }
+        Task Fails(string action)=>Assert.ThrowsAsync<SenorArroz.Domain.Exceptions.BusinessException>(()=>Apply(action));
+        Assert.IsType<ForbidResult>(await Api(8).Advance(id,new(row.Version,"approve"),default));
+        await Apply("approve");
+        var frozen=(await db.DisciplinaryDocuments.SingleAsync()).Pdf.ToArray();
+        Assert.Empty(db.DeliveryCaseAccesses);
+        Assert.Equal("approved",row.State);
+        await Fails("decide");
+        await Assert.ThrowsAsync<SenorArroz.Domain.Exceptions.BusinessException>(()=>Apply("deliver",at:clock.UtcNow,until:clock.UtcNow.AddDays(3)));
+        await Apply("deliver",at:clock.UtcNow);
+        await Fails("decide");
+        await Apply("deadline",until:clock.UtcNow.AddDays(9));
+        await Apply("requestVerbal");
+        await Apply("response");
+        await Fails("decide");
+        clock.UtcNow=clock.UtcNow.AddDays(10);
+        await Fails("decide");
+        await Apply("verbal");
+        await Apply("decide");
+        await Apply("deliver",at:clock.UtcNow,until:clock.UtcNow.AddDays(3));
+        await Apply("appeal");
+        clock.UtcNow=clock.UtcNow.AddDays(4);
+        await Fails("close");
+        await Apply("resolve");
+        await Apply("deliver",at:clock.UtcNow);
+        Assert.Equal("closed",row.State);
+        Assert.Contains(db.DisciplinaryDocuments,x=>x.Pdf.SequenceEqual(frozen));
+    }
+
+    [Fact]
+    public async Task RetractedGpsCannotBeIssued()
+    {
+        await Api().Save(id,new(0,2,1,[fact with {IncidentId=1}]),default);
+        (await db.DeliveryTrackingIncidents.FirstAsync()).ClassificationReason="recomputed_insufficient_evidence";
+        await db.SaveChangesAsync();
+        Assert.IsType<ConflictObjectResult>(await Api().Advance(id,new(1,"approve",Confirmed:true),default));
+        Assert.Empty(db.DisciplinaryDocuments);
+    }
+
+    [Fact]
     public async Task SuggestionsAreGroundedAndPrivate()
     {
         Assert.Equal(122,Regulation.Catalog.Count);

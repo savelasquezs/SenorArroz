@@ -29,7 +29,8 @@ public sealed partial class DisciplinaryCasesController(IApplicationDbContext db
     private static object FileInfo(CaseAttachment x) => new { x.Id,x.FactId,x.Name,x.Size,x.Mime,x.At };
     private object Display(DisciplinaryCase row,CaseContent data) => new {
         row.Id,row.State,row.Version,row.Employee,row.UserId,row.BranchId,row.UpdatedAt,
-        data.Branch,data.Employer,data.Facts,data.Regulation,data.History, files=data.Files.Select(FileInfo)
+        data.Branch,data.Employer,data.Facts,data.Regulation,data.History, files=data.Files.Select(FileInfo),
+        data.Deadline,data.ReviewUntil,data.Publications,responses=data.Responses.Select(FileInfo)
     };
     private async Task<DisciplinaryCase?> Find(Guid id,CancellationToken ct)
     {
@@ -192,7 +193,7 @@ public sealed partial class DisciplinaryCasesController(IApplicationDbContext db
     {
         var row=await Find(id,ct);
         if(row==null) return NotFound();
-        if(row.State!="draft"||row.Version!=version)return ConflictVersion();
+        if(row.State is not ("draft" or "amending")||row.Version!=version)return ConflictVersion();
         var data=Read(row);
         if(!data.Facts.Any(x=>x.Id==factId)||data.Files.Count(x=>x.FactId==factId)>=EmployeeLeaveFiles.MaxFiles)return BadRequest();
         var item=await StoreFile(row.Id,factId,file,user.Id,ct);
@@ -234,7 +235,8 @@ public sealed partial class DisciplinaryCasesController(IApplicationDbContext db
     {
         var row=await Find(id,ct);
         if(row==null)return NotFound();
-        var file=Read(row).Files.Find(x=>x.Id==fileId);
+        var data=Read(row);
+        var file=data.Files.Concat(data.Responses).FirstOrDefault(x=>x.Id==fileId);
         return file==null?NotFound():File(await VerifiedBytes(file,ct),file.Mime,file.Name);
     }
 
@@ -257,6 +259,10 @@ public sealed partial class DisciplinaryCasesController(IApplicationDbContext db
     public async Task<IActionResult> Pdf(Guid id,CancellationToken ct)
     {
         var row=await Find(id,ct);
-        return row==null?NotFound():File(DisciplinaryPdf.Render(row,Read(row)),"application/pdf","expediente.pdf");
+        if(row==null)return NotFound();
+        var data=Read(row);
+        if(row.State is not ("draft" or "amending") && data.Publications.Count>0)
+            return await Document(id,data.Publications[^1].Id,ct);
+        return File(DisciplinaryPdf.Render(row,data),"application/pdf","expediente.pdf");
     }
 }

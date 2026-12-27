@@ -108,6 +108,7 @@ namespace SenorArroz.Application.Common.Interfaces
 
         DbSet<DeliveryStay> DeliveryStays { get; set; }
 
+        DbSet<DisciplinaryDocument> DisciplinaryDocuments { get; set; }
         DbSet<DisciplinaryCase> DisciplinaryCases { get; set; }
         DbSet<DisciplinarySource> DisciplinarySources { get; set; }
         DbSet<DeliveryCaseAccess> DeliveryCaseAccesses { get; set; }
