@@ -112,7 +112,7 @@ Versión inicial: 2026-10-12. [Inventario y normas](README.md) · [Plantilla de 
 | M23-F02 | Configuración de aplicaciones | Pendiente | — | — | — | — |
 | M23-F03 | Consulta de saldos y movimientos | Pendiente | — | — | — | — |
 | M24-F01 | Registrar y editar pago bancario | Pendiente | — | — | — | — |
-| M24-F02 | Verificar/desverificar transferencias | Pendiente | — | — | — | — |
+| M24-F02 | Verificar/desverificar transferencias | Bloqueado | 2026-12-26 | [Informe](reviews/2026-12-26-M24-F02.md) | [Vue #160](https://github.com/savelasquezs/senorArrozFront/pull/160) | Borrador: exclusión de verificaciones simultáneas en detalle bancario; 2 casos Vitest añadidos, CI pendiente y staging sin validar. Sin migración. |
 | M24-F03 | Pagos apps y liquidaciones | Pendiente | — | — | — | — |
 | M24-F04 | Efectivo en tienda | Pendiente | — | — | — | — |
 | M24-F05 | Concurrencia y consistencia contable | Pendiente | — | — | — | — |
