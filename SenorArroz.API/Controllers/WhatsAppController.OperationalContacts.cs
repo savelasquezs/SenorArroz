@@ -18,6 +18,7 @@ public partial class WhatsAppController
         bool suppliersOnly, DateTime now, DateTime day, CancellationToken ct)
     {
         var tenantId = TenantId;
+        int? scopeBranch = null;
         int[] deliverymanIds = [];
         List<string> candidates;
         if (suppliersOnly)
@@ -28,6 +29,7 @@ public partial class WhatsAppController
         else
         {
             var branch = _branchContext.RequireBranch();
+            scopeBranch = branch;
             var end = ColombiaTimeHelper.GetColombiaStartOfTomorrowUtcFromUtc(now);
             if (_db.Database.IsRelational())
             {
@@ -52,7 +54,6 @@ public partial class WhatsAppController
                     .Select(o => o.DeliveryManId!.Value).Distinct().ToArray();
             }
 
-            if (deliverymanIds.Length == 0) return [];
             candidates = await _db.Users.AsNoTracking().Where(u => u.TenantId == tenantId && deliverymanIds.Contains(u.Id))
                 .Select(u => u.Phone).ToListAsync(ct);
             candidates.AddRange(await _db.DeliveryWorkPhones.AsNoTracking().Where(p => p.TenantId == tenantId)
@@ -62,7 +63,8 @@ public partial class WhatsAppController
         var numbers = candidates.Select(WhatsAppOperationalContacts.Normalize).OfType<string>().Distinct().ToArray();
         var resolved = await WhatsAppOperationalContacts.ResolveAsync(_db, tenantId, numbers, now, ct);
         return resolved.Where(x => suppliersOnly ? x.Value.Kind == WhatsAppOperationalContacts.Supplier
-                : x.Value.Kind == WhatsAppOperationalContacts.Deliveryman && deliverymanIds.Contains(x.Value.Id))
+                : x.Value.Kind == WhatsAppOperationalContacts.Deliveryman && (deliverymanIds.Contains(x.Value.Id)
+                    || (x.Value.DeviceInstallationId is not null && x.Value.BranchId == scopeBranch)))
             .ToDictionary(x => x.Key, x => x.Value);
     }
 

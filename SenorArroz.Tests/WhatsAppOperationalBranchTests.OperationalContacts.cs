@@ -63,6 +63,11 @@ public sealed partial class WhatsAppOperationalBranchTests
         now = day.AddDays(1);
         Assert.IsType<BadRequestObjectResult>((await controller.GetConversationPage(new()
         { DeliverymenAssignedToday = true, Limit = 1, Cursor = first.NextCursor }, default)).Result);
+        now = day.AddDays(2);
+        db.Add(Chat(37, "573010000051"));
+        db.DeliveryWorkPhones.Add(new DeliveryWorkPhone { BranchId = 1, Phone = "573010000051", DeviceInstallationId = "nuevo" });
+        await db.SaveChangesAsync();
+        Assert.Equal(37, Assert.Single((await Read(new() { DeliverymenAssignedToday = true })).Items).Id);
         now = day.AddHours(4);
 
         var reassigned = await db.Orders.SingleAsync(x => x.Id == 60);
@@ -70,7 +75,7 @@ public sealed partial class WhatsAppOperationalBranchTests
         reassigned.DeliveryManId = 21;
         reassigned.TouchDeliveryManAssignedAtUtc(now);
         await db.SaveChangesAsync();
-        Assert.Equal(new[] { 31, 36 }, (await Read(new() { DeliverymenAssignedToday = true })).Items.Select(x => x.Id).Order());
+        Assert.Equal(new[] { 31, 36, 37 }, (await Read(new() { DeliverymenAssignedToday = true })).Items.Select(x => x.Id).Order());
 
         async Task<WhatsAppConversationPageDto> Read(WhatsAppConversationSearchDto request) =>
             Assert.IsType<ApiResponse<WhatsAppConversationPageDto>>(
@@ -280,6 +285,10 @@ public sealed partial class WhatsAppOperationalBranchTests
         Assert.Equal(new WhatsAppOperationalContactDto("deliveryman", "Ana", true, 20), dtos[1].OperationalContact);
         Assert.Equal(new WhatsAppOperationalContactDto("deliveryman", "Iván", true, 23), dtos[2].OperationalContact);
 
+        db.DeliveryWorkSessions.Add(Session(36, 20, 1, "equipo-a", now.AddMinutes(-45), closed: true));
+        await db.SaveChangesAsync();
+        Assert.Equal("Luis", (await WhatsAppOperationalContacts.FindForRoutesAsync(db, known, now, default))?.Name);
+        db.DeliveryWorkSessions.Remove(await db.DeliveryWorkSessions.SingleAsync(x => x.Id == 36));
         var first = await db.DeliveryWorkSessions.SingleAsync(x => x.Id == 31);
         first.Close(now, DeliveryWorkSessionEndReason.UserChange);
         await db.SaveChangesAsync();

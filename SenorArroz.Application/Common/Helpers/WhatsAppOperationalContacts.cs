@@ -80,7 +80,9 @@ public static class WhatsAppOperationalContacts
             .Where(s => s.TenantId == tenantId && branches.Contains(s.BranchId)
                 && devices.Contains(s.DeviceInstallationId) && s.StartedAt <= utcNow)
             .GroupBy(s => new { s.BranchId, s.DeviceInstallationId })
-            .Select(g => g.OrderByDescending(s => s.StartedAt).ThenByDescending(s => s.Id).Select(s => s.Id).First());
+            .Select(g => g.OrderByDescending(s => s.Status == DeliveryWorkSessionStatus.Active
+                    && s.EndedAt == null && s.AutoCloseAt > utcNow)
+                .ThenByDescending(s => s.StartedAt).ThenByDescending(s => s.Id).Select(s => s.Id).First());
         var sessions = await db.DeliveryWorkSessions.AsNoTracking()
             .Where(s => s.TenantId == tenantId && latestIds.Contains(s.Id))
             .Select(s => new { s.BranchId, s.DeviceInstallationId, s.DeliverymanId, s.Deliveryman.Name, s.Deliveryman.Active })
@@ -114,7 +116,8 @@ public static class WhatsAppOperationalContacts
                 .Replace("(", "").Replace(")", "").Replace("-", "").Replace(".", "")))
             .Select(s => new { s.Id, s.BranchId, s.Name, s.Phone, Kind = Supplier, Device = (string?)null });
         var sharedPhones = db.DeliveryWorkPhones.AsNoTracking()
-            .Where(x => x.TenantId == tenantId && phones.Contains(x.Phone))
+            .Where(x => x.TenantId == tenantId && storedVariants.Contains(x.Phone.Replace("+", "").Replace(" ", "")
+                .Replace("(", "").Replace(")", "").Replace("-", "").Replace(".", "")))
             .Select(x => new { Id = 0, BranchId = (int?)x.BranchId, Name = "", x.Phone, Kind = Deliveryman, Device = (string?)x.DeviceInstallationId });
         var contacts = await drivers.Concat(suppliers).Concat(sharedPhones).ToListAsync(ct);
 

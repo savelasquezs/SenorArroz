@@ -106,8 +106,15 @@ public sealed partial class WhatsAppOperationalBranchTests
         var downloaded = Assert.IsType<FileContentResult>(await controller.DownloadSticker(11, message.Id, default));
         Assert.Equal("image/webp", downloaded.ContentType);
         Assert.Equal(bytes, downloaded.FileContents);
+        storage.Setup(x => x.DownloadObjectFromUrlAsync(url, 70_000_000, It.IsAny<CancellationToken>())).ReturnsAsync(bytes);
+        Assert.IsType<ForbidResult>(await controller.DownloadMedia(11, message.Id, default));
+        var admin = CreateController(db, role: "Admin", storage: storage.Object);
+        var superadmin = CreateController(db, role: "Superadmin", storage: storage.Object);
+        Assert.IsType<FileContentResult>(await admin.DownloadMedia(11, message.Id, default));
+        Assert.IsType<FileContentResult>(await superadmin.DownloadMedia(11, message.Id, default));
         message.HiddenAt = DateTime.UtcNow;
         await db.SaveChangesAsync();
+        Assert.IsType<NotFoundResult>(await admin.DownloadMedia(11, message.Id, default));
         Assert.IsType<NotFoundResult>(await controller.DownloadSticker(11, message.Id, default));
         storage.Verify(x => x.DownloadObjectFromUrlAsync(url, 500 * 1024, It.IsAny<CancellationToken>()), Times.Once);
     }
