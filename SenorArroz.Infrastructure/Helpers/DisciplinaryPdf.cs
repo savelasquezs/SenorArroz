@@ -285,7 +285,7 @@ public static class DisciplinaryPdf
                         g.DrawString(caption, label, green, Left, y + 10);
                         g.DrawLine(new XPen(XColor.FromArgb(0, 94, 73), .6), Left, y + 12, Left + width, y + 12);
                         page.AddWebLink(new PdfRectangle(g.Transformer.WorldToDefaultPage(new XRect(Left, y, width, 15))), link);
-                        g.DrawString("Use el código enviado a su WhatsApp personal.", small, muted, Left + width + 10, y + 10);
+                        g.DrawString("Solicite el código en el enlace o pida copia en la sede.", small, muted, Left + width + 10, y + 10);
                         y += 18;
                     }
                     if (stay.Orders.Length == 0) Paragraph("Sin pedido vinculado a la permanencia.", rightInset: margin);
@@ -332,15 +332,15 @@ public static class DisciplinaryPdf
         switch (issued?.Kind)
         {
             case null:
-                Highlight("Borrador pendiente de revisión", "Este reporte no implica una sanción ni inicia plazos.");
+                Highlight("Borrador pendiente de revisión", $"Dispondrá de {data.DefenseDays} días hábiles para sus descargos. Este borrador no inicia el plazo ni implica una sanción.");
                 break;
             case "approve":
                 Paragraph(issued.Text);
                 if (hasStay)
                     Highlight("Explique el motivo de la permanencia",
-                        "Tiene al menos cinco días hábiles desde la entrega completa. Puede responder, controvertir pruebas y aportar soportes en la sede o en Mi caso, o pedir una diligencia verbal con acta. Si vence el plazo sin respuesta, decidiremos con las pruebas comunicadas. Solo podrá haber sanción si se demuestra una falta.", 85);
+                        $"Tiene {data.DefenseDays} días hábiles para responder, contados desde el día hábil siguiente a la entrega completa. Puede responder y aportar o controvertir pruebas en la sede o en Mi caso, o solicitar una diligencia verbal con acta. Si no responde, decidiremos con las pruebas comunicadas. Solo podrá haber sanción si se demuestra una falta.", 85);
                 else Highlight("Cómo presentar sus descargos",
-                    "Dispone de al menos cinco días hábiles desde la entrega completa. Puede responder, controvertir pruebas y aportar soportes en la sede o en Mi caso, si está habilitado. Puede pedir una diligencia verbal con acta.", 99);
+                    $"Tiene {data.DefenseDays} días hábiles para responder, contados desde el día hábil siguiente a la entrega completa. Puede responder, controvertir pruebas y aportar soportes en la sede o en Mi caso, si está habilitado. Puede pedir una diligencia verbal con acta.", 99);
                 y += 15;
                 Paragraph("Si falta un anexo, avise a la administración de la sede. Puede solicitar ajustes de accesibilidad y acompañamiento sindical cuando corresponda.", secondary: true, reserve: 49);
                 break;

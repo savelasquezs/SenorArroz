@@ -79,6 +79,8 @@ public sealed class CaseContent
     public string Regulation { get; set; } = "";
     public List<CaseFact> Facts { get; set; } = [];
     public List<CaseAttachment> Files { get; set; } = [];
+    public int DefenseDays { get; set; } = 5;
+    public List<CasePublication> ReplacedOpenings { get; set; } = [];
     public DateTime? Deadline { get; set; }
     public DateTime? ReviewUntil { get; set; }
     public List<CasePublication> Publications { get; set; } = [];

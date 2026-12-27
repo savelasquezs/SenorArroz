@@ -17,7 +17,8 @@ public sealed partial class DisciplinaryCasesController
     {
         var row=await Find(id,ct);
         if(row==null)return NotFound();
-        var publication=Read(row).Publications.SingleOrDefault(p=>p.Id==documentId);
+        var data=Read(row);
+        var publication=data.Publications.Concat(data.ReplacedOpenings).SingleOrDefault(p=>p.Id==documentId);
         if(publication==null)return NotFound();
         return await StoredDocument(id,original?publication.Id:publication.PrintId(),ct);
     }
@@ -43,6 +44,14 @@ public sealed partial class DisciplinaryCasesController
         var current=data.Publications.LastOrDefault(p=>p.Kind is "approve" or "decide" or "resolve");
         if(digital && current==null)return ConflictVersion();
         DisciplinaryNotice? notice=null;
+        if(input.Action=="correctTerm")
+        {
+            if(current==null)return ConflictVersion();
+            var entries=await db.DisciplinaryNotices.Where(n=>n.DocumentId==current.Id).ToListAsync(ct);
+            if(!CanCorrectTerm(row,data,entries))
+                return Conflict(new{message="No se puede corregir el plazo. Verifica la versión, los avisos y la entrega."});
+            notice=entries.SingleOrDefault(n=>n.RevokedAt==null);
+        }
         if(current!=null && input.Action is "deliverDigital" or "deliver" or "amend" or "close" or "decide" or "resolve" or "deadline")
         {
             notice=await db.DisciplinaryNotices.SingleOrDefaultAsync(n=>n.DocumentId==current.Id && n.RevokedAt==null,ct);
@@ -88,7 +97,13 @@ public sealed partial class DisciplinaryCasesController
                 foreach(var file in data.Files)await VerifiedBytes(file,ct);
         }
         var publication=CaseProcedure.Apply(row,data,input,clock.UtcNow,signature,
-            DateOnly.TryParseExact(config[$"{Policy}:EffectiveFrom"],"yyyy-MM-dd",out var effective)?effective:null,digital:digital);
+            DateOnly.TryParseExact(config[$"{Policy}:EffectiveFrom"],"yyyy-MM-dd",out var effective)?effective:null,digital:digital,configuredDays:ConfiguredDays);
+        if(notice!=null && input.Action=="correctTerm")
+        {
+            notice.RevokedAt=clock.UtcNow;
+            notice.Challenge=null;
+            notice.Revision=Guid.NewGuid();
+        }
         if(notice!=null && input.Action is "deliver" or "deadline")
         {
             var until=row.State=="waiting"?data.Deadline:data.ReviewUntil;

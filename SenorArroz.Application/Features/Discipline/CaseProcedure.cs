@@ -1,3 +1,4 @@
+using SenorArroz.Application.Common.Helpers;
 using SenorArroz.Domain.Entities;
 using SenorArroz.Domain.Exceptions;
 
@@ -25,13 +26,13 @@ public static class CaseProcedure
 
     public static DateOnly Day(DateTime utc) => DateOnly.FromDateTime(utc.AddHours(-5));
 
-    public static DateOnly Earliest(DateTime start)
+    public static DateOnly Earliest(DateTime start,int days)
     {
         var day=Day(start);
-        for(var count=0;count<5;)
+        for(var count=0;count<days;)
         {
             day=day.AddDays(1);
-            if(day.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday)) count++;
+            if(day.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday) && !ColombiaTimeHelper.IsColombianHoliday(day)) count++;
         }
         return day;
     }
@@ -40,7 +41,7 @@ public static class CaseProcedure
     {
         if(!allowed) throw new BusinessException(message);
     }
-    public static CasePublication? Apply(DisciplinaryCase row,CaseContent data,CaseStep input,DateTime now,string signer,DateOnly? effective,bool viaPortal=false,bool digital=false)
+    public static CasePublication? Apply(DisciplinaryCase row,CaseContent data,CaseStep input,DateTime now,string signer,DateOnly? effective,bool viaPortal=false,bool digital=false,int configuredDays=5)
     {
         var state=row.State;
         var text=input.Text?.Trim()??"";
@@ -71,9 +72,9 @@ public static class CaseProcedure
         }
         void Deadline(DateTime start)
         {
-            Check(input.Confirmed && until.HasValue && Day(until.Value)>=Earliest(start) && until>now &&
+            Check(input.Confirmed && until.HasValue && Day(until.Value)>=Earliest(start,data.DefenseDays) && until>now &&
                 (data.Deadline==null || until>data.Deadline),
-                "Confirma descansos y festivos. Concede al menos cinco días hábiles desde la entrega y no reduzcas el plazo.");
+                $"El plazo de descargos es de {data.DefenseDays} días hábiles. Revisa los descansos y no reduzcas un plazo ya concedido.");
             data.Deadline=until;
         }
         CasePublication Publish(string kind)
@@ -91,6 +92,16 @@ public static class CaseProcedure
             case "archive":
                 Check(state=="draft","Solo se archiva directamente un borrador.");
                 row.State="closed";
+                break;
+            case "correctTerm":
+                Check(state=="approved" && input.Confirmed && opening is { DeliveredAt:null, Delivery:null } &&
+                    data.Publications.Count==1 && data.Responses.Count==0 && data.Deadline==null &&
+                    configuredDays is 3 or 5 && configuredDays!=data.DefenseDays,
+                    "Solo se puede corregir el plazo de una apertura sin entregar ni consultar.");
+                data.ReplacedOpenings.Add(opening!);
+                data.Publications.Clear();
+                data.DefenseDays=configuredDays;
+                row.State="draft";
                 break;
             case "approve":
                 Check(state is "draft" or "amending" && input.Confirmed,"Comprueba el contenido y los soportes antes de aprobar.");
