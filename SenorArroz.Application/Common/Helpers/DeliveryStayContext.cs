@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using SenorArroz.Application.Common.Interfaces;
+using SenorArroz.Application.Common.Services;
 using SenorArroz.Domain.Entities;
 using SenorArroz.Domain.Enums;
 using static SenorArroz.Application.Common.Helpers.ColombiaTimeHelper;
@@ -10,7 +11,11 @@ public static class DeliveryStayContext
 {
     public static DateTime Through(DeliveryTrackingIncident stay) => stay.StartedAt.AddSeconds(stay.DurationSeconds);
 
-    public static async Task<DeliveryStayReview> LoadAsync(IApplicationDbContext db, DeliveryTrackingIncident stay, CancellationToken ct)
+    public static async Task<DeliveryStayReview> LoadAsync(IApplicationDbContext db, DeliveryTrackingIncident stay, CancellationToken ct) =>
+        (await EvaluateAsync(db, stay, ct)).Review;
+
+    public static async Task<(DeliveryStayReview Review, string? Issue)> EvaluateAsync(
+        IApplicationDbContext db, DeliveryTrackingIncident stay, CancellationToken ct)
     {
         var start = stay.StartedAt;
         var end = Through(stay);
@@ -72,17 +77,39 @@ public static class DeliveryStayContext
             if (period.Start <= coveredUntil && effectiveEnd > coveredUntil) coveredUntil = effectiveEnd;
         }
 
-        var assessment = end <= start ? "El GPS no permite comparar la duración de la permanencia."
+        var conflict = end <= start ? "El GPS no permite comparar la duración de la permanencia."
             : coveredUntil >= end ? "Toda la permanencia coincide con horarios de almuerzo o permiso aprobado."
             : openLunch ? "Falta la hora de regreso del almuerzo. No se puede determinar el cruce completo."
             : pendingLeave ? "Hay una solicitud sin aprobar que coincide con la permanencia. Su estado debe confirmarse."
             : overlaps ? "Solo una parte de la permanencia coincide con el almuerzo o un permiso aprobado."
-            : earlyReturn ? "El permiso coincide con parte del intervalo, pero el regreso se registró antes de la permanencia."
             : periods.All(p => p.Status is not ("approved" or "lunch")) ? "Sin registro de almuerzo ni permiso aprobado para comparar."
-            : "La permanencia queda fuera de los horarios registrados de almuerzo y permisos aprobados.";
-        return new(start, end, stay.CenterLatitude, stay.CenterLongitude, stay.RadiusMeters, await OrdersAsync(db, stay, Time, ct),
-            lunch.Count == 0 ? "Sin registro" : string.Join(" · ", lunch),
+            : null;
+        var assessment = conflict ?? (earlyReturn
+            ? "El permiso coincide con parte del intervalo, pero el regreso se registró antes de la permanencia."
+            : "La permanencia queda fuera de los horarios registrados de almuerzo y permisos aprobados.");
+        var review = new DeliveryStayReview(start, end, stay.CenterLatitude, stay.CenterLongitude, stay.RadiusMeters,
+            await OrdersAsync(db, stay, Time, ct), lunch.Count == 0 ? "Sin registro" : string.Join(" · ", lunch),
             leave.Count == 0 ? "Sin registro" : string.Join(" · ", leave), assessment);
+        return (review, conflict ?? ReviewIssue(stay, review));
+    }
+
+    private static string? ReviewIssue(DeliveryTrackingIncident source, DeliveryStayReview stay)
+    {
+        var classification = source.FinalClassification ?? source.StayClassification;
+        if (source.ClassificationReason == DeliveryTrackingEvidencePolicy.RetractedStay)
+            return "El tramo GPS fue retirado y ya no respalda esta permanencia.";
+        if (!source.EvidenceComplete || classification == DeliveryStayClassification.GpsUnreliable ||
+            source.AverageAccuracyMeters > DeliveryStayDetectionService.MaximumAcceptedAccuracyMeters ||
+            source.ReviewStatus is DeliveryIncidentReviewStatus.GpsError or DeliveryIncidentReviewStatus.TechnicalFailure)
+            return "El registro GPS es incompleto o impreciso. No permite determinar un desvío.";
+        if (source.ReviewStatus is DeliveryIncidentReviewStatus.Justified or DeliveryIncidentReviewStatus.ClosedWithoutAction ||
+            classification is DeliveryStayClassification.AuthorizedPlace or DeliveryStayClassification.Branch or DeliveryStayClassification.TrafficOrRoute)
+            return "La revisión de seguimiento ya registra una explicación para esta parada.";
+        if (stay.Orders.Any(o => o.Role == "during") || classification == DeliveryStayClassification.OrderDestination ||
+            source.ClassificationReason == DeliveryTrackingEvidencePolicy.CustomerStay)
+            return "La parada coincide con una entrega o su destino. ¿Qué parte de la permanencia correspondió a la atención del pedido?";
+        if (source.DeliveryRouteId == null) return "No hay una ruta asignada en este registro para contrastar la parada.";
+        return null;
     }
 
     private static async Task<DeliveryStayOrder[]> OrdersAsync(IApplicationDbContext db, DeliveryTrackingIncident stay,
