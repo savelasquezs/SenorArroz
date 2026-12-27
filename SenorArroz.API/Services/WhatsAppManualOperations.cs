@@ -583,6 +583,8 @@ public sealed partial class WhatsAppManualOperations : ControllerBase
         var quickReplyMessageId = preparedReply is null ? null
             : await ChoiceOriginMessageAsync(conversationId, dto.QuickReplyMessageId ?? dto.ReplyToMessageId, cancellationToken);
         var timestamp = _clock.UtcNow;
+        if (!await RecoveryStillValidAsync(conversationId, cancellationToken))
+            return Conflict(new { code = "send_review", message = "La atención cambió o venció el plazo del envío." });
         var result = shared is { } structure
             ? await _whatsAppCloudClient.SendSharedContentAsync(setting.PhoneNumberId, setting.AccessToken, recipient,
                 structure.Type, structure.Content, cancellationToken)
@@ -861,6 +863,8 @@ public sealed partial class WhatsAppManualOperations : ControllerBase
         var quickReplyMessageId = await ChoiceOriginMessageAsync(conversationId, dto.ReplyToMessageId, cancellationToken);
 
         var timestamp = _clock.UtcNow;
+        if (!await RecoveryStillValidAsync(conversationId, cancellationToken))
+            return Conflict(new { code = "send_review", message = "La atención cambió o venció el plazo del envío." });
         var result = quoted is null
             ? await _whatsAppCloudClient.SendTextMessageAsync(setting.PhoneNumberId, setting.AccessToken, recipient, text, cancellationToken)
             : await _whatsAppCloudClient.SendTextReplyAsync(setting.PhoneNumberId, setting.AccessToken, recipient, text, quoted, cancellationToken);
@@ -1049,6 +1053,8 @@ public sealed partial class WhatsAppManualOperations : ControllerBase
         WhatsAppCloudSendResult sendResult = new(false, null, uploadResult.ErrorMessage);
         if (uploadResult.Success && !string.IsNullOrWhiteSpace(uploadResult.MediaId))
         {
+            if (!await RecoveryStillValidAsync(conversationId, cancellationToken))
+                return Conflict(new { code = "send_review", message = "La atención cambió o venció el plazo del envío." });
             sendResult = quoted is null
                 ? await _whatsAppCloudClient.SendMediaMessageAsync(setting.PhoneNumberId, setting.AccessToken, recipient,
                     MediaTypeToApi(mediaType), uploadResult.MediaId, trimmedCaption, fileName, cancellationToken)
@@ -1077,6 +1083,7 @@ public sealed partial class WhatsAppManualOperations : ControllerBase
                 to = recipient,
                 mediaType = MediaTypeToApi(mediaType),
                 mediaId = uploadResult.MediaId,
+                _pos_client_request_id = ClientRequestId,
                 _pos_forwarded = forwarded,
                 fileName,
                 caption = trimmedCaption,
@@ -1465,6 +1472,15 @@ public sealed partial class WhatsAppManualOperations : ControllerBase
         public static TemplateRecipientsResolution Denied() => new(true, null, []);
         public static TemplateRecipientsResolution Failed(string errorMessage) => new(false, errorMessage, []);
     }
+    private async Task<bool> RecoveryStillValidAsync(int conversationId, CancellationToken ct)
+    {
+        if (HttpContext?.Items[WhatsAppManualWorkQueue.RecoveryItem] is not WhatsAppManualWorkQueue.Recovery recovery) return true;
+        var current = await _db.WhatsAppConversations.AsNoTracking().SingleOrDefaultAsync(c => c.Id == conversationId, ct);
+        return current is not null && current.AttentionRevision == recovery.Revision && current.BranchLineId == recovery.LineId
+            && WhatsAppAttentionService.CanWrite(current, _currentUser.Id) && await CanAccessConversationAsync(current, ct)
+            && await IsServiceWindowOpenAsync(current, ct) && recovery.Current(_clock.UtcNow);
+    }
+
     private string? ClientRequestId => HttpContext?.Items[WhatsAppManualWorkQueue.ClientRequestItem] as string;
 
     private void RequireKnownOutcome(WhatsAppCloudSendResult result)

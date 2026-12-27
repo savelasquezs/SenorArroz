@@ -37,9 +37,10 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
 {
     [PostgreSqlIntegrationTheory]
     [Trait("Category", "PostgreSqlIntegration")]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Recovery_validates_context_and_expiry_before_dispatch(bool expire)
+    [InlineData("expire")]
+    [InlineData("changed")]
+    [InlineData("active")]
+    public async Task Recovery_validates_context_and_expiry_before_dispatch(string scenario)
     {
         using var tenant = _tenant.BeginTenantScope(1);
         await using var db = Db();
@@ -63,7 +64,15 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
             Assert.Equal(202, Assert.IsType<ObjectResult>((await queue.EnqueueAsync<WhatsAppMessageDto>("send-message", 11, body, request, default)).Result).StatusCode);
         Assert.Equal(202, Assert.IsType<ObjectResult>(await queue.FindRequestAsync(key, default, request)).StatusCode);
         var job = (await Store(db).ClaimAsync(default, manualOnly: true))!;
-        if (expire) _clock.UtcNow = _clock.UtcNow.AddSeconds(1);
+        if (scenario == "active")
+        {
+            await ExecuteManualWorkerAsync(queue, job, db);
+            await Store(db).FinishAsync(job, true, default);
+            Assert.Equal(200, Assert.IsType<ObjectResult>(await queue.FindRequestAsync(key, default, request)).StatusCode);
+            Assert.Single(await db.WhatsAppMessages.ToListAsync());
+            return;
+        }
+        if (scenario == "expire") _clock.UtcNow = _clock.UtcNow.AddSeconds(1);
         else await db.WhatsAppConversations.ExecuteUpdateAsync(x => x.SetProperty(c => c.AttentionRevision, 1L));
         Assert.IsType<ConflictObjectResult>((await queue.EnqueueAsync<WhatsAppMessageDto>("send-message", 11, body, request, default)).Result);
         await ExecuteManualWorkerAsync(queue, job, db);
@@ -701,6 +710,9 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
         Assert.Equal(200, Assert.IsType<ObjectResult>(await queue.GetResultAsync(job.Id, default)).StatusCode);
         var saved = await db.WhatsAppMessages.SingleAsync();
         Assert.Equal(stagedUrl, saved.MediaUrl);
+        using var savedPayload = JsonDocument.Parse(saved.RawPayload);
+        Assert.Equal(http.HttpContext!.Request.Headers["X-WhatsApp-Request-Id"].ToString(),
+            savedPayload.RootElement.GetProperty("_pos_client_request_id").GetString());
         Assert.Equal(asSticker ? WhatsAppMessageType.Sticker : WhatsAppMessageType.Audio, saved.Type);
         storage.Verify(x => x.UploadPublicObjectAsync(It.IsAny<byte[]>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
         http.HttpContext.Request.Headers["X-WhatsApp-Request-Id"] = Guid.NewGuid().ToString();

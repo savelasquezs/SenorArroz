@@ -25,6 +25,7 @@ public sealed class WhatsAppManualWorkQueue(ApplicationDbContext db, ICurrentUse
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     internal const string ForwardOperation = "forward-message";
     internal const string ConversationTemplateOperation = "send-conversation-template";
+    internal const string RecoveryItem = "WhatsAppRecoveryContext";
     internal const string ClientRequestItem = "WhatsAppManualRequestId";
     public sealed record Command(int ActorId, int AssignedBranchId, int WorkBranchId, string Operation,
         int? ConversationId, JsonElement Body, string Scheme, string Host, string PathBase, DateTime? AttentionVersion,
@@ -79,9 +80,10 @@ public sealed class WhatsAppManualWorkQueue(ApplicationDbContext db, ICurrentUse
             allowTemplateAssignment: operation == ConversationTemplateOperation)) return new ForbidResult();
         if (Encoding.UTF8.GetByteCount(body.GetRawText()) > 32768)
             return new ObjectResult(ApiResponse<T>.ErrorResponse("La operación supera el tamaño permitido.")) { StatusCode = 413 };
-        var recovery = request.Headers.ContainsKey(RecoveryHeader) ? ReadRecovery(request) : null;
+        Recovery? recovery = null;
         if (request.Headers.ContainsKey(RecoveryHeader))
         {
+            recovery = ReadRecovery(request);
             var kind = operation is "send-media" or "send-sticker"
                 ? MediaKind(body.GetProperty("ContentType").GetString() ?? "", operation == "send-sticker") : "text";
             if (recovery is null || recovery.Kind != kind || recovery.Scope != Scope || recovery.ConversationId != conversationId
@@ -285,6 +287,7 @@ public sealed class WhatsAppManualWorkQueue(ApplicationDbContext db, ICurrentUse
             }, "WhatsAppManualWorker")) };
             context.Request.Headers["X-Branch-Id"] = command.WorkBranchId.ToString();
             if (command.ClientRequestId is not null) context.Items[ClientRequestItem] = command.ClientRequestId;
+            if (command.Recovery is not null) context.Items[RecoveryItem] = command.Recovery;
             context.Request.Scheme = command.Scheme;
             context.Request.Host = new HostString(command.Host);
             context.Request.PathBase = new PathString(command.PathBase);
