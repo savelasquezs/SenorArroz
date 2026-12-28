@@ -20,6 +20,13 @@ public static class ColombianPhoneNormalizer
         return false;
     }
 
+    public static string[] GetMobileIdentities(string? phone1, string? phone2) =>
+        new[] { phone1, phone2 }
+            .Select(phone => TryNormalize(phone, out var mobile) ? mobile : null)
+            .OfType<string>()
+            .Distinct()
+            .ToArray();
+
     public static string Normalize(string? value)
     {
         if (TryNormalize(value, out var normalized))

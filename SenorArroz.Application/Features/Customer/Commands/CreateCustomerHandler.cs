@@ -47,11 +47,10 @@ namespace SenorArroz.Application.Features.Customers.Commands
 
             // Only mobile numbers identify a person. A shared 604 landline stays
             // searchable in the POS legacy fields but never reuses or merges customers.
-            var existing = phone1 is not null && ColombianPhoneNormalizer.TryNormalize(phone1, out _)
-                ? await _customerRepository.GetByPhoneAsync(phone1, _currentTenant.TenantId, cancellationToken)
-                : phone2 is not null && ColombianPhoneNormalizer.TryNormalize(phone2, out _)
-                    ? await _customerRepository.GetByPhoneAsync(phone2, _currentTenant.TenantId, cancellationToken)
-                    : null;
+            var mobiles = ColombianPhoneNormalizer.GetMobileIdentities(phone1, phone2);
+            var existing = mobiles.Length == 0
+                ? null
+                : await _customerRepository.GetByPhoneAsync(mobiles[0], _currentTenant.TenantId, cancellationToken);
             if (existing is not null)
             {
                 var existingWithAddresses = await _customerRepository.GetByIdWithAddressesAsync(existing.Id, cancellationToken);
@@ -86,10 +85,13 @@ namespace SenorArroz.Application.Features.Customers.Commands
                 TenantId = _currentTenant.TenantId,
                 Active = true
             };
-            if (phone1 is not null)
-                customer.Phones.Add(new CustomerPhone { TenantId = customer.TenantId, PhoneNormalized = phone1, IsPrimary = true });
-            if (phone2 is not null)
-                customer.Phones.Add(new CustomerPhone { TenantId = customer.TenantId, PhoneNormalized = phone2, IsPrimary = phone1 is null });
+            foreach (var mobile in mobiles)
+                customer.Phones.Add(new CustomerPhone
+                {
+                    TenantId = customer.TenantId,
+                    PhoneNormalized = mobile,
+                    IsPrimary = mobile == mobiles[0]
+                });
 
             var candidate = customer;
             customer = await _customerRepository.CreateAsync(customer, cancellationToken);
