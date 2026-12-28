@@ -742,3 +742,5 @@ Aplicar en orden `add_disciplinary_cases.sql`, `add_disciplinary_documents.sql` 
 ## Verificación de celulares de domicilios
 
 `add_delivery_phone_verification.sql` agrega a `user_device_token` el resumen del código, la instalación y su vencimiento. El registro se elimina al cambiar de sesión. Solo se puede actualizar un número ya registrado en `delivery_work_phone` de la misma sucursal.
+
+`add_disciplinary_reads.sql` crea la vista `disciplinary_alert` para actuaciones y plazos de casos activos y `disciplinary_read` para lecturas por empresa, usuario, expediente y evento. No cambia la versión ni el historial del expediente. Requiere PostgreSQL 15 o superior.

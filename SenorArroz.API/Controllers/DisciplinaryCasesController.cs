@@ -52,6 +52,44 @@ public sealed partial class DisciplinaryCasesController(IApplicationDbContext db
     [HttpGet("access")]
     public IActionResult Access()=> Ok(new { enabled=Enabled,staff=Staff,signer=Signer });
 
+    public record Alert(Guid CaseId,string Employee,string EventKey,string Kind,DateTime EventAt,int Total);
+
+    [HttpGet("alerts")]
+    public async Task<IActionResult> Alerts(int? branchId,int page=1,CancellationToken ct=default)
+    {
+        if(!Staff)return Forbid();
+        var branch=branches.RequireBranch(branchId);
+        page=Math.Clamp(page,1,50000);
+        const int size=30;
+        var items=await db.Database.SqlQuery<Alert>($"""
+            SELECT a.case_id AS "CaseId",a.employee AS "Employee",a.event_key AS "EventKey",
+                   a.kind AS "Kind",a.event_at AS "EventAt",count(*) OVER()::integer AS "Total"
+            FROM disciplinary_alert a
+            WHERE a.tenant_id={user.TenantId} AND a.branch_id={branch} AND a.user_id<>{user.Id}
+              AND NOT EXISTS (SELECT FROM disciplinary_read r WHERE r.tenant_id=a.tenant_id
+                  AND r.reader_id={user.Id} AND r.case_id=a.case_id AND r.event_key=a.event_key)
+            ORDER BY a.event_at DESC,a.case_id,a.event_key LIMIT {size} OFFSET {(page-1)*size}
+            """).ToListAsync(ct);
+        var total=items.FirstOrDefault()?.Total??0;
+        return Ok(new PagedResult<Alert>{Items=items,Page=page,PageSize=size,TotalCount=total,TotalPages=(total+size-1)/size});
+    }
+
+    public record AlertRead(string EventKey);
+    [HttpPost("{id:guid}/alerts/read")]
+    public async Task<IActionResult> MarkAlertRead(Guid id,[FromBody] AlertRead input,CancellationToken ct)
+    {
+        var row=await Find(id,ct);
+        if(row==null)return NotFound();
+        var saved=await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO disciplinary_read(tenant_id,case_id,reader_id,event_key)
+            SELECT tenant_id,case_id,{user.Id},event_key FROM disciplinary_alert
+            WHERE tenant_id={user.TenantId} AND branch_id={row.BranchId} AND case_id={id}
+              AND user_id<>{user.Id} AND event_key={input.EventKey}
+            ON CONFLICT DO NOTHING
+            """,ct);
+        return Ok(new {saved});
+    }
+
     [HttpGet("context")]
     public async Task<IActionResult> Context(int? branchId,CancellationToken ct)
     {
