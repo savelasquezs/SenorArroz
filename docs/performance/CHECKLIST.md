@@ -114,7 +114,7 @@ Versión inicial: 2026-10-12. [Inventario y normas](README.md) · [Plantilla de 
 | M24-F01 | Registrar y editar pago bancario | Pendiente | — | — | — | — |
 | M24-F02 | Verificar/desverificar transferencias | Pendiente | — | — | — | — |
 | M24-F03 | Pagos apps y liquidaciones | Pendiente | — | — | — | — |
-| M24-F04 | Efectivo en tienda | Pendiente | — | — | — | — |
+| M24-F04 | Efectivo en tienda | Bloqueado | 2026-12-28 | [Informe](reviews/2026-12-28-M24-F04.md) | [Vue #175](https://github.com/savelasquezs/senorArrozFront/pull/175) | Borrador: exclusión de marcado/edición/retiro simultáneos en detalle; dos pruebas añadidas, CI y staging pendientes. Sin SQL. |
 | M24-F05 | Concurrencia y consistencia contable | Pendiente | — | — | — | — |
 | M25-F01 | Calcular efectivo esperado | Pendiente | — | — | — | — |
 | M25-F02 | Cerrar caja | Pendiente | — | — | — | — |
