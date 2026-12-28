@@ -25,7 +25,7 @@ public sealed partial class DisciplinaryCasesController(IApplicationDbContext db
     private string Policy => $"Discipline:{user.TenantId}";
     private bool Enabled => user.TenantId > 0 && config.GetValue<bool>($"{Policy}:Enabled");
     private bool Signer => Enabled && config.GetValue<bool>($"{Policy}:Signers:{user.Id}");
-    private bool Staff => Signer || Enabled && config.GetValue<bool>($"{Policy}:Preparers:{user.Id}");
+    private bool Staff => DisciplinaryDispatcher.IsStaff(config,user);
     private int ConfiguredDays => config[$"{Policy}:DefenseBusinessDays"]=="3" ? 3 : 5;
     private CaseContent Read(DisciplinaryCase row)
     {

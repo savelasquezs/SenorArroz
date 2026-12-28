@@ -38,13 +38,60 @@ public class DeliveryTrackingIncidentsController : ControllerBase
         _configuration = configuration;
     }
 
+    private sealed class IncidentReview
+    {
+        public required DeliveryTrackingIncident Incident { get; init; }
+        public Guid? CaseId { get; init; }
+        public string? CaseState { get; init; }
+    }
+
+    private IQueryable<IncidentReview> Reviews()
+    {
+        var incidents = _db.DeliveryTrackingIncidents.AsNoTracking();
+        if (!Services.DisciplinaryDispatcher.IsStaff(_configuration, _currentUser))
+            return incidents.Select(i => new IncidentReview { Incident = i, CaseId = null, CaseState = null });
+
+        var links = from source in _db.DisciplinarySources
+                    join record in _db.DisciplinaryCases on source.CaseId equals record.Id
+                    where source.TenantId == _currentUser.TenantId && record.TenantId == source.TenantId
+                          && record.UserId != _currentUser.Id
+                    select new { source.IncidentId, record.BranchId, record.UserId, Id = (Guid?)record.Id, record.State };
+        return from incident in incidents
+               join link in links on new { IncidentId = incident.Id, incident.BranchId, UserId = incident.DeliverymanId }
+                   equals new { link.IncidentId, link.BranchId, link.UserId } into matches
+               from link in matches.DefaultIfEmpty()
+               select new IncidentReview
+               {
+                   Incident = incident,
+                   CaseId = link.Id,
+                   CaseState = link.State
+               };
+    }
+
+    private static IQueryable<IncidentReview> Pending(IQueryable<IncidentReview> query) =>
+        query.Where(x => x.CaseId == null && x.Incident.ReviewStatus == DeliveryIncidentReviewStatus.Pending
+            && x.Incident.ClassificationReason != DeliveryTrackingEvidencePolicy.RetractedStay);
+
+    private IQueryable<IncidentReview>? FilterReviews(string? status, int? branch, DateTime? from, DateTime? to)
+    {
+        var query = Reviews();
+        if (branch.HasValue)
+            query = query.Where(x => x.Incident.BranchId == branch.Value);
+        if (from.HasValue)
+            query = query.Where(x => x.Incident.StartedAt >= ColombiaTimeHelper.EnsureUtc(from.Value));
+        if (to.HasValue)
+            query = query.Where(x => x.Incident.StartedAt < ColombiaTimeHelper.EnsureUtc(to.Value));
+        if (status == "with_case") return query.Where(x => x.CaseId != null);
+        if (!TryParseReviewStatus(status, out var parsed)) return null;
+        if (parsed == DeliveryIncidentReviewStatus.Pending) return Pending(query);
+        return parsed.HasValue ? query.Where(x => x.Incident.ReviewStatus == parsed.Value) : query;
+    }
+
     [HttpGet("pending-count")]
     public async Task<IActionResult> PendingCount([FromQuery] int? branchId, CancellationToken ct)
     {
         var branch = _branchContext.RequireBranch(branchId);
-        var count = await _db.DeliveryTrackingIncidents.AsNoTracking().CountAsync(x =>
-            x.BranchId == branch && x.ReviewStatus == DeliveryIncidentReviewStatus.Pending
-            && x.ClassificationReason != DeliveryTrackingEvidencePolicy.RetractedStay, ct);
+        var count = await Pending(Reviews()).CountAsync(x => x.Incident.BranchId == branch, ct);
         return Ok(new { count });
     }
 
@@ -76,36 +123,27 @@ public class DeliveryTrackingIncidentsController : ControllerBase
     {
         if (!TryResolveBranch(branchId, out var resolvedBranchId))
             return Forbid();
-        if (!TryParseReviewStatus(reviewStatus, out var parsedReviewStatus))
+        var query = FilterReviews(reviewStatus, resolvedBranchId, from, to);
+        if (query == null)
             return BadRequest(ApiResponse.Error("Estado de revisión inválido."));
         if (!TryParseIncidentType(incidentType, out var parsedIncidentType))
             return BadRequest(ApiResponse.Error("Tipo de incidente inválido."));
 
         page = Math.Max(1, page);
         pageSize = Math.Clamp(pageSize, 1, 100);
-        var query = _db.DeliveryTrackingIncidents.AsNoTracking().AsQueryable();
-        if (resolvedBranchId.HasValue)
-            query = query.Where(x => x.BranchId == resolvedBranchId.Value);
         if (deliverymanId.HasValue)
-            query = query.Where(x => x.DeliverymanId == deliverymanId.Value);
+            query = query.Where(x => x.Incident.DeliverymanId == deliverymanId.Value);
         if (parsedIncidentType.HasValue)
-            query = query.Where(x => x.IncidentType == parsedIncidentType.Value);
-        if (parsedReviewStatus.HasValue)
-            query = query.Where(x => x.ReviewStatus == parsedReviewStatus.Value);
-        if (parsedReviewStatus == DeliveryIncidentReviewStatus.Pending)
-            query = query.Where(x => x.ClassificationReason != DeliveryTrackingEvidencePolicy.RetractedStay);
-        if (from.HasValue)
-            query = query.Where(x => x.StartedAt >= ColombiaTimeHelper.EnsureUtc(from.Value));
-        if (to.HasValue)
-            query = query.Where(x => x.StartedAt < ColombiaTimeHelper.EnsureUtc(to.Value));
+            query = query.Where(x => x.Incident.IncidentType == parsedIncidentType.Value);
 
         var totalCount = await query.CountAsync(cancellationToken);
-        var incidents = await query
-            .OrderByDescending(x => x.StartedAt)
-            .ThenByDescending(x => x.Id)
+        var reviews = await query
+            .OrderByDescending(x => x.Incident.StartedAt)
+            .ThenByDescending(x => x.Incident.Id)
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
             .ToListAsync(cancellationToken);
+        var incidents = reviews.Select(x => x.Incident).ToList();
         var names = await LoadNamesAsync(incidents.Select(x => x.DeliverymanId), cancellationToken);
         var branches = await LoadBranchNamesAsync(incidents.Select(x => x.BranchId), cancellationToken);
         var incidentIds = incidents.Select(x => x.Id).ToList();
@@ -137,8 +175,9 @@ public class DeliveryTrackingIncidentsController : ControllerBase
 
         var result = new PagedResult<DeliveryTrackingIncidentListItemDto>
         {
-            Items = incidents.Select(incident =>
+            Items = reviews.Select(review =>
             {
+                var incident = review.Incident;
                 lastStates.TryGetValue(incident.Id, out var state);
                 return new DeliveryTrackingIncidentListItemDto(
                     incident.Id,
@@ -162,7 +201,11 @@ public class DeliveryTrackingIncidentsController : ControllerBase
                     incident.AverageAccuracyMeters,
                     state?.GpsEnabled,
                     state?.InternetAvailable,
-                    incident.EvidenceComplete);
+                    incident.EvidenceComplete)
+                {
+                    DisciplinaryCaseId = review.CaseId,
+                    DisciplinaryState = review.CaseState
+                };
             }).ToList(),
             TotalCount = totalCount,
             Page = page,
@@ -183,23 +226,12 @@ public class DeliveryTrackingIncidentsController : ControllerBase
     {
         if (!TryResolveBranch(branchId, out var resolvedBranchId))
             return Forbid();
-        if (!TryParseReviewStatus(reviewStatus, out var parsedReviewStatus))
+        var query = FilterReviews(reviewStatus, resolvedBranchId, from, to);
+        if (query == null)
             return BadRequest(ApiResponse.Error("Estado de revisión inválido."));
 
-        var query = _db.DeliveryTrackingIncidents.AsNoTracking().AsQueryable();
-        if (resolvedBranchId.HasValue)
-            query = query.Where(x => x.BranchId == resolvedBranchId.Value);
-        if (parsedReviewStatus.HasValue)
-            query = query.Where(x => x.ReviewStatus == parsedReviewStatus.Value);
-        if (parsedReviewStatus == DeliveryIncidentReviewStatus.Pending)
-            query = query.Where(x => x.ClassificationReason != DeliveryTrackingEvidencePolicy.RetractedStay);
-        if (from.HasValue)
-            query = query.Where(x => x.StartedAt >= ColombiaTimeHelper.EnsureUtc(from.Value));
-        if (to.HasValue)
-            query = query.Where(x => x.StartedAt < ColombiaTimeHelper.EnsureUtc(to.Value));
-
         var combinations = await query
-            .Select(x => new { x.DeliverymanId, x.IncidentType })
+            .Select(x => new { x.Incident.DeliverymanId, x.Incident.IncidentType })
             .Distinct()
             .ToListAsync(cancellationToken);
         var names = await LoadNamesAsync(combinations.Select(x => x.DeliverymanId), cancellationToken);
@@ -224,14 +256,14 @@ public class DeliveryTrackingIncidentsController : ControllerBase
         long id,
         CancellationToken cancellationToken)
     {
-        var detail = await _db.DeliveryTrackingIncidents.AsNoTracking()
-            .Where(x => x.Id == id)
+        var detail = await Reviews()
+            .Where(x => x.Incident.Id == id)
             .Select(x => new
             {
-                Incident = x,
-                DeliverymanName = _db.Users.Where(u => u.Id == x.DeliverymanId).Select(u => u.Name).FirstOrDefault(),
-                BranchName = _db.Branches.Where(b => b.Id == x.BranchId).Select(b => b.Name).FirstOrDefault(),
-                ReviewerName = _db.Users.Where(u => u.Id == x.ReviewedByUserId).Select(u => u.Name).FirstOrDefault(),
+                x.Incident, x.CaseId, x.CaseState,
+                DeliverymanName = _db.Users.Where(u => u.Id == x.Incident.DeliverymanId).Select(u => u.Name).FirstOrDefault(),
+                BranchName = _db.Branches.Where(b => b.Id == x.Incident.BranchId).Select(b => b.Name).FirstOrDefault(),
+                ReviewerName = _db.Users.Where(u => u.Id == x.Incident.ReviewedByUserId).Select(u => u.Name).FirstOrDefault(),
             }).FirstOrDefaultAsync(cancellationToken);
         if (detail is null)
             return NotFound(ApiResponse.Error("Incidente no encontrado."));
@@ -327,6 +359,8 @@ public class DeliveryTrackingIncidentsController : ControllerBase
             locations,
             events)
         {
+            DisciplinaryCaseId = detail.CaseId,
+            DisciplinaryState = detail.CaseState,
             StayContext = incident.IncidentType == DeliveryTrackingIncidentType.Stay
                 ? await DeliveryStayContext.LoadAsync(_db, incident, cancellationToken) : null
         };
@@ -536,7 +570,11 @@ public record DeliveryTrackingIncidentListItemDto(
     double AverageAccuracyMeters,
     bool? GpsEnabled,
     bool? InternetAvailable,
-    bool EvidenceComplete);
+    bool EvidenceComplete)
+{
+    public Guid? DisciplinaryCaseId { get; init; }
+    public string? DisciplinaryState { get; init; }
+}
 
 public record DeliveryTrackingIncidentDetailDto(
     long Id,
@@ -578,6 +616,8 @@ public record DeliveryTrackingIncidentDetailDto(
     IReadOnlyList<DeliveryIncidentLocationEvidenceDto> Locations,
     IReadOnlyList<DeliveryIncidentDeviceEventEvidenceDto> DeviceEvents)
 {
+    public Guid? DisciplinaryCaseId { get; init; }
+    public string? DisciplinaryState { get; init; }
     public DeliveryStayReview? StayContext { get; init; }
     public DateTime EvidenceThrough => IncidentType == DeliveryTrackingIncidentType.Stay
         ? StartedAt.AddSeconds(DurationSeconds) : EndedAt ?? StartedAt;

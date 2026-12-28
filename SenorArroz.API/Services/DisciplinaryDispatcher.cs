@@ -32,6 +32,13 @@ public sealed class DisciplinaryDispatcher(IServiceScopeFactory scopes,ILogger<D
             ? origin.GetLeftPart(UriPartial.Authority) : null;
     }
 
+    internal static bool IsStaff(IConfiguration? config, ICurrentUser user)
+    {
+        var policy = $"Discipline:{user.TenantId}";
+        return user.TenantId > 0 && config?.GetValue<bool>($"{policy}:Enabled") == true &&
+            (config.GetValue<bool>($"{policy}:Signers:{user.Id}") || config.GetValue<bool>($"{policy}:Preparers:{user.Id}"));
+    }
+
     public static bool Active(IConfiguration settings,int tenant)=> settings.GetValue<bool>($"Discipline:{tenant}:Enabled") &&
         settings.GetValue<bool>($"Discipline:{tenant}:Portal");
 
