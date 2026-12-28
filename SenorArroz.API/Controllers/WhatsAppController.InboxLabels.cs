@@ -324,7 +324,9 @@ public partial class WhatsAppController
     public async Task<IActionResult> GetInboxSummary([FromQuery] int? branchId, [FromQuery] bool unroutedOnly, CancellationToken ct)
     {
         if (branchId.HasValue && !Roles.IsSuperadmin(_currentUser.Role) && branchId != _currentUser.BranchId) return Forbid();
-        var scoped = ScopedInbox(GetAccessibleConversationsQuery().Where(x => x.Status != WhatsAppConversationStatus.Archived), branchId, unroutedOnly);
+        var scoped = ScopedInbox(GetAccessibleConversationsQuery(), branchId, unroutedOnly)
+            .Where(x => x.Status != WhatsAppConversationStatus.Archived
+                && (x.UnreadCount > 0 || x.AttentionMode != WhatsAppAttentionMode.Closed));
         var actorId = _currentUser.Id;
         var day = InboxDayStart();
         var commercialOrders = await GetInboxCommercialOrdersAsync(day, ct, includeReservations: false);

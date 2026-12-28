@@ -16,6 +16,32 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
 {
     [PostgreSqlIntegrationFact]
     [Trait("Category", "PostgreSqlIntegration")]
+    public async Task Inbox_summary_keeps_closed_unread_chats_and_zeroes_empty_tabs()
+    {
+        using var tenant = _tenant.BeginTenantScope(1);
+        await using var db = Db();
+        await SeedManualAsync(db);
+        var chat = await db.WhatsAppConversations.SingleAsync();
+        var controller = Stage23Controller(db, 7);
+        async Task<Dictionary<string, WhatsAppInboxTabCountsDto>> Counts() =>
+            Assert.IsType<ApiResponse<Dictionary<string, WhatsAppInboxTabCountsDto>>>(
+                Assert.IsType<OkObjectResult>(await controller.GetInboxSummary(null, false, default)).Value).Data!;
+
+        chat.Status = WhatsAppConversationStatus.Closed;
+        chat.AttentionMode = WhatsAppAttentionMode.Closed;
+        chat.UnreadCount = 2;
+        await db.SaveChangesAsync();
+        Assert.Equal(new WhatsAppInboxTabCountsDto(0, 1), (await Counts())["closed"]);
+
+        chat.UnreadCount = 0;
+        await db.SaveChangesAsync();
+        var empty = await Counts();
+        Assert.Equal(4, empty.Count);
+        Assert.All(empty.Values, tab => Assert.Equal(new WhatsAppInboxTabCountsDto(0, 0), tab));
+    }
+
+    [PostgreSqlIntegrationFact]
+    [Trait("Category", "PostgreSqlIntegration")]
     public async Task Stage6_Inbox_keyset_orders_by_activity_and_pages_beyond_200_without_secrets_or_n_plus_one()
     {
         using var tenant = _tenant.BeginTenantScope(1);
