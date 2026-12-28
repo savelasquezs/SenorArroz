@@ -36,6 +36,45 @@ public class DeliveryTrackingIncidentsControllerTests(Xunit.Abstractions.ITestOu
     }
 
     [Fact]
+    public async Task LinkedReviewFollowsCaseWithoutStartingAnotherReferral()
+    {
+        await using var db = CreateDb();
+        SeedNames(db);
+        db.DeliveryTrackingIncidents.AddRange(Incident(1, 7, 11), Incident(2, 7, 11), Incident(3, 8, 12));
+        var draft = new DisciplinaryCase { Id = Guid.NewGuid(), TenantId = 1, UserId = 11, BranchId = 7 };
+        db.DisciplinaryCases.Add(draft);
+        db.DisciplinarySources.Add(new DisciplinarySource { TenantId = 1, IncidentId = 1, CaseId = draft.Id });
+        await db.SaveChangesAsync();
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> {
+            ["Discipline:1:Enabled"] = "true", ["Discipline:1:Preparers:21"] = "true"
+        }).Build();
+        DeliveryTrackingIncidentsController For(int id) => new(db,
+            Mock.Of<ICurrentUser>(u => u.Id == id && u.TenantId == 1 && u.BranchId == 7),
+            new TestBranchContext(7), new FakeClock(BaseTime), configuration: config);
+        var api = For(21);
+        static T Data<T>(ActionResult<ApiResponse<T>> action) =>
+            Assert.IsType<ApiResponse<T>>(Assert.IsType<OkObjectResult>(action.Result).Value).Data!;
+        var list = Data(await api.GetAll(reviewStatus: "with_case"));
+        var linked = Assert.Single(list.Items);
+        Assert.Equal(draft.Id, linked.DisciplinaryCaseId);
+        Assert.Equal("draft", linked.DisciplinaryState);
+        Assert.Equal(2, Assert.Single(Data(await api.GetAll(reviewStatus: "pending")).Items).Id);
+        Assert.Single(Data(await api.GetFilterOptions(reviewStatus: "with_case")).Deliverymen);
+        var count = Assert.IsType<OkObjectResult>(await api.PendingCount(7, default));
+        Assert.Equal(1, System.Text.Json.JsonSerializer.SerializeToElement(count.Value).GetProperty("count").GetInt32());
+        draft.State = "closed";
+        await db.SaveChangesAsync();
+        var detail = Data(await api.GetById(1, default));
+        Assert.Equal("closed", detail.DisciplinaryState);
+        Assert.Equal(draft.Id, detail.DisciplinaryCaseId);
+        Assert.Equal(DeliveryIncidentReviewStatus.Pending, detail.ReviewStatus);
+        Assert.Empty(db.DeliveryCaseAccesses);
+        Assert.Empty(db.DisciplinaryNotices);
+        Assert.Null(Data(await For(22).GetById(1, default)).DisciplinaryCaseId);
+        Assert.Empty(Data(await For(22).GetAll(reviewStatus: "with_case")).Items);
+    }
+
+    [Fact]
     public async Task GetAll_AdminOnlyReceivesOwnBranch()
     {
         await using var db = CreateDb();
