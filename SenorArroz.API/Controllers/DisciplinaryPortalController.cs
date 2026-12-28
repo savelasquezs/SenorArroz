@@ -73,20 +73,20 @@ public sealed class DisciplinaryPortalController(IApplicationDbContext db, ITena
 
     private static bool Current(DisciplinaryNotice entry,CaseContent data)=>
         data.Publications.Single(p=>Matches(p,entry.DocumentId)).Version>=
-        data.Publications.Last(p=>p.Kind is "approve" or "decide" or "resolve").Version;
+        data.Publications.Last(p=>p.Kind is "warn" or "approve" or "decide" or "resolve").Version;
 
     private static List<CasePublication> Visible(DisciplinaryNotice entry,CaseContent data)
     {
         var release=data.Publications.Single(p=>Matches(p,entry.DocumentId));
-        var later=data.Publications.FirstOrDefault(p=>p.Version>release.Version && p.Kind is "approve" or "decide" or "resolve");
+        var later=data.Publications.FirstOrDefault(p=>p.Version>release.Version && p.Kind is "warn" or "approve" or "decide" or "resolve");
         return data.Publications.Where(p=>later==null||p.Version<later.Version).ToList();
     }
     private static object PublicView(DisciplinaryNotice entry,DisciplinaryCase row,CaseContent data)
     {
         var docs=Visible(entry,data);
-        var opening=docs.Last(x=>x.Kind=="approve");
+        var opening=docs.Last(x=>x.Kind is "approve" or "warn");
         var current=Current(entry,data);
-        return new {row.Employee,row.Version,data.Branch,data.Employer,data.Regulation,data.DefenseDays,
+        return new {row.Employee,row.Version,guidance=opening.Kind=="warn"?opening.Text:null,data.Branch,data.Employer,data.Regulation,data.DefenseDays,
             receiptFor=current && row.State=="approved" && opening.DeliveredAt==null && opening.Id==entry.DocumentId ? (Guid?)opening.Id : null,
             facts=data.Facts.Select(f=>new{f.Day,f.Story,f.Id,f.IncidentId,f.Observation,f.StayContext,f.Articles}),
             docs=docs.Select(p=>new{p.Id,p.Kind,p.Version,p.At,deliveredAt=p.Delivery==null?null:p.DeliveredAt}),
@@ -99,10 +99,10 @@ public sealed class DisciplinaryPortalController(IApplicationDbContext db, ITena
     [HttpPost("receipt")]
     public Task<IActionResult> Receipt(Access input,CancellationToken ct)=>WithNotice(input,true,async(entry,row,data,_)=>
     {
-        var opening=data.Publications.LastOrDefault(p=>p.Kind=="approve");
+        var opening=data.Publications.LastOrDefault(p=>p.Kind is "approve" or "warn");
         if(opening==null || input.FileId!=opening.Id || entry.DocumentId!=opening.Id ||
             entry.AccessedAt==null || !Current(entry,data))return Conflict();
-        if(row.State=="waiting" && opening.DeliveredAt!=null)return Ok(PublicView(entry,row,data));
+        if((row.State=="waiting" || row.State=="closed" && opening.Kind=="warn") && opening.DeliveredAt!=null)return Ok(PublicView(entry,row,data));
         if(row.State!="approved" || opening.DeliveredAt!=null || data.Deadline!=null)return Conflict();
 
         var sources=opening.Sources;
@@ -114,20 +114,21 @@ public sealed class DisciplinaryPortalController(IApplicationDbContext db, ITena
             return Conflict(new {reason="evidence"});
         var files=data.Files.Where(f=>opening.Files.Contains(f.Id)).ToList();
         if(files.Count!=opening.Files.Length)return Conflict(new {reason="evidence"});
-        foreach(var file in files)await storage.VerifiedBytes(file,ct);
+        foreach(var file in files)await storage.VerifyAvailable(file,ct);
 
         var now=clock.UtcNow;
         if(now>=entry.ExpiresAt)return NotFound();
-        var until=CaseProcedure.DefenseDeadline(now,data.DefenseDays,opening.VacationUntil);
+        DateTime? until=opening.Kind=="warn"?null:CaseProcedure.DefenseDeadline(now,data.DefenseDays,opening.VacationUntil);
         var channel=input.Session!.StartsWith("m-",StringComparison.Ordinal)?"correo":"WhatsApp";
-        var receipt=$"Apertura v{opening.Version} en el portal con código por {channel}. PDF, {sources.Length} registros GPS y {files.Count} anexos disponibles.";
+        var title=opening.Kind=="warn"?"Llamado de atención":"Apertura";
+        var receipt=$"{title} v{opening.Version} en el portal con código por {channel}. PDF, {sources.Length} registros GPS y {files.Count} anexos disponibles.";
         var delivered=CaseProcedure.Apply(row,data,new(row.Version,"deliver",receipt,now,until,Confirmed:true),
             now,"Registro automático del portal",null,digital:true)!;
         var origin=DisciplinaryDispatcher.PortalOrigin(config,row.TenantId);
         var link=origin==null ? null : $"{origin}/mi-caso#d-{entry.Id:D}";
         db.DisciplinaryDocuments.Add(new DisciplinaryDocument {TenantId=row.TenantId,CaseId=row.Id,Id=delivered.PrintId(),
             Pdf=DisciplinaryPdf.Render(row,data,delivered,link)});
-        if(entry.ExpiresAt<until.AddDays(1))entry.ExpiresAt=until.AddDays(1);
+        if(until is {} deadline && entry.ExpiresAt<deadline.AddDays(1))entry.ExpiresAt=deadline.AddDays(1);
         row.DueAt=until;
         await SaveActivity(entry,row,data,"deliver",now,ct,receipt);
         return Ok(PublicView(entry,row,data));
@@ -148,7 +149,7 @@ public sealed class DisciplinaryPortalController(IApplicationDbContext db, ITena
     public Task<IActionResult> Download(Access input,CancellationToken ct)=>WithNotice(input,true,async(entry,row,data,phone)=>
     {
         var docs=Visible(entry,data);
-        var opening=docs.Last(x=>x.Kind=="approve");
+        var opening=docs.Last(x=>x.Kind is "approve" or "warn");
         if(input.Source is long source && opening.Sources.Contains(source))
         {
             var snapshot=await db.DisciplinarySources.AsNoTracking().Where(x=>x.CaseId==row.Id&&x.IncidentId==source)
@@ -166,8 +167,7 @@ public sealed class DisciplinaryPortalController(IApplicationDbContext db, ITena
         var item=data.Files.Where(f=>opening.Files.Contains(f.Id)).Concat(data.Responses.Where(x=>x.Author==entry.UserId))
             .FirstOrDefault(f=>f.Id==input.FileId);
         if(item==null)return NotFound();
-        var bytes=await storage.VerifiedBytes(item,ct);
-        return File(bytes,item.Mime,item.Name);
+        return await storage.DownloadEvidence(item,ct);
     },ct);
 
     public record ResponseInput(Guid Id,string Session,long Version,string Action,string Text);

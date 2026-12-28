@@ -21,6 +21,7 @@ public static class CaseProcedure
     public static string? Closure(DisciplinaryCase row, CaseContent data)
     {
         if (row.State != "closed") return null;
+        if (data.Publications.Any(p=>p.Kind=="warn" && p.DeliveredAt!=null)) return "Llamado de atención escrito comunicado. Sin sanción disciplinaria.";
         if (data.Publications.Count == 0) return "Borrador archivado sin sanción ni antecedente disciplinario.";
         return ResultLabel(data.Publications.LastOrDefault(p => p.ClosedAt.HasValue)?.Outcome);
     }
@@ -58,7 +59,7 @@ public static class CaseProcedure
     {
         var state=row.State;
         var text=input.Text?.Trim()??"";
-        var last=data.Publications.LastOrDefault(p=>p.Kind is "approve" or "decide" or "resolve");
+        var last=data.Publications.LastOrDefault(p=>p.Kind is "warn" or "approve" or "decide" or "resolve");
         var opening=data.Publications.LastOrDefault(x=>x.Kind=="approve");
         var until=input.Until?.ToUniversalTime();
         if(input.VacationUntil is {} vacation)
@@ -74,7 +75,8 @@ public static class CaseProcedure
         }
         Check(text.Length<=12000 && input.Review?.Length is not >1200,"Acorta el texto de la actuación.");
         Check(input.Version==row.Version && state!="closed","El expediente cambió o está cerrado.");
-        if(input.Action is not ("approve" or "deadline"))Check(text.Length>0,"Registra la actuación y su fundamento.");
+        if(last?.Kind=="warn")Check(input.Action=="deliver","El llamado solo admite registrar la entrega.");
+        if(input.Action is not ("approve" or "deadline" or "warn"))Check(text.Length>0,"Registra la actuación y su fundamento.");
         string Result(string? existing = null)
         {
             var outcome = existing ?? input.Outcome;
@@ -125,9 +127,22 @@ public static class CaseProcedure
                 data.ReplacedOpenings.Add(opening!);
                 data.Publications.Clear();
                 data.DefenseDays=configuredDays;
+                data.DraftKind="approve";
                 row.State="draft";
                 break;
+            case "warn":
             case "approve":
+                if(input.Action=="warn")
+                {
+                    Check(state=="draft" && data.DraftKind=="warn" && data.Publications.Count==0 &&
+                        input.Outcome==null && until==null && !string.IsNullOrWhiteSpace(data.Guidance) && data.Guidance.Length<=600,
+                        "Revisa el llamado y escribe la orientación concreta para el trabajador.");
+                    Check(data.Facts.All(f=>f.Articles.Any(Regulation.WrittenFirst) &&
+                        f.Articles.All(code=>!code.StartsWith("124.") || Regulation.WrittenFirst(code))),
+                        "Cada hecho necesita un numeral del artículo 124 que contemple llamado escrito. Revisa la escala del RIT.");
+                    text=data.Guidance!.Trim();
+                }
+                else Check(data.DraftKind!="warn","Cambia el tipo de comunicación antes de aprobar una apertura.");
                 Check(state is "draft" or "amending" && input.Confirmed,"Comprueba el contenido y los soportes antes de aprobar.");
                 Check(effective.HasValue && !string.IsNullOrWhiteSpace(data.Employer) && !string.IsNullOrWhiteSpace(signer) &&
                     data.Regulation==Regulation.Version,"Falta validar el empleador, la firma o la vigencia del reglamento.");
@@ -138,12 +153,19 @@ public static class CaseProcedure
                 Check(state!="amending" || data.Files.Any(f=>!opening!.Files.Contains(f.Id)),"Añade la prueba nueva antes de emitir otra apertura.");
                 row.State="approved";
                 data.Deadline=null;
-                return Publish("approve");
+                return Publish(input.Action);
             case "deliver":
                 Check(state is "approved" or "decided" or "resolved" && last!=null && last.DeliveredAt==null,"No hay una comunicación pendiente.");
                 var at=input.At?.ToUniversalTime();
                 Check(input.Confirmed && at!=null && at>=last!.At.AddSeconds(-59) && at<=now,
                     "Confirma la fecha real y la entrega de todos los anexos después de la emisión.");
+                if(last!.Kind=="warn")
+                {
+                    Check(state=="approved" && until==null && input.Outcome==null,"El llamado no establece plazo ni sanción.");
+                    row.State="closed";
+                    return Replace(last with {DeliveredAt=at,Receipt=text,ClosedAt=now,
+                        Delivery=new(Guid.NewGuid(),digital ? "Portal privado" : "Personal",null,signer)});
+                }
                 if(state=="approved")
                 {
                     if(last!.VacationUntil is {} end)

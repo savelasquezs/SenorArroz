@@ -34,6 +34,9 @@ public static class Regulation
         ["inasistencia|ausencia|falto al trabajo"] = ["117.13","118.7","124.13"]
     };
 
+    public static bool WrittenFirst(string code) => code.StartsWith("124.",StringComparison.Ordinal)
+        && int.TryParse(code.AsSpan(4),out var n) && n is >=1 and <=12 or 17 or 19 or 22 or 23 or 26 or 27 or >=29 and <=32 or >=44 and <=47;
+
     public static bool Allowed(string code, string story)
     {
         if (!Catalog.ContainsKey(code)) return false;
@@ -58,7 +61,7 @@ public static class Regulation
             .Where(r=>r.Code switch {
                 "124.1" => topics.Contains("117.1") && minutes.Success,
                 "117.13" => Regex.IsMatch(text,"avis|report|inform|ausencia"),
-                "124.3" => text.Contains("personal") && text.Contains("sin afecta"),
+                "124.3" => topics.Contains("117.12") && !Regex.IsMatch(text,"reiter|varias veces|repetid"),
                 "124.16" => Regex.IsMatch(text,"reiter|varias veces|repetid") && Regex.IsMatch(text,"afect|interrump"),
                 "124.21" or "117.24" => topics.Contains("117.24"),
                 "118.22" or "124.20" => topics.Contains("124.20"),
@@ -67,7 +70,9 @@ public static class Regulation
                 Words=Regex.Matches(Normalize(r.Text),@"\b[a-z]{5,}\b").Select(m=>m.Value).Distinct().Where(knownWords.Contains).ToArray() })
             .Where(x=>x.Rank>=0 || x.Words.Length>=2).OrderBy(x=>x.Rank<0?99:x.Rank).ThenByDescending(x=>x.Words.Length)
             .Take(10).ToArray();
-        var warning=reviewRoute ? "La permanencia no coincide con los horarios registrados de almuerzo ni de permisos aprobados. Falta aclarar el motivo de la parada."
+        var warning=topics.Contains("117.12") && !reviewRoute
+            ? "El uso del celular por sí solo no determina la falta. Verifica si fue personal, si se repitió y qué efecto tuvo en el servicio."
+            : reviewRoute ? "La permanencia no coincide con los horarios registrados de almuerzo ni de permisos aprobados. Falta aclarar el motivo de la parada."
             : topics.Contains("117.1") && !Allowed("124.1",story)
             ? "El numeral 124.1 solo cubre retrasos de 10 a 30 minutos. Verifica el turno comunicado." : null;
         Assessment Manual() => new("local", candidates.Where(x=>x.Rank>=0).Take(3).Select(x=>
@@ -80,7 +85,9 @@ public static class Regulation
             : new Suggestion(x.Rule.Code,x.Rule.Code switch {
                 "117.1"=>"El reporte menciona un posible incumplimiento del horario.",
                 "124.1"=>"Los minutos reportados están entre 10 y 30. Falta valorar la justificación.",
-                "117.12"=>"Se reporta uso de un dispositivo durante la jornada.",
+                "117.12"=>"El RIT exige uso responsable del dispositivo durante la jornada.",
+                "124.3"=>"Solo aplica al uso personal ocasional sin afectación a la operación.",
+                "124.16"=>"Exige uso personal reiterado con afectación a la atención o la operación.",
                 "124.20" or "118.22"=>"Se reporta una posible alteración del recorrido o rastreo.",
                 "124.15" or "117.5" or "124.27"=>"El relato alude al trato entre personas.",
                 _=>"Coincidencia temática con el relato. Revisa las condiciones del numeral."},

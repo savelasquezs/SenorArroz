@@ -66,7 +66,7 @@ public sealed partial class DisciplinaryCasesController
         var row=await Find(id,ct);
         if(row==null)return NotFound();
         var data=Read(row);
-        var document=data.Publications.LastOrDefault(p=>p.Kind is "approve" or "decide" or "resolve");
+        var document=data.Publications.LastOrDefault(p=>p.Kind is "warn" or "approve" or "decide" or "resolve");
         var (phone,verified)=await sender.DisciplineContactAsync(row.TenantId,row.UserId,row.BranchId,ct);
         var entries=await db.DisciplinaryNotices.AsNoTracking().Where(x=>x.CaseId==id)
             .OrderByDescending(x=>x.CreatedAt).ToListAsync(ct);
@@ -92,7 +92,7 @@ public sealed partial class DisciplinaryCasesController
         var row=await Find(id,ct);
         if(row==null)return NotFound();
         var data=Read(row);
-        var document=data.Publications.LastOrDefault(p=>p.Kind is "approve" or "decide" or "resolve");
+        var document=data.Publications.LastOrDefault(p=>p.Kind is "warn" or "approve" or "decide" or "resolve");
         if(row.Version!=request.Version||document?.Id!=request.DocumentId||row.State is "closed" or "amending" or "draft"
             ||await DisciplinaryNotifications.Retracted(db,id,ct))return ConflictVersion();
         var previous=await db.DisciplinaryNotices.Where(x=>x.DocumentId==request.DocumentId)
@@ -100,7 +100,7 @@ public sealed partial class DisciplinaryCasesController
         if(previous is {RevokedAt:null})return Conflict(new{message="Ya existe un aviso. Antes de renovar, revisa la entrega y retira el acceso anterior."});
         var (phone,verified)=await sender.DisciplineContactAsync(row.TenantId,row.UserId,row.BranchId,ct);
         if(!verified||phone==null||phone[^4..]!=request.Ending)return Conflict(new{message="El contacto cambió o requiere verificación."});
-        foreach(var file in data.Files)await storage.VerifiedBytes(file,ct);
+        foreach(var file in data.Files)await storage.VerifyAvailable(file,ct);
         var deadline=row.State=="approved" && document.VacationUntil.HasValue
             ? CaseProcedure.DefenseDeadline(clock.UtcNow,data.DefenseDays,document.VacationUntil)
             : row.State=="waiting"?data.Deadline:data.ReviewUntil;

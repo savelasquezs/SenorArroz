@@ -1,4 +1,6 @@
 using System.Text.Json;
+using Google.Cloud.Storage.V1;
+using SenorArroz.Domain.Exceptions;
 using Microsoft.Extensions.DependencyInjection;
 using SenorArroz.API.Services;
 using Microsoft.AspNetCore.Mvc;
@@ -50,8 +52,96 @@ public sealed class DisciplinaryCaseTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task PrivateVideoCanAccompanyWrittenGuidanceWithoutStartingProceedings(bool mov)
+    {
+        static byte[] Box(string tag,byte[] content) =>
+            [..BitConverter.GetBytes(System.Net.IPAddress.HostToNetworkOrder(content.Length+8)),..System.Text.Encoding.ASCII.GetBytes(tag),..content];
+        byte[] video=[..Box("ftyp",mov?"qt  0000"u8.ToArray():"isom0000"u8.ToArray()),
+            ..Box("moov",Box("trak",Box("mdia",Box("hdlr","00000000vide"u8.ToArray())))),..Box("mdat",new byte[6*1024*1024])];
+        var mime=mov?"video/quicktime":"video/mp4";
+        var name=mov?"Soporte.mov":"Soporte.mp4";
+        Microsoft.AspNetCore.Http.FormFile FileOf(byte[] bytes)=>new(new MemoryStream(bytes),0,bytes.Length,"file",name)
+            {Headers=new Microsoft.AspNetCore.Http.HeaderDictionary(),ContentType=mime};
+        var client=new Mock<StorageClient>(MockBehavior.Strict);
+        using var stored=new MemoryStream();
+        var saved=new Google.Apis.Storage.v1.Data.Object {Generation=22,Size=(ulong)video.Length,ContentType=mime};
+        client.Setup(c=>c.GetBucketAsync("private",null,default)).ReturnsAsync(new Google.Apis.Storage.v1.Data.Bucket{
+            IamConfiguration=new(){PublicAccessPrevention="enforced"}});
+        client.Setup(c=>c.UploadObjectAsync("private",It.IsAny<string>(),mime,It.IsAny<Stream>(),
+            It.Is<UploadObjectOptions>(o=>o.IfGenerationMatch==0),default,null))
+            .Callback((string _,string key,string _,Stream stream,UploadObjectOptions _,CancellationToken _,IProgress<Google.Apis.Upload.IUploadProgress> _)=>{
+                Assert.Equal(0,stream.Position);
+                Assert.Equal(video.Length,stream.Length);
+                stream.CopyTo(stored);
+                saved.Name=key;
+            }).ReturnsAsync(saved);
+        client.Setup(c=>c.GetObjectAsync("private",It.Is<string>(k=>k==saved.Name),null,default)).ReturnsAsync(saved);
+        client.Setup(c=>c.DownloadObjectAsync("private",It.Is<string>(k=>k==saved.Name),It.IsAny<Stream>(),
+            It.Is<DownloadObjectOptions>(o=>o.IfGenerationMatch==22),default,null))
+            .Callback((string _,string _,Stream stream,DownloadObjectOptions _,CancellationToken _,IProgress<Google.Apis.Download.IDownloadProgress> _)=>{stored.Position=0;stored.CopyTo(stream);})
+            .ReturnsAsync(saved);
+        config["EmployeeLeaves:PrivateBucket"]="private";
+        var api=new DisciplinaryCasesController(db,Actor(9),new TestBranchContext(1),clock,config,
+            new DisciplinaryStorage(config,TestTenantContext.Default,client.Object),
+            new DeliveryCaseMessenger(db,config,Mock.Of<IWhatsAppCloudClient>()));
+        var phone=fact with {Story="Durante la jornada se observó un uso personal ocasional del celular. La atención y los domicilios continuaron sin interrupción.",Articles=["124.3"]};
+        const string guidance="Reserve el uso personal del celular para los descansos. Si necesita atender una urgencia, avise a la persona encargada.";
+        await api.Save(id,new(0,2,1,[phone],"warn",guidance),default);
+        await Assert.ThrowsAsync<BusinessException>(()=>api.Attach(id,fact.Id,1,FileOf("%PDF-000"u8.ToArray()),default));
+        await Assert.ThrowsAsync<BusinessException>(()=>api.Attach(id,fact.Id,1,FileOf(video[..56]),default));
+        Assert.IsType<OkObjectResult>(await api.Attach(id,fact.Id,1,FileOf(video),default));
+        var row=await db.DisciplinaryCases.SingleAsync();
+        var file=JsonSerializer.Deserialize<CaseContent>(row.Content)!.Files.Single();
+        Assert.StartsWith("tenants/1/disciplinary-cases/",file.Key);
+        Assert.Equal(22,file.Generation);
+        var attachment=Assert.IsType<FileStreamResult>(await api.Download(id,file.Id,default));
+        await using(var download=attachment.FileStream)
+            Assert.Equal(System.Security.Cryptography.SHA256.HashData(video),await System.Security.Cryptography.SHA256.HashDataAsync(download));
+        var preview=Assert.IsType<FileContentResult>(await api.Pdf(id,default));
+        Assert.Equal("llamado-borrador-v2.pdf",preview.FileDownloadName);
+        saved.Generation++;
+        await Assert.ThrowsAsync<BusinessException>(()=>api.Advance(id,new(2,"warn",Confirmed:true),default));
+        saved.Generation--;
+        await Assert.ThrowsAsync<BusinessException>(()=>api.Advance(id,new(2,"approve",Confirmed:true),default));
+        Assert.IsType<OkObjectResult>(await api.Advance(id,new(2,"warn",Confirmed:true),default));
+        Assert.Empty(db.DisciplinaryNotices);
+        Assert.Empty(db.EmailOutboxMessages);
+        await Assert.ThrowsAsync<BusinessException>(()=>api.Advance(id,new(3,"amend","Otra prueba"),default));
+        await Assert.ThrowsAsync<BusinessException>(()=>api.Advance(id,new(3,"deliver","Entrega",clock.UtcNow,clock.UtcNow.AddDays(10),Confirmed:true),default));
+        Assert.IsType<OkObjectResult>(await api.Advance(id,new(3,"deliver","Entrega en sede",clock.UtcNow,Confirmed:true),default));
+        var content=JsonSerializer.Deserialize<CaseContent>(row.Content)!;
+        Assert.Equal("closed",row.State);
+        Assert.Null(row.DueAt);
+        Assert.Null(content.Deadline);
+        Assert.Equal(guidance,content.Publications.Single().Text);
+        Assert.Null(content.Publications.Single().Outcome);
+        Assert.Contains("Sin sanción",CaseProcedure.Closure(row,content));
+        var copy=Assert.IsType<FileContentResult>(await api.Pdf(id,default));
+        using var pdf=PdfReader.Open(new MemoryStream(copy.FileContents),PdfDocumentOpenMode.Import);
+        Assert.Equal("Llamado de atención escrito",pdf.Info.Title);
+        Assert.Equal(1,pdf.PageCount);
+        var second=Guid.NewGuid();
+        await api.Save(second,new(0,2,1,[phone]),default);
+        var history=Assert.IsType<OkObjectResult>(await api.Precedents(second,default));
+        Assert.Single(JsonSerializer.SerializeToElement(history.Value).EnumerateArray());
+    }
+
+    [Fact]
+    public void WrittenGuidanceRequiresAnApplicableRuleForEachFact()
+    {
+        var row=new DisciplinaryCase();
+        var data=new CaseContent{DraftKind="warn",Guidance="Orientación",Facts=[fact with {Articles=["124.3","124.16"]}]};
+        var error=Assert.Throws<BusinessException>(()=>CaseProcedure.Apply(row,data,new(0,"warn",Confirmed:true),clock.UtcNow,"Responsable",null));
+        Assert.Contains("escala",error.Message);
+        Assert.Equal("draft",row.State);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     [InlineData(false,true)]
-    public async Task PairedNoticesKeepChangesPrivateAndRequireIndependentVerification(bool appeal,bool automatic=false)
+    [InlineData(false,true,true)]
+    public async Task PairedNoticesKeepChangesPrivateAndRequireIndependentVerification(bool appeal,bool automatic=false,bool warning=false)
     {
         config["Discipline:1:Portal"]="true";
         config["Discipline:1:NotifyBoth"]="true";
@@ -79,7 +169,7 @@ public sealed class DisciplinaryCaseTests : IDisposable
         var portal=new DisciplinaryPortalController(db,TestTenantContext.Default,config,clock,
             new Microsoft.AspNetCore.DataProtection.EphemeralDataProtectionProvider(),messenger,
             new DisciplinaryStorage(config,TestTenantContext.Default),email.Object);
-        await Api().Save(id,new(0,2,1,[fact with {IncidentId=1}]),default);
+        await Api().Save(id,new(0,2,1,[fact with {IncidentId=1}],warning?"warn":null,warning?"Respete el horario.":null),default);
         Assert.Empty(db.EmailOutboxMessages);
         Assert.Empty(db.DisciplinaryNotices);
         var row=await db.DisciplinaryCases.SingleAsync();
@@ -127,7 +217,7 @@ public sealed class DisciplinaryCaseTests : IDisposable
             return JsonSerializer.SerializeToElement(verified.Value,JsonSerializerOptions.Web);
         }
 
-        var first=await Publish(new(row.Version,"approve"),true);
+        var first=await Publish(new(row.Version,warning?"warn":"approve"),true);
         var access=await View(first);
         Assert.Equal("approved",row.State);
         Assert.Null(JsonSerializer.Deserialize<CaseContent>(row.Content)!.Deadline);
@@ -143,6 +233,17 @@ public sealed class DisciplinaryCaseTests : IDisposable
         {
             var input=new DisciplinaryPortalController.Access(first.Id,Session:session,FileId:first.DocumentId);
             Assert.IsType<OkObjectResult>(await portal.Receipt(input,default));
+            if(warning)
+            {
+                Assert.Equal("closed",row.State);
+                Assert.Null(row.DueAt);
+                Assert.Equal("Respete el horario.",access.GetProperty("record").GetProperty("guidance").GetString());
+                var version=row.Version;
+                Assert.IsType<OkObjectResult>(await portal.Receipt(input,default));
+                Assert.Equal(version,row.Version);
+                Assert.IsType<FileContentResult>(await portal.Download(input,default));
+                return;
+            }
             Assert.Equal("waiting",row.State);
             Assert.Equal(new DateTime(2026,12,11,4,59,59,999,DateTimeKind.Utc),row.DueAt);
             Assert.True(first.ExpiresAt>=row.DueAt.Value.AddDays(1));

@@ -11,19 +11,52 @@ namespace SenorArroz.Infrastructure.Storage;
 public sealed class EmployeeLeaveStorage(IConfiguration configuration, ICurrentTenant tenant)
     : PrivateEvidenceStorage(configuration, tenant, "employee-leaves"), IEmployeeLeaveStorage { }
 
-public sealed class DisciplinaryStorage(IConfiguration configuration, ICurrentTenant tenant)
-    : PrivateEvidenceStorage(configuration, tenant, "disciplinary-cases") { }
-
-public abstract class PrivateEvidenceStorage(IConfiguration configuration, ICurrentTenant tenant, string folder)
+public sealed class DisciplinaryStorage(IConfiguration configuration, ICurrentTenant tenant, StorageClient? storageClient = null)
+    : PrivateEvidenceStorage(configuration, tenant, "disciplinary-cases", storageClient)
 {
-    private StorageClient? client;
-    private StorageClient Client => client ??= StorageClient.Create();
-    private string Bucket => configuration["EmployeeLeaves:PrivateBucket"]?.Trim()
+    public const int MaxVideoBytes = 100 * 1024 * 1024;
+
+    public async Task<(string Key, long Generation)> UploadVideo(Guid caseId, Guid id, Stream stream, string mime, CancellationToken ct)
+    {
+        if (stream.Length is <= 0 or > MaxVideoBytes || mime is not ("video/mp4" or "video/quicktime"))
+            throw new BusinessException("Usa un video MP4 o MOV de hasta 100 MiB.");
+        await EnsurePrivateAsync(ct);
+        var key = $"{Prefix}{caseId:D}/{id:D}/{Guid.NewGuid():N}";
+        var saved = await Client.UploadObjectAsync(Bucket, key, mime, stream, new UploadObjectOptions { IfGenerationMatch = 0 }, ct);
+        if (saved.Generation == null || saved.Size != (ulong)stream.Length)
+            throw new BusinessException("No se pudo confirmar la carga del video.");
+        return (key, saved.Generation.Value);
+    }
+
+    public async Task VerifyVideo(string key, int size, string mime, long generation, CancellationToken ct)
+    {
+        ValidateKey(key);
+        if (size is <= 0 or > MaxVideoBytes || generation <= 0) throw new BusinessException("Video no válido.");
+        await EnsurePrivateAsync(ct);
+        var info = await Client.GetObjectAsync(Bucket, key, cancellationToken: ct);
+        if (info.Generation != generation || info.Size != (ulong)size || info.ContentType != mime ||
+            info.Metadata?.ContainsKey("firebaseStorageDownloadTokens") == true)
+            throw new BusinessException("El video no coincide con el soporte privado registrado.");
+    }
+
+    public async Task DownloadVideo(string key, int size, string mime, long generation, Stream destination, CancellationToken ct)
+    {
+        await VerifyVideo(key, size, mime, generation, ct);
+        await Client.DownloadObjectAsync(Bucket, key, destination, new DownloadObjectOptions { IfGenerationMatch = generation }, ct);
+        if (destination.Length != size) throw new BusinessException("Video incompleto.");
+    }
+}
+
+public abstract class PrivateEvidenceStorage(IConfiguration configuration, ICurrentTenant tenant, string folder, StorageClient? storageClient = null)
+{
+    private StorageClient? client = storageClient;
+    protected StorageClient Client => client ??= StorageClient.Create();
+    protected string Bucket => configuration["EmployeeLeaves:PrivateBucket"]?.Trim()
         is { Length: > 0 } name ? name : throw new BusinessException("Los soportes privados aún no están configurados.");
-    private string Prefix => tenant.HasTenant ? $"tenants/{tenant.TenantId}/{folder}/"
+    protected string Prefix => tenant.HasTenant ? $"tenants/{tenant.TenantId}/{folder}/"
         : throw new UnauthorizedAccessException();
 
-    private async Task EnsurePrivateAsync(CancellationToken ct)
+    protected async Task EnsurePrivateAsync(CancellationToken ct)
     {
         var bucket = await Client.GetBucketAsync(Bucket, cancellationToken: ct);
         if (bucket.IamConfiguration?.PublicAccessPrevention != "enforced")
@@ -66,7 +99,7 @@ public abstract class PrivateEvidenceStorage(IConfiguration configuration, ICurr
         catch (GoogleApiException ex) when (ex.HttpStatusCode == System.Net.HttpStatusCode.NotFound) { }
     }
 
-    private void ValidateKey(string key)
+    protected void ValidateKey(string key)
     {
         if (!key.StartsWith(Prefix, StringComparison.Ordinal) || key.Contains("..", StringComparison.Ordinal))
             throw new UnauthorizedAccessException();

@@ -44,7 +44,7 @@ public sealed partial class DisciplinaryCasesController
         var signature=config[$"{Policy}:Signatures:{user.Id}"];
         if(string.IsNullOrWhiteSpace(signature))return BadRequest(new{message="Configura la persona autorizada para decidir."});
         var digital=input.Action=="deliverDigital";
-        var current=data.Publications.LastOrDefault(p=>p.Kind is "approve" or "decide" or "resolve");
+        var current=data.Publications.LastOrDefault(p=>p.Kind is "warn" or "approve" or "decide" or "resolve");
         if(digital && current==null)return ConflictVersion();
         DisciplinaryNotice? notice=null;
         if(input.Action=="correctTerm")
@@ -67,14 +67,14 @@ public sealed partial class DisciplinaryCasesController
                 input=input with {Action="deliver", At=input.At<read?read:input.At,Text="Portal privado. "+input.Text};
             }
         }
-        if(input.Action is "approve" or "deliver" or "decide")
+        if(input.Action is "warn" or "approve" or "deliver" or "decide")
         {
             var sources=data.Facts.Where(x=>x.IncidentId.HasValue).Select(x=>x.IncidentId!.Value).ToArray();
             if(sources.Length>0)
             {
                 var valid=await DisciplinaryEvidence.AvailableSources(db,row,sources).ToListAsync(ct);
                 if(valid.Count!=sources.Length)return Conflict(new{message="Hay una prueba GPS incompleta, retirada o no disponible. Revisa el caso."});
-                if(input.Action=="approve" && input.Confirmed && row.State=="draft")
+                if(input.Action is ("warn" or "approve") && input.Confirmed && row.State=="draft")
                 {
                     var changed=false;
                     foreach(var stay in valid.Where(x=>x.IncidentType==DeliveryTrackingIncidentType.Stay))
@@ -95,7 +95,7 @@ public sealed partial class DisciplinaryCasesController
                 }
             }
             if(input.Action!="decide")
-                foreach(var file in data.Files)await storage.VerifiedBytes(file,ct);
+                foreach(var file in data.Files)await storage.VerifyAvailable(file,ct);
         }
         var publication=CaseProcedure.Apply(row,data,input,clock.UtcNow,signature,
             DateOnly.TryParseExact(config[$"{Policy}:EffectiveFrom"],"yyyy-MM-dd",out var effective)?effective:null,digital:digital,configuredDays:ConfiguredDays);
@@ -121,7 +121,7 @@ public sealed partial class DisciplinaryCasesController
         if(input.NotifyContact!=null)
         {
             if(!NotifyBoth || !input.Confirmed || PortalOrigin==null || publication==null ||
-                !(input.Action is "approve" or "deadline" or "decide" or "resolve" or "close" ||
+                !(input.Action is "warn" or "approve" or "deadline" or "decide" or "resolve" or "close" ||
                     input.Action=="deliver" && (input.Until!=null || row.State=="closed")))return BadRequest();
             queued=await QueueBoth(row,publication.PrintId(),input.NotifyContact,accessUntil,ct);
             if(queued==null)return Conflict(new{message="Revisa los datos de contacto y las pruebas. No se guardó la actuación ni se enviaron avisos."});
@@ -129,11 +129,16 @@ public sealed partial class DisciplinaryCasesController
         if(publication!=null)
         {
             string? evidenceUrl=null;
-            if(publication.Kind=="approve" && data.Facts.Any(f=>f.StayContext!=null))
+            if(publication.Kind is ("warn" or "approve") && data.Files.Count>0 && PortalOrigin is {} portal)
+            {
+                var access=queued ?? notice;
+                if(access!=null && (queued!=null || await CanOpen(access,ct)))evidenceUrl=$"{portal}/mi-caso#d-{access.Id:D}";
+            }
+            if(publication.Kind is ("warn" or "approve") && data.Facts.Any(f=>f.StayContext!=null))
             {
                 if(DisciplinaryDispatcher.Active(config,row.TenantId) && PortalOrigin is {} origin)
                 {
-                    if(input.Action=="approve" && queued==null)
+                    if(input.Action is ("warn" or "approve") && queued==null)
                     {
                         if(CanSend && !NotifyBoth)
                         {
@@ -146,7 +151,7 @@ public sealed partial class DisciplinaryCasesController
                             if(contact.Phone!=null)notice=AddAccess(row,publication.Id,contact.Phone,AccessExpiry(accessUntil),"pdf");
                         }
                     }
-                    var noticeId=input.Action=="approve" ? queued?.Id ?? notice?.Id ?? publication.EvidenceNoticeId :
+                    var noticeId=input.Action is ("warn" or "approve") ? queued?.Id ?? notice?.Id ?? publication.EvidenceNoticeId :
                         notice!=null && await CanOpen(notice,ct) ? notice.Id : queued?.Id;
                     if(noticeId.HasValue)evidenceUrl=$"{origin}/mi-caso#d-{noticeId:D}";
                 }

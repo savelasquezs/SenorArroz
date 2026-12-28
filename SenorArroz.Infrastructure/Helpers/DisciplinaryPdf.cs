@@ -19,8 +19,11 @@ public static class DisciplinaryPdf
         using var stream = typeof(DisciplinaryPdf).Assembly.GetManifestResourceStream("SenorArroz.Infrastructure.Assets.SenorArroz.png")!;
         using var logo = XImage.FromStream(stream);
         var preview = issued == null && row.State is "draft" or "amending";
+        var warning = issued?.Kind == "warn" || preview && data.DraftKind == "warn";
         var title = issued?.Kind switch
         {
+            "warn" => "Llamado de atención escrito",
+            null when warning => "Borrador de llamado de atención",
             null when preview => "Borrador de apertura",
             "approve" => "Apertura de proceso disciplinario",
             "receipt" => "Constancia de entrega",
@@ -95,11 +98,11 @@ public static class DisciplinaryPdf
         void Delivery(CasePublication publication)
         {
             if (publication.Delivery is not { } delivery || publication.DeliveredAt is not { } received) return;
-            var name = publication.Kind switch { "approve" => "Apertura", "decide" => "Decisión", _ => "Resolución" };
+            var name = publication.Kind switch { "warn" => "Llamado escrito", "approve" => "Apertura", "decide" => "Decisión", _ => "Resolución" };
             var channel = delivery.Channel == "Personal" ? "Entrega personal" : "Entrega por portal privado";
             g.DrawString($"{name} v{publication.Version}  ·  {channel}", label, green, Left, y + 16);
             g.DrawString(Stamp(received), small, ink, Left, y + 30);
-            if (publication.Kind == "resolve")
+            if (publication.Kind is "resolve" or "warn")
             {
                 RightText("Cierre del expediente", label, green, y + 16);
                 RightText(Stamp(publication.ClosedAt!.Value), small, ink, y + 30);
@@ -241,9 +244,22 @@ public static class DisciplinaryPdf
             }
         }
 
+        void EvidenceLink(string link, string caption)
+        {
+            using var code = QRCodeGenerator.GenerateQrCode(link, QRCodeGenerator.ECCLevel.M);
+            InvoicePdf.DrawQr(g, code, Right - 64, y, 64);
+            var page = doc.Pages[doc.PageCount - 1];
+            page.AddWebLink(new PdfRectangle(g.Transformer.WorldToDefaultPage(new XRect(Right - 64, y, 64, 64))), link);
+            var width = g.MeasureString(caption, label).Width;
+            g.DrawString(caption, label, green, Left, y + 10);
+            g.DrawLine(new XPen(XColor.FromArgb(0, 94, 73), .6), Left, y + 12, Left + width, y + 12);
+            page.AddWebLink(new PdfRectangle(g.Transformer.WorldToDefaultPage(new XRect(Left, y, width, 15))), link);
+            g.DrawString("Solicite el código en el enlace o pida copia en la sede.", small, muted, Left + width + 10, y + 10);
+        }
+
         Page();
         var hasStay = data.Facts.Any(f => f.StayContext != null);
-        if ((preview || issued?.Kind == "approve") && !hasStay)
+        if (!warning && (preview || issued?.Kind == "approve") && !hasStay)
             Paragraph("Abrimos una investigación sobre los hechos descritos a continuación. La valoración es provisional. Antes de decidir, escucharemos su versión y revisaremos las pruebas.");
         if (issued?.ClosedAt is { } closed && CaseProcedure.ResultLabel(issued.Outcome) is { } result)
         {
@@ -253,13 +269,13 @@ public static class DisciplinaryPdf
             if (issued.Kind == "decide") Paragraph($"Cierre sin impugnación el {Stamp(closed)} (Colombia).", secondary: true);
         }
         else if (issued?.Kind is "decide" or "resolve") Highlight("Resultado", issued.Text);
-        if (issued == null || issued.Kind is "approve" or "decide")
+        if (issued == null || issued.Kind is "warn" or "approve" or "decide")
         {
             for (int i = 0; i < data.Facts.Count; i++)
             {
                 var fact = data.Facts[i];
                 var day = fact.Day?.ToString("d 'de' MMMM 'de' yyyy", Spanish) ?? "Fecha por confirmar";
-                var subject = data.Facts.Count > 1 ? $"Hecho {i + 1}" : issued?.Kind == "decide" ? "Hecho revisado" : "Hecho que se revisa";
+                var subject = data.Facts.Count > 1 ? $"Hecho {i + 1}" : issued?.Kind == "decide" ? "Hecho revisado" : warning ? "Hecho observado" : "Hecho que se revisa";
                 Section($"{subject}   ·   {day}");
                 Paragraph(string.IsNullOrWhiteSpace(fact.Story) ? "Relato pendiente" : fact.Story);
                 if (issued?.Kind == "decide")
@@ -278,16 +294,7 @@ public static class DisciplinaryPdf
                     var firstPage = doc.PageCount;
                     if (link != null)
                     {
-                        using var code = QRCodeGenerator.GenerateQrCode(link, QRCodeGenerator.ECCLevel.M);
-                        InvoicePdf.DrawQr(g, code, Right - 64, y, 64);
-                        var page = doc.Pages[doc.PageCount - 1];
-                        page.AddWebLink(new PdfRectangle(g.Transformer.WorldToDefaultPage(new XRect(Right - 64, y, 64, 64))), link);
-                        const string caption = "Abrir evidencia GPS";
-                        var width = g.MeasureString(caption, label).Width;
-                        g.DrawString(caption, label, green, Left, y + 10);
-                        g.DrawLine(new XPen(XColor.FromArgb(0, 94, 73), .6), Left, y + 12, Left + width, y + 12);
-                        page.AddWebLink(new PdfRectangle(g.Transformer.WorldToDefaultPage(new XRect(Left, y, width, 15))), link);
-                        g.DrawString("Solicite el código en el enlace o pida copia en la sede.", small, muted, Left + width + 10, y + 10);
+                        EvidenceLink(link, "Abrir evidencia GPS");
                         y += 18;
                     }
                     if (stay.Orders.Length == 0) Paragraph("Sin pedido vinculado a la permanencia.", rightInset: margin);
@@ -306,7 +313,7 @@ public static class DisciplinaryPdf
                 if (fact.Articles.Length > 0)
                 {
                     Keep(82);
-                    Section("Posible falta y fundamento en el reglamento");
+                    Section(warning ? "Reglamento interno de trabajo" : "Posible falta y fundamento en el reglamento");
                     foreach (var code in fact.Articles)
                     {
                         var rule = Regulation.Catalog[code];
@@ -331,8 +338,21 @@ public static class DisciplinaryPdf
             }
         }
 
+        if (!hasStay && data.Files.Count > 0 && evidenceUrl != null && issued?.Kind is "warn" or "approve")
+        {
+            Keep(90);
+            y += 12;
+            EvidenceLink(evidenceUrl, "Consultar soportes");
+            y += 66;
+        }
         switch (issued?.Kind)
         {
+            case "warn":
+            case null when warning:
+                Highlight("Qué debe corregir", issued?.Text ?? (string.IsNullOrWhiteSpace(data.Guidance) ? "Orientación pendiente" : data.Guidance), 115);
+                y += 12;
+                Paragraph("Este llamado es una medida de orientación del artículo 122, parágrafo 1 del RIT. No impone sanción ni requiere descargos. Recibirlo no implica aceptar los hechos. Puede aclararlos o solicitar los soportes en la sede.", secondary: true, reserve: 44);
+                break;
             case null when !preview:
                 Highlight("Borrador pendiente de revisión", $"Dispondrá de {data.DefenseDays} días hábiles para sus descargos. Este borrador no inicia el plazo ni implica una sanción.");
                 break;
