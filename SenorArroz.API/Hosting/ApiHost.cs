@@ -424,6 +424,7 @@ public static class ApiHost
                     .Get<string[]>() ?? [];
                 policy
                     .WithOrigins(allowedOrigins)
+                    .SetPreflightMaxAge(TimeSpan.FromMinutes(5))
                     .AllowAnyMethod()
                     .AllowAnyHeader()
                     .WithExposedHeaders("X-Order-Id", "X-Order-Version")
