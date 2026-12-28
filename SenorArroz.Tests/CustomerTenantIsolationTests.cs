@@ -13,6 +13,43 @@ namespace SenorArroz.Tests;
 
 public sealed class CustomerTenantIsolationTests
 {
+    [Theory]
+    [InlineData("6041234567", null, null)]
+    [InlineData("6041234567", "3001111111", "3001111111")]
+    [InlineData("3001111111", "6041234567", "3001111111")]
+    public async Task CreateCustomer_KeepsFixedLinesOnlyAsContacts(string first, string? second, string? mobile)
+    {
+        await using var db = CreateDb();
+        db.Branches.Add(new Branch { Id = 1, TenantId = 1, Name = "A", Address = "A", Phone1 = "1" });
+        await db.SaveChangesAsync();
+        var mapper = new Mock<IMapper>();
+        mapper.Setup(value => value.Map<CustomerDto>(It.IsAny<object>())).Returns(new CustomerDto());
+        var handler = new CreateCustomerHandler(
+            new CustomerRepository(db, new FixedTenant(1)),
+            new AddressRepository(db, new FixedTenant(1)),
+            new NeighborhoodRepository(db),
+            mapper.Object,
+            Mock.Of<ILoyaltyCycleService>(),
+            new FixedTenant(1));
+
+        await handler.Handle(new CreateCustomerCommand
+        {
+            Name = "Customer", Phone1 = first, Phone2 = second, BranchId = 1
+        }, CancellationToken.None);
+
+        var customer = await db.Customers.SingleAsync();
+        Assert.Equal(first, customer.Phone1);
+        Assert.Equal(second, customer.Phone2);
+        if (mobile is null)
+            Assert.Empty(db.CustomerPhones);
+        else
+        {
+            var identity = await db.CustomerPhones.SingleAsync();
+            Assert.Equal(mobile, identity.PhoneNormalized);
+            Assert.True(identity.IsPrimary);
+        }
+    }
+
     [Fact]
     public async Task PhoneIdentity_IsGlobalAcrossBranches_ButSeparatedBetweenTenants()
     {

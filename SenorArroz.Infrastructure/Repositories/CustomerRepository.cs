@@ -197,11 +197,7 @@ public class CustomerRepository : ICustomerRepository
     {
         if (customer.TenantId != _tenantId)
             throw new InvalidOperationException("No se puede actualizar un cliente de otro tenant.");
-        var normalizedPhones = new[] { customer.Phone1, customer.Phone2 }
-            .Where(x => ColombianPhoneNormalizer.TryNormalize(x, out _))
-            .Select(x => ColombianPhoneNormalizer.Normalize(x))
-            .Distinct()
-            .ToList();
+        var normalizedPhones = ColombianPhoneNormalizer.GetMobileIdentities(customer.Phone1, customer.Phone2);
         var primaryPhone = normalizedPhones.FirstOrDefault();
         var storedPhones = await _context.CustomerPhones.Where(x => x.TenantId == _tenantId && x.CustomerId == customer.Id).ToListAsync(cancellationToken);
         foreach (var stored in storedPhones)
