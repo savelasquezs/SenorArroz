@@ -37,7 +37,7 @@ public sealed partial class DisciplinaryCasesController(IApplicationDbContext db
     private static object FileInfo(CaseAttachment x) => new { x.Id,x.FactId,x.Name,x.Size,x.Mime,x.At };
     private object Display(DisciplinaryCase row,CaseContent data) => new {
         row.Id,row.State,row.Version,row.Employee,row.UserId,row.BranchId,row.UpdatedAt,
-        data.Branch,data.Employer,data.Facts,data.Regulation,data.History, files=data.Files.Select(FileInfo),
+        data.Branch,data.Employer,data.DraftKind,data.Guidance,data.Facts,data.Regulation,data.History, files=data.Files.Select(FileInfo),
         data.DefenseDays,replacedOpenings=data.ReplacedOpenings.Select(p=>new{p.Id,p.Version,p.At}),
         data.Deadline,data.ReviewUntil,closure=CaseProcedure.Closure(row,data),data.Publications,responses=data.Responses.Select(FileInfo)
     };
@@ -59,7 +59,7 @@ public sealed partial class DisciplinaryCasesController(IApplicationDbContext db
         var branch = branches.RequireBranch(branchId);
         var people=await db.Users.AsNoTracking().Where(x=>x.BranchId==branch && x.Active && x.Id!=user.Id
             && x.AccountType==EmployeeAccountType.Personal).OrderBy(x=>x.Name).Select(x=>new{x.Id,x.Name}).ToListAsync(ct);
-        return Ok(new {people,branchId=branch,signer=Signer,regulation=Regulation.Version,rules=Regulation.Catalog.Values});
+        return Ok(new {people,branchId=branch,signer=Signer,regulation=Regulation.Version,rules=Regulation.Catalog.Values.Select(r=>new {r.Code,r.Page,r.Text,writtenFirst=Regulation.WrittenFirst(r.Code)})});
     }
 
     public record InboxRow(Guid Id,string Employee,int UserId,string State,DateTime UpdatedAt,long Version,
@@ -134,13 +134,32 @@ public sealed partial class DisciplinaryCasesController(IApplicationDbContext db
             context=lunch||leave?"Coincide con un registro de almuerzo o permiso. Verifica el intervalo.":"Verifica descansos y autorizaciones antes de valorar el hecho."});
     }
 
-    public record Draft(long Version,int UserId,int BranchId,List<CaseFact> Facts);
+    [HttpGet("{id:guid}/precedents")]
+    public async Task<IActionResult> Precedents(Guid id,CancellationToken ct)
+    {
+        var row=await Find(id,ct);
+        if(row==null)return NotFound();
+        var records=await db.DisciplinaryCases.AsNoTracking().Where(x=>x.TenantId==row.TenantId &&
+            x.BranchId==row.BranchId && x.UserId==row.UserId && x.State=="closed" && x.Id!=id)
+            .Select(x=>x.Content).ToListAsync(ct);
+        var items=from json in records
+                  let data=JsonSerializer.Deserialize<CaseContent>(json)!
+                  let final=data.Publications.LastOrDefault(p=>p.ClosedAt.HasValue)
+                  where final?.DeliveredAt!=null && (final.Kind=="warn" || final.Outcome=="sanction")
+                  from fact in data.Facts
+                  where fact.Day.HasValue
+                  orderby fact.Day descending
+                  select new {fact.Day,fact.Articles,final.DeliveredAt,warning=final.Kind=="warn"};
+        return Ok(items.ToArray());
+    }
+
+    public record Draft(long Version,int UserId,int BranchId,List<CaseFact> Facts,string? DraftKind=null,string? Guidance=null);
     [HttpPut("{id:guid}")]
     public async Task<IActionResult> Save(Guid id,Draft input,CancellationToken ct)
     {
         if(!Staff || input.UserId==user.Id) return Forbid();
         branches.EnsureAccess(input.BranchId);
-        if(id==Guid.Empty || input.Facts is not {Count:>=1 and <=20} ||
+        if(input.DraftKind is not (null or "warn" or "approve") || input.Guidance?.Length>600 || id==Guid.Empty || input.Facts is not {Count:>=1 and <=20} ||
            input.Facts.Any(f=>f==null || f.Id==Guid.Empty || f.Story==null || f.Story.Length>3000 ||
              f.Day>LocalDay(clock.UtcNow) || f.Articles is not {Length:<=8} || f.Articles.Any(c=>c==null || !Regulation.Allowed(c,f.Story))) ||
            input.Facts.Select(f=>f.Id).Distinct().Count()!=input.Facts.Count)
@@ -207,6 +226,8 @@ public sealed partial class DisciplinaryCasesController(IApplicationDbContext db
         if(input.Version==0) db.DisciplinaryCases.Add(row);
         db.DisciplinarySources.AddRange(additions);
         data.Facts=facts;
+        data.DraftKind=input.DraftKind;
+        data.Guidance=input.DraftKind=="warn" ? input.Guidance : null;
         return await Commit(row,data,input.Version==0?"created":"edited",ct);
     }
 
@@ -248,7 +269,7 @@ public sealed partial class DisciplinaryCasesController(IApplicationDbContext db
             config[$"{Policy}:Model"],provider==null?null:keys.GetApiKey(provider),ct,reviewRoute));
     }
 
-    [HttpPost("{id:guid}/files"),RequestSizeLimit(6*1024*1024)]
+    [HttpPost("{id:guid}/files"),RequestSizeLimit(DisciplinaryStorage.MaxVideoBytes + 1024*1024)]
     public async Task<IActionResult> Attach(Guid id,[FromForm] Guid factId,[FromForm] long version,IFormFile file,CancellationToken ct)
     {
         var row=await Find(id,ct);
@@ -256,6 +277,8 @@ public sealed partial class DisciplinaryCasesController(IApplicationDbContext db
         if(row.State is not ("draft" or "amending")||row.Version!=version)return ConflictVersion();
         var data=Read(row);
         if(!data.Facts.Any(x=>x.Id==factId)||data.Files.Count(x=>x.FactId==factId)>=EmployeeLeaveFiles.MaxFiles)return BadRequest();
+        if(data.Files.Where(x=>x.FactId==factId).Sum(x=>(long)x.Size)+file.Length>150L*1024*1024)
+            return BadRequest(new {message="Los soportes del hecho superan 150 MiB."});
         var item=await StoreFile(row.Id,factId,file,user.Id,ct);
         data.Files.Add(item);
         var result=await Commit(row,data,"uploaded",ct,item.Name);
@@ -289,7 +312,7 @@ public sealed partial class DisciplinaryCasesController(IApplicationDbContext db
         if(row==null)return NotFound();
         var data=Read(row);
         var file=data.Files.Concat(data.Responses).FirstOrDefault(x=>x.Id==fileId);
-        return file==null?NotFound():File(await storage.VerifiedBytes(file,ct),file.Mime,file.Name);
+        return file==null?NotFound():await storage.DownloadEvidence(file,ct);
     }
 
     [HttpGet("{id:guid}/sources/{incidentId:long}")]
@@ -308,7 +331,7 @@ public sealed partial class DisciplinaryCasesController(IApplicationDbContext db
         var data=Read(row);
         if(row.State is not ("draft" or "amending") && data.Publications.Count>0)
             return await StoredDocument(id,(data.Publications.LastOrDefault(p=>p.ClosedAt.HasValue) ?? data.Publications[^1]).PrintId(),ct);
-        var name=row.State is "draft" or "amending" ? $"apertura-borrador-v{row.Version}.pdf" : "expediente.pdf";
+        var name=row.State=="draft" && data.DraftKind=="warn" ? $"llamado-borrador-v{row.Version}.pdf" : row.State is "draft" or "amending" ? $"apertura-borrador-v{row.Version}.pdf" : "expediente.pdf";
         return File(DisciplinaryPdf.Render(row,data),"application/pdf",name);
     }
 }
