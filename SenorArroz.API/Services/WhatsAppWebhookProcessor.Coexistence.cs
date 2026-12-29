@@ -154,7 +154,7 @@ public sealed partial class WhatsAppWebhookProcessor
             if (historical && existing.IsHistorical && !existing.HiddenAt.HasValue && historicalMedia is not null && existing.MediaUrl is null
                 && !string.IsNullOrWhiteSpace(historicalMedia.Value.MediaId))
             {
-                var stored = await DownloadAndStoreInboundMediaAsync(setting, setting.BranchId, conversation.Id,
+                var stored = await DownloadAndStoreInboundMediaAsync(setting.AccessToken, setting.BranchId, conversation.Id,
                     historicalMedia.Value, existing.Type, ct);
                 existing.MediaId = stored?.MediaId ?? historicalMedia.Value.MediaId;
                 existing.MediaUrl = stored?.MediaUrl; existing.MediaMimeType = stored?.MimeType ?? historicalMedia.Value.MimeType;
@@ -187,7 +187,8 @@ public sealed partial class WhatsAppWebhookProcessor
         if (payload is not null && !string.IsNullOrWhiteSpace(payload.Value.MediaId))
         {
             if (conversation.Id == 0) await _db.SaveChangesAsync(ct);
-            mediaFile = await DownloadAndStoreInboundMediaAsync(setting, setting.BranchId, conversation.Id, payload.Value, type, ct);
+            if (historical || !QueueMedia(conversation.Id, id, payload))
+                mediaFile = await DownloadAndStoreInboundMediaAsync(setting.AccessToken, setting.BranchId, conversation.Id, payload.Value, type, ct);
         }
         var body = text ?? (type == WhatsAppMessageType.Text ? "Mensaje no compatible" : "Multimedia no disponible");
         var message = new WhatsAppMessage { TenantId = TenantId, Conversation = conversation,

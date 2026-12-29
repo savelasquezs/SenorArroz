@@ -74,7 +74,8 @@ public partial class WhatsAppController
     }
 
     private async Task<HashSet<int>> PendingReservationChatIdsAsync(
-        IQueryable<WhatsAppConversation> chats, IQueryable<Order> commercialOrders, CancellationToken ct)
+        IQueryable<WhatsAppConversation> chats, IQueryable<Order> commercialOrders, CancellationToken ct,
+        IReadOnlyList<WhatsAppConversationDto>? page = null)
     {
         var reservations = await CommercialOrderReservationStates(commercialOrders).Where(x => x.IsPendingReservation)
             .Select(x => new { x.Order.Id, x.Order.WhatsAppConversationId, x.Order.CustomerId }).ToListAsync(ct);
@@ -91,6 +92,12 @@ public partial class WhatsAppController
         var reservedCustomerIds = reservations.Where(o => o.CustomerId.HasValue).Select(o => o.CustomerId!.Value).Distinct().ToArray();
         if (reservedCustomerIds.Length == 0) return result;
 
+        if (page is not null && page.All(chat => chat.CustomerId.HasValue || result.Contains(chat.Id)))
+        {
+            result.UnionWith(page.Where(chat => chat.CustomerId.HasValue && reservedCustomerIds.Contains(chat.CustomerId.Value))
+                .Select(chat => chat.Id));
+            return result;
+        }
         var customers = _db.Customers.AsNoTracking().Where(c => c.TenantId == TenantId);
         var reserved = await ReservationIdentities(customers.Where(c => c.Active && reservedCustomerIds.Contains(c.Id))).ToListAsync(ct);
         var reservedUsers = ReservationIdentityKeys(reserved.Select(c => c.UserId));
@@ -210,7 +217,7 @@ public partial class WhatsAppController
         await WhatsAppOperationalContacts.EnrichAsync(_db, TenantId, conversations, ct, _clock.UtcNow);
         var ids = conversations.Select(x => x.Id).ToArray();
         var chats = _db.WhatsAppConversations.AsNoTracking().Where(x => ids.Contains(x.Id));
-        reservedChatIds ??= await PendingReservationChatIdsAsync(chats, commercialOrders, ct);
+        reservedChatIds ??= await PendingReservationChatIdsAsync(chats, commercialOrders, ct, conversations);
         var labels = await InboxLabelStates(chats, commercialOrders, day)
             .Select(x => new
             {

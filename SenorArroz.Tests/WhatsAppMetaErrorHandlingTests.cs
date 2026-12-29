@@ -136,6 +136,22 @@ public class WhatsAppMetaErrorHandlingTests
         else Assert.Contains("meta-trace", result.ErrorMessage);
     }
 
+    [Theory]
+    [InlineData(2, false)]
+    [InlineData(131000, true)]
+    public async Task Explicit_transient_rejections_retry_the_same_payload_once(int code, bool media)
+    {
+        var handler = new ResponseHandler(media ? HttpStatusCode.InternalServerError : HttpStatusCode.BadRequest,
+            JsonSerializer.Serialize(new { error = new { code, message = "Transient" } }), true);
+        var client = CreateClient(handler);
+        var result = media
+            ? await client.SendMediaMessageAsync("line", "token", "573001234567", "image", "existing-media", "Hola", null)
+            : await client.SendTextMessageAsync("line", "token", "573001234567", "Hola");
+        Assert.True(result.Success);
+        Assert.Equal(2, handler.Requests.Count);
+        Assert.Equal(handler.Requests[0], handler.Requests[1]);
+    }
+
     [Fact]
     public async Task CloudClient_SendsAStaticTemplateWithoutComponents()
     {

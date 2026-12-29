@@ -78,7 +78,7 @@ public sealed class WhatsAppProcessingStore(ApplicationDbContext db, ITenantExec
         using var tenant = execution.BeginTenantScope(tenantId);
         await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock({tenantId}, hashtext({phoneNumberId ?? fallback}))", ct);
         var earlier = await db.WhatsAppWebhookEvents.AsNoTracking()
-            .Where(x => x.TenantId == tenantId && (conversationId.HasValue && x.ConversationId == conversationId
+            .Where(x => x.TenantId == tenantId && x.EventType != "inbound_media" && (conversationId.HasValue && x.ConversationId == conversationId
                 || x.PartitionAliases.Any(a => aliases.Contains(a))))
             .OrderBy(x => x.Id).Select(x => new { x.PartitionKey, x.PartitionAliases }).Take(200).ToListAsync(ct);
         var partition = earlier.FirstOrDefault()?.PartitionKey ?? fallback;
@@ -108,14 +108,14 @@ public sealed class WhatsAppProcessingStore(ApplicationDbContext db, ITenantExec
                 lease_until = NULL, processing_error = 'attempts_exhausted', updated_at = {now}
             WHERE processing_state IN ('pending', 'processing') AND (processing_attempts >= {options.Value.MaxAttempts}
                 OR processed = true OR event_type = 'manual_operation' AND processing_state = 'processing')
-                AND (NOT {manualOnly} OR event_type = 'manual_operation')
+                AND (NOT {manualOnly} OR event_type IN ('manual_operation', 'inbound_media'))
                 AND (lease_until IS NULL OR lease_until < {now});
             """, ct);
         var count = await db.Database.ExecuteSqlInterpolatedAsync($"""
             WITH candidate AS (
                 SELECT w.id FROM whatsapp_webhook_event w
                 WHERE w.processing_state IN ('pending', 'processing')
-                    AND (NOT {manualOnly} OR w.event_type = 'manual_operation')
+                    AND (NOT {manualOnly} OR w.event_type IN ('manual_operation', 'inbound_media'))
                     AND w.processing_attempts < {options.Value.MaxAttempts}
                     AND w.next_attempt_at <= {now} AND (w.lease_until IS NULL OR w.lease_until < {now})
                     AND NOT EXISTS (
@@ -144,6 +144,7 @@ public sealed class WhatsAppProcessingStore(ApplicationDbContext db, ITenantExec
             .ExecuteUpdateAsync(set => set
                 .SetProperty(x => x.ProcessingState, x => succeeded ? "completed" : x.EventType == "manual_operation" || x.Processed
                     || job.ProcessingAttempts >= options.Value.MaxAttempts ? "review" : "pending")
+                .SetProperty(x => x.Processed, x => x.EventType == "inbound_media" ? succeeded : x.Processed)
                 .SetProperty(x => x.ProcessingError, succeeded ? null : "processing_failed_requires_review_if_committed")
                 .SetProperty(x => x.ProtectedPayload, x => succeeded ? null : x.ProtectedPayload)
                 .SetProperty(x => x.NextAttemptAt, retryAt)

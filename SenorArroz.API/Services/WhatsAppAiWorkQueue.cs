@@ -16,7 +16,7 @@ namespace SenorArroz.API.Services;
 
 public record WhatsAppAiWorkItem(int ConversationId, int MessageId);
 
-public class WhatsAppAiWorkQueue : IWhatsAppAiWorkQueue
+public class WhatsAppAiWorkQueue(ILogger<WhatsAppAiWorkQueue>? logger = null) : IWhatsAppAiWorkQueue
 {
     private const int Capacity = 500;
     private static readonly Meter Meter = new("SenorArroz.WhatsApp.AiWork");
@@ -46,6 +46,7 @@ public class WhatsAppAiWorkQueue : IWhatsAppAiWorkQueue
         // A full queue must not leave a phantom reservation that prevents a later retry.
         _scheduled.TryRemove(item, out _);
         Saturated.Add(1);
+        logger?.LogWarning("WhatsApp AI queue full. ConversationId={ConversationId} MessageId={MessageId}", conversationId, messageId);
         return false;
     }
 

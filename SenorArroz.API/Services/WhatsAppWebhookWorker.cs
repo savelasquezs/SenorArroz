@@ -55,7 +55,10 @@ public sealed class WhatsAppWebhookWorker(IServiceScopeFactory scopes,
         try
         {
             var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-            if (job.EventType == "manual_operation")
+            if (job.EventType == "inbound_media")
+                await scope.ServiceProvider.GetRequiredService<WhatsAppWebhookProcessor>().ProcessMediaAsync(job,
+                    scope.ServiceProvider.GetRequiredService<WhatsAppManualOperations>(), timeout.Token);
+            else if (job.EventType == "manual_operation")
                 await scope.ServiceProvider.GetRequiredService<WhatsAppManualWorkQueue>()
                     .ExecuteAsync(job, store.ReadPayload(job), timeout.Token);
             else
@@ -82,9 +85,9 @@ public sealed class WhatsAppWebhookWorker(IServiceScopeFactory scopes,
             {
                 using var finish = scopes.CreateScope();
                 var accepted = await finish.ServiceProvider.GetRequiredService<WhatsAppProcessingStore>().FinishAsync(job, succeeded, ct);
-                if (accepted && succeeded)
+                if (accepted && succeeded) Completed.Add(1);
+                if (accepted && succeeded && job.EventType != "inbound_media")
                 {
-                    Completed.Add(1);
                     using var finishTenant = finish.ServiceProvider.GetRequiredService<ITenantExecutionContext>().BeginTenantScope(job.TenantId);
                     var db = finish.ServiceProvider.GetRequiredService<ApplicationDbContext>();
                     var incoming = await db.WhatsAppMessages.AsNoTracking().Where(x => job.WhatsAppMessageId != null

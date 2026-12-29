@@ -111,9 +111,10 @@ public partial class WhatsAppController
 
         if (request.UnreadOnly == true)
             query = query.Where(x => x.UnreadCount > 0);
-        var commercialOrders = await GetInboxCommercialOrdersAsync(day, cancellationToken);
+        IQueryable<Order>? commercialOrders = null;
         if (!string.IsNullOrEmpty(request.Label))
         {
+            commercialOrders = await GetInboxCommercialOrdersAsync(day, cancellationToken);
             var state = InboxLabelStates(query, commercialOrders, day);
             switch (request.Label)
             {
@@ -172,53 +173,48 @@ public partial class WhatsAppController
         HashSet<int>? reservedChatIds = null;
         if (request.Label == ReservationLabel)
         {
-            reservedChatIds = await PendingReservationChatIdsAsync(query, commercialOrders, cancellationToken);
+            reservedChatIds = await PendingReservationChatIdsAsync(query, commercialOrders!, cancellationToken);
             var matchingReservationIds = reservedChatIds.ToArray();
             query = query.Where(x => matchingReservationIds.Contains(x.Id));
         }
 
-        var ranked = query.Select(x => new
-        {
-            Conversation = x,
-            Commerce = _db.WhatsAppCommerceSessions.Where(s => s.ConversationId == x.Id).OrderByDescending(s => s.Id)
-                .Select(s => new
-                {
-                    s.CommercialStatus, s.OrderId,
-                    OrderDate = _db.Orders.Where(o => o.Id == s.OrderId).Select(o => o.PrepareAt ?? (DateTime?)o.CreatedAt).FirstOrDefault()
-                }).FirstOrDefault()
-        }).Select(x => new
-        {
-            x.Conversation.Id,
-            x.Conversation.IsPinned,
-            Activity = x.Conversation.LastMessageAt ?? x.Conversation.CreatedAt,
-            CommercialStatus = x.Commerce != null ? x.Commerce.CommercialStatus : "not_started",
-            OrderId = x.Commerce != null ? x.Commerce.OrderId : null,
-            OrderDate = x.Commerce != null ? x.Commerce.OrderDate : null
-        });
         if (cursor is not null)
-            ranked = ranked.Where(x => (!x.IsPinned && cursor.IsPinned) || (x.IsPinned == cursor.IsPinned
-                && (x.Activity < cursor.Activity || x.Activity == cursor.Activity && x.Id < cursor.Id)));
-        var rows = await ranked.OrderByDescending(x => x.IsPinned).ThenByDescending(x => x.Activity).ThenByDescending(x => x.Id)
-            .Take(request.Limit + 1).ToListAsync(cancellationToken);
+            query = query.Where(x => (!x.IsPinned && cursor.IsPinned) || (x.IsPinned == cursor.IsPinned
+                && ((x.LastMessageAt ?? x.CreatedAt) < cursor.Activity
+                    || (x.LastMessageAt ?? x.CreatedAt) == cursor.Activity && x.Id < cursor.Id)));
+
+        var rows = await query.OrderByDescending(x => x.IsPinned).ThenByDescending(x => x.LastMessageAt ?? x.CreatedAt)
+            .ThenByDescending(x => x.Id).Take(request.Limit + 1)
+            .Select(WhatsAppConversationMapper.Projection)
+            .Select(chat => new
+            {
+                Chat = chat,
+                Commerce = _db.WhatsAppCommerceSessions.Where(s => s.ConversationId == chat.Id).OrderByDescending(s => s.Id)
+                    .Select(s => new
+                    {
+                        s.CommercialStatus, s.OrderId,
+                        OrderDate = _db.Orders.Where(o => o.Id == s.OrderId).Select(o => o.PrepareAt ?? (DateTime?)o.CreatedAt).FirstOrDefault()
+                    }).FirstOrDefault()
+            }).ToListAsync(cancellationToken);
         var more = rows.Count > request.Limit;
-        var page = rows.Take(request.Limit).ToArray();
-        var ids = page.Select(x => x.Id).ToArray();
-        var details = await query.Where(x => ids.Contains(x.Id)).Select(WhatsAppConversationMapper.Projection)
-            .ToDictionaryAsync(x => x.Id, cancellationToken);
-        var items = page.Where(row => details.ContainsKey(row.Id)).Select(row =>
+        var items = rows.Take(request.Limit).Select(row =>
         {
-            var dto = details[row.Id];
-            dto.CommercialStatus = row.CommercialStatus;
-            dto.CommercialOrderId = row.OrderId;
-            dto.CommercialOrderDate = row.OrderDate;
+            var dto = row.Chat;
+            dto.CommercialStatus = row.Commerce?.CommercialStatus ?? "not_started";
+            dto.CommercialOrderId = row.Commerce?.OrderId;
+            dto.CommercialOrderDate = row.Commerce?.OrderDate;
             if (quickContactFilter) dto.MatchesContactQuickFilter = true;
             dto.AttentionReason = WhatsAppAiDiagnosticsMapper.SanitizeTechnicalDetail(dto.AttentionReason);
             return dto;
         }).ToArray();
-        await EnrichInboxLabelsAsync(items, commercialOrders, day, cancellationToken, reservedChatIds);
-        var last = page.LastOrDefault();
+        if (items.Length > 0)
+        {
+            commercialOrders ??= await GetInboxCommercialOrdersAsync(day, cancellationToken);
+            await EnrichInboxLabelsAsync(items, commercialOrders, day, cancellationToken, reservedChatIds);
+        }
+        var last = items.LastOrDefault();
         var next = more && last is not null ? Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(
-            new InboxCursor(scope, last.IsPinned, DateTime.SpecifyKind(last.Activity, DateTimeKind.Utc), last.Id))) : null;
+            new InboxCursor(scope, last.IsPinned == true, last.LastMessageAt ?? last.CreatedAt, last.Id))) : null;
         return Ok(ApiResponse<WhatsAppConversationPageDto>.SuccessResponse(new(items, next, more)));
     }
 }
