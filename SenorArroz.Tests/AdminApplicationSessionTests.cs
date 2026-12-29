@@ -62,6 +62,20 @@ public sealed class AdminApplicationSessionTests
     }
 
     [Fact]
+    public async Task Pos_login_is_published_only_after_successful_web_verification()
+    {
+        await using var f = await Fixture.Create(UserRole.Admin);
+        var (mfa, getCode) = await f.EnableMfa();
+        var publisher = new Mock<IPublisher>();
+        var challenge = (await f.StaffLogin(mfa, new() { Password = "secret", IsWebClient = true }, publisher.Object)).Mfa!;
+        publisher.VerifyNoOtherCalls();
+        var result = await f.StaffLogin(mfa, new() { MfaId = challenge.Id, MfaCodeId = challenge.CodeId,
+            MfaCode = getCode(), IsWebClient = true }, publisher.Object);
+        Assert.NotEmpty(result.Token);
+        publisher.Verify(x => x.Publish(new PosLoginSucceeded(1, 7, 1), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
     public async Task StaffMfa_RequiresAccountAndDeviceBoundCodeAndExpiresSessions()
     {
         await using var f = await Fixture.Create(UserRole.Admin);
@@ -622,11 +636,11 @@ public sealed class AdminApplicationSessionTests
             new RefreshTokenHandler(Auth, _refresh, Jwt, _mapper, _clock, _policy, mfa).Handle(new RefreshTokenCommand
             { Token = auth.Token, RefreshToken = auth.RefreshToken, IsWebClient = !mobile }, default);
 
-        public Task<AuthResponseDto> StaffLogin(StaffMfaService mfa, LoginCommand request)
+        public Task<AuthResponseDto> StaffLogin(StaffMfaService mfa, LoginCommand request, IPublisher? publisher = null)
         {
             request.Email = "test@example.com";
             request.SupportsMfa = true;
-            return new LoginHandler(Auth, _refresh, Jwt, _mapper, _clock, Db, _policy, mfa).Handle(request, default);
+            return new LoginHandler(Auth, _refresh, Jwt, _mapper, _clock, Db, _policy, mfa, publisher).Handle(request, default);
         }
 
         public async Task<(StaffMfaService Service, Func<string> GetCode)> EnableMfa()

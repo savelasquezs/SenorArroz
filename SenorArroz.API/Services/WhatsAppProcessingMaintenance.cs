@@ -39,7 +39,7 @@ public sealed class WhatsAppProcessingMaintenance(IServiceScopeFactory scopes,
                     snapshot.Pending, snapshot.Processing, snapshot.Review, snapshot.Retrying,
                     Math.Round(snapshot.OldestPendingSeconds, 1), snapshot.RealtimeEvents);
                 await PruneAsync(db, clock.UtcNow, options.Value, ct,
-                    manualOnly: !options.Value.External && options.Value.QueuedText);
+                    manualOnly: !options.Value.External);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
             catch (Exception ex) { logger.LogWarning("WhatsApp queue maintenance failed. Category={Category}", ex.GetType().Name); }

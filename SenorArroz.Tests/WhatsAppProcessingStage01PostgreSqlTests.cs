@@ -818,6 +818,91 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
         Assert.Equal(1, (await WhatsAppProcessingMaintenance.ReadAsync(db, _clock.UtcNow, default)).Pending);
     }
 
+    [PostgreSqlIntegrationTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [Trait("Category", "PostgreSqlIntegration")]
+    public async Task Daily_reservations_run_once_per_branch_after_concurrent_logins_and_recheck_before_send(bool assisting)
+    {
+        _clock.UtcNow = new DateTime(2026, 12, 9, 1, 0, 0, DateTimeKind.Utc);
+        using var tenant = _tenant.BeginTenantScope(1);
+        await using var db = Db();
+        await SeedManualAsync(db);
+        const string line = "4008724282488249";
+        const string template = "confirmacion_reserva_del_dia_v2";
+        db.WhatsAppBranchSettings.AddRange(
+            new WhatsAppBranchSetting { Id = 41, BranchId = 1, PhoneNumberId = line, AccessToken = "local-token",
+                BusinessAccountId = "account", IsActive = true, IsVerified = true, CoexistenceEnabled = true },
+            new WhatsAppBranchSetting { Id = 42, BranchId = 2, PhoneNumberId = "other", AccessToken = "other-token",
+                BusinessAccountId = "other-account", IsActive = true, IsVerified = true, CoexistenceEnabled = true });
+        if (assisting)
+            db.WhatsAppBranchAssistances.Add(new() { SourceBranchId = 2, ReceivingBranchId = 1, BranchLineId = 42,
+                RequestedById = 7, Status = "active", ReceiverDispatches = true });
+        db.Customers.Add(new() { Id = 12, BranchId = 1, Name = "Cliente", Phone1 = "3001234567" });
+        db.Addresses.Add(new() { Id = 20, CustomerId = 12, AddressText = "Dirección" });
+        db.ProductCategories.Add(new() { Id = 10, BranchId = 1, Name = "Productos" });
+        db.Products.Add(new() { Id = 10, CategoryId = 10, Name = "Arroz especial" });
+        foreach (var id in Enumerable.Range(101, 8))
+            db.Orders.Add(new Order
+            {
+                Id = id, TakenById = 7, BranchId = id == 104 ? 2 : 1, Type = OrderType.Reservation,
+                CustomerId = 12, AddressId = id == 101 ? 20 : null, Total = 22000,
+                Status = id == 105 ? OrderStatus.Delivered : OrderStatus.Taken,
+                ReservedFor = _clock.UtcNow.AddHours(id switch { 106 => 5, 107 => -1, _ => 1 }),
+                ReservationVerification = id switch
+                {
+                    102 => new() { Status = ReservationVerification.Reconfirm, Revision = 2 },
+                    108 => new() { Status = ReservationVerification.VerifiedPhone },
+                    _ => null
+                },
+                OrderDetails = [new() { ProductId = 10, Quantity = 1 }]
+            });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        WhatsAppDailyReservations Scheduler(ApplicationDbContext context) =>
+            new(context, _tenant, _protector, _clock, NullLogger<WhatsAppDailyReservations>.Instance);
+        await using var other = Db();
+        await Task.WhenAll(Scheduler(db).Handle(new(1, 1, 7), default), Scheduler(other).Handle(new(1, 1, 7), default));
+        var job = Assert.Single(await db.WhatsAppWebhookEvents.AsNoTracking().ToArrayAsync());
+        Assert.Equal("reservations:1:2026-12-08", job.DeduplicationKey);
+        var (queue, cloud, _, _) = ManualQueue(db, buttons: true);
+        const string components = """
+            [{"type":"BODY","text":"{{1}} {{2}} {{3}} {{4}} {{5}} {{6}}"},
+             {"type":"BUTTONS","buttons":[{"type":"QUICK_REPLY","text":"Sí, está bien"},{"type":"QUICK_REPLY","text":"No, quiero modificar"}]}]
+            """;
+        cloud.Setup(x => x.GetMessageTemplatesAsync("account", "local-token", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new WhatsAppCloudTemplateSyncResult(true, [new("v2", template, "es_CO", "UTILITY", "APPROVED", components)], null));
+        cloud.Setup(x => x.SendReplyTemplateMessageAsync(line, "local-token", "573001234567", template, "es_CO",
+                It.IsAny<IReadOnlyList<string>>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => new WhatsAppCloudSendResult(true, $"wamid.{Guid.NewGuid():N}", null));
+        async Task RunNext()
+        {
+            db.ChangeTracker.Clear();
+            var next = Assert.IsType<WhatsAppWebhookEvent>(await Store(db).ClaimAsync(default, manualOnly: true));
+            await ExecuteManualWorkerAsync(queue, next, db);
+            Assert.True(await Store(db).FinishAsync(next, true, default));
+        }
+        await RunNext();
+        Assert.Equal(assisting ? 4 : 3, await db.WhatsAppWebhookEvents.CountAsync(x => x.ProcessingState == "pending"));
+        await db.Orders.Where(x => x.Id == 103).ExecuteUpdateAsync(s => s.SetProperty(o => o.Status, OrderStatus.Cancelled));
+        await RunNext();
+        await RunNext();
+        await RunNext();
+        if (assisting)
+        {
+            await RunNext();
+            Assert.Contains(await db.WhatsAppMessages.ToListAsync(), m => m.TextBody!.Contains("recoger en la sede Preparación remota"));
+            Assert.Equal(41, (await db.WhatsAppConversations.SingleAsync(c => c.CustomerId == 12)).BranchLineId);
+        }
+        Assert.Equal(assisting ? new[] { 101, 102, 104 } : new[] { 101, 102 }, await db.ReservationVerifications.Where(v => v.Status == ReservationVerification.AwaitingReply)
+            .OrderBy(v => v.OrderId).Select(v => v.OrderId).ToArrayAsync());
+        await Scheduler(db).Handle(new(1, 1, 7), default);
+        Assert.Null(await Store(db).ClaimAsync(default, manualOnly: true));
+        _clock.UtcNow = _clock.UtcNow.AddHours(4);
+        await Scheduler(db).Handle(new(1, 1, 7), default);
+        Assert.Equal("reservations:1:2026-12-09", (await Store(db).ClaimAsync(default, manualOnly: true))?.DeduplicationKey);
+    }
+
     private async Task ExecuteManualWorkerAsync(WhatsAppManualWorkQueue queue, WhatsAppWebhookEvent job, ApplicationDbContext db)
     {
         var payload = Store(db).ReadPayload(job);
@@ -845,7 +930,7 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
         await db.SaveChangesAsync();
     }
 
-    private (WhatsAppManualWorkQueue Queue, Mock<IWhatsAppCloudClient> Cloud, Mock<IFirebaseGcsStorage> Storage, IHttpContextAccessor Http) ManualQueue(ApplicationDbContext db, string role = "cashier")
+    private (WhatsAppManualWorkQueue Queue, Mock<IWhatsAppCloudClient> Cloud, Mock<IFirebaseGcsStorage> Storage, IHttpContextAccessor Http) ManualQueue(ApplicationDbContext db, string role = "cashier", bool buttons = false)
     {
         var http = new HttpContextAccessor { HttpContext = new DefaultHttpContext() };
         http.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim(ClaimTypes.NameIdentifier, "7"),
@@ -866,7 +951,7 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
             NullLogger<WhatsAppWebhookProcessor>.Instance, attention, new WhatsAppAiWorkQueue(),
             Mock.Of<IWhatsAppAutomaticMessageSender>(), Mock.Of<IBranchBusinessHoursService>(), null!, null!, _tenant);
         var operations = new WhatsAppManualOperations(db, current, branch, _clock, cloud.Object, notifications,
-            Options.Create(new WhatsAppCloudOptions()), NullLogger<WhatsAppController>.Instance, attention, null!, processor, _tenant,
+            Options.Create(new WhatsAppCloudOptions { ReservationConfirmationButtonsEnabled = buttons }), NullLogger<WhatsAppController>.Instance, attention, null!, processor, _tenant,
             processing: Options.Create(new WhatsAppProcessingOptions { Mode = "External" }));
         return (new WhatsAppManualWorkQueue(db, current, branch, _tenant, _protector, _clock, operations,
             storage.Object, http, NullLogger<WhatsAppManualWorkQueue>.Instance, Store(db), Options.Create(new WhatsAppProcessingOptions { QueuedTextLineIds = [42], QueuedMediaLineIds = [42], RecoveryMediaKinds = ["audio"] })), cloud, storage, http);

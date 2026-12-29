@@ -26,7 +26,7 @@ public sealed partial class WhatsAppOperationalBranchTests
     [InlineData(true, false, false)]
     [InlineData(false, true, false)]
     [InlineData(false, true, true)]
-    public async Task Reservation_confirmation_uses_the_fixed_line_today_and_deduplicates_each_order(
+    public async Task Reservation_confirmation_uses_the_branch_line_today_and_deduplicates_each_order(
         bool hasExtras, bool hasLinkedUserId, bool hasConflictingPhone)
     {
         await using var db = CreateDb();
@@ -72,6 +72,7 @@ public sealed partial class WhatsAppOperationalBranchTests
         cancelled.Status = OrderStatus.Cancelled;
         var pickup = Reservation(27, 1, delivery);
         pickup.AddressId = null;
+        pickup.OrderDetails.Add(new OrderDetail { Id = 17, TenantId = 1, ProductId = 10, Quantity = 1 });
         db.Orders.AddRange(reservation, cancelled, pickup, Reservation(28, 1, delivery.AddDays(1)), Reservation(29, 2, delivery));
         await db.SaveChangesAsync();
 
@@ -87,7 +88,8 @@ public sealed partial class WhatsAppOperationalBranchTests
 
         var batch = Read(await controller.GetReservationConfirmations(default));
         Assert.Equal(date, batch.Date);
-        Assert.Equal(new[] { 25 }, batch.OrderIds);
+        Assert.Equal(new[] { 25, 27 }, batch.OrderIds);
+        Assert.Equal("skipped", Read(await controller.SendReservationConfirmation(27, new(date), default)).Status);
         Assert.Equal("skipped", Read(await controller.SendReservationConfirmation(29, new(date), default)).Status);
         var result = Read(await controller.SendReservationConfirmation(25, new(date), default));
         if (hasConflictingPhone)
@@ -117,7 +119,7 @@ public sealed partial class WhatsAppOperationalBranchTests
             "es_CO", It.IsAny<IReadOnlyList<string>>(), It.IsAny<CancellationToken>()), Times.Once);
 
         var admin = CreateController(db, branchId: 2, role: "Superadmin", cloud: cloud.Object, clock: Mock.Of<IClock>(x => x.UtcNow == now));
-        Assert.Equal(new[] { 25, 29 }, Read(await admin.GetReservationConfirmations(default)).OrderIds);
+        Assert.Equal(new[] { 25, 27, 29 }, Read(await admin.GetReservationConfirmations(default)).OrderIds);
 
         void AddProduct(int id, string name, int quantity)
         {
@@ -163,14 +165,14 @@ public sealed partial class WhatsAppOperationalBranchTests
         db.ProductCategories.Add(new() { Id = 10, TenantId = 1, BranchId = 1, Name = "Productos" });
         db.Products.Add(new() { Id = 10, TenantId = 1, CategoryId = 10, Name = "Arroz especial" });
         foreach (var id in new[] { 25, 30, 31 })
-            db.Orders.Add(new() { Id = id, TenantId = 1, BranchId = 1, TakenById = 7, CustomerId = 12, AddressId = 20,
+            db.Orders.Add(new() { Id = id, TenantId = 1, BranchId = 1, TakenById = 7, CustomerId = 12, AddressId = id == 25 ? 20 : null,
                 Type = OrderType.Reservation, Status = OrderStatus.Taken, ReservedFor = now.AddMinutes(-30), Total = 61000,
                 OrderDetails = [new() { TenantId = 1, ProductId = 10, Quantity = 2 }] });
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
 
         var cloud = new Mock<IWhatsAppCloudClient>(MockBehavior.Strict);
-        var body = new { type = "BODY", text = "Productos:\n{{1}}\n{{2}}\n{{3}}\nTotal {{4}}. Hoy a las {{5}}." };
+        var body = new { type = "BODY", text = "Productos:\n{{1}}\n{{2}}\n{{3}}\nEn total serían {{4}}. Está programada para {{5}} a las {{6}}.\nSelecciona una opción" };
         var buttons = new { type = "BUTTONS", buttons = new[] {
             new { type = "QUICK_REPLY", text = "Sí, está bien" }, new { type = "QUICK_REPLY", text = "No, quiero modificar" }
         } };
@@ -184,7 +186,10 @@ public sealed partial class WhatsAppOperationalBranchTests
                 IReadOnlyList<string> replies, CancellationToken _) =>
             {
                 Assert.Equal("2 × Arroz especial", parameters[0]);
-                Assert.Equal(5, parameters.Count);
+                Assert.Equal(6, parameters.Count);
+                Assert.Equal(sends.Count == 0 ? "$61.000 con el domicilio incluido" : "$61.000", parameters[3]);
+                Assert.Equal(sends.Count == 0 ? "entregar" : "recoger en la sede Centro", parameters[4]);
+                Assert.Contains("7:30", parameters[5]);
                 Assert.Equal(2, replies.Count);
                 sends.Add(replies);
                 return sends.Count == 3

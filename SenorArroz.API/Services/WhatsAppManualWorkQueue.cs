@@ -303,6 +303,10 @@ public sealed class WhatsAppManualWorkQueue(ApplicationDbContext db, ICurrentUse
                     result = Error(409, "La atención cambió antes de ejecutar el envío. Revisa la conversación.");
                 else result = command.Operation switch
                 {
+                    WhatsAppDailyReservations.Batch => await QueueReservationsAsync(command, ct),
+                    WhatsAppDailyReservations.Send => Capture(await operations.SendReservationConfirmationAsync(
+                        command.Body.GetProperty("orderId").GetInt32(),
+                        new(command.Body.GetProperty("date").Deserialize<DateOnly>()), ct, command.WorkBranchId)),
                     "send-message" => Capture(await operations.SendMessage(command.ConversationId!.Value, command.Body.Deserialize<SendWhatsAppMessageDto>(JsonOptions)!, ct)),
                     ForwardOperation => Capture(await operations.ForwardMessageAsync(command.ConversationId!.Value,
                         command.Body.Deserialize<WhatsAppForwardMessageDto>(JsonOptions)!, ct)),
@@ -336,6 +340,28 @@ public sealed class WhatsAppManualWorkQueue(ApplicationDbContext db, ICurrentUse
             && x.ProcessingState == "processing" && x.LeaseUntil > clock.UtcNow)
             .ExecuteUpdateAsync(x => x.SetProperty(e => e.ProtectedResult, encrypted).SetProperty(e => e.Processed, true), ct);
         if (changed != 1) throw new InvalidOperationException("Manual operation lease expired before result persistence.");
+    }
+
+    private async Task<Result> QueueReservationsAsync(Command batch, CancellationToken ct)
+    {
+        var date = batch.Body.GetProperty("date").Deserialize<DateOnly>();
+        var orders = await operations.GetAutomaticReservationIdsAsync(date, batch.WorkBranchId, ct);
+        foreach (var orderId in orders)
+        {
+            var command = batch with { Operation = WhatsAppDailyReservations.Send,
+                Body = JsonSerializer.SerializeToElement(new { date, orderId }) };
+            db.WhatsAppWebhookEvents.Add(new WhatsAppWebhookEvent
+            {
+                TenantId = tenant.TenantId, EventType = "manual_operation", ProcessingState = "pending",
+                RawPayload = JsonSerializer.Serialize(new { operation = command.Operation }),
+                DeduplicationKey = $"reservation:{batch.WorkBranchId}:{date:yyyy-MM-dd}:{orderId}",
+                PartitionKey = WhatsAppDailyReservations.BatchKey(batch.WorkBranchId, date),
+                RequestedByUserId = command.ActorId, NextAttemptAt = clock.UtcNow,
+                ProtectedPayload = protector.Protect(JsonSerializer.Serialize(command, JsonOptions))
+            });
+        }
+        if (orders.Length > 0) await db.SaveChangesAsync(ct);
+        return new Result(200, JsonSerializer.SerializeToElement(new { queued = orders.Length }));
     }
 
     private async Task<Result> SendMediaAsync(Command command, CancellationToken ct, bool asSticker = false)

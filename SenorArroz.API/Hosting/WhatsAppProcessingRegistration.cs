@@ -1,5 +1,7 @@
+using MediatR;
 using SenorArroz.API.Services;
 using SenorArroz.Application.Common.Interfaces;
+using SenorArroz.Application.Features.Auth.Commands;
 using SenorArroz.Application.Options;
 
 namespace SenorArroz.API.Hosting;
@@ -27,7 +29,11 @@ public static class WhatsAppProcessingRegistration
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         services.AddScoped(sp => new Lazy<IAgentToolExecutor>(() => sp.GetRequiredService<IAgentToolExecutor>()));
         services.AddScoped<WhatsAppProcessingStore>();
-        if (options.External || options.QueuedText)
+        var reservations = configuration.GetValue<bool>($"{WhatsAppCloudOptions.SectionName}:ReservationConfirmationButtonsEnabled");
+        var useQueue = options.External || options.QueuedText || reservations;
+        if (!worker && reservations)
+            services.AddScoped<INotificationHandler<PosLoginSucceeded>, WhatsAppDailyReservations>();
+        if (useQueue)
         {
             services.AddSingleton<WhatsAppDatabaseSignal>();
             services.AddScoped<WhatsAppManualWorkQueue>();
@@ -41,7 +47,7 @@ public static class WhatsAppProcessingRegistration
             foreach (var descriptor in services.Where(x => x.ServiceType == typeof(IHostedService)
                 && (worker || x.ImplementationType is not null && consumers.Contains(x.ImplementationType))).ToList())
                 services.Remove(descriptor);
-        if (options.External || options.QueuedText)
+        if (useQueue)
             services.AddHostedService(sp => sp.GetRequiredService<WhatsAppDatabaseSignal>());
         if (worker)
         {
@@ -56,7 +62,7 @@ public static class WhatsAppProcessingRegistration
         }
         else if (options.External)
             services.AddHostedService<WhatsAppRealtimeRelay>();
-        else if (options.QueuedText)
+        else if (useQueue)
         {
             services.AddHostedService<WhatsAppWebhookWorker>();
             services.AddHostedService<WhatsAppProcessingMaintenance>();
