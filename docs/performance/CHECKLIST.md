@@ -115,7 +115,7 @@ Versión inicial: 2026-10-12. [Inventario y normas](README.md) · [Plantilla de 
 | M24-F02 | Verificar/desverificar transferencias | Pendiente | — | — | — | — |
 | M24-F03 | Pagos apps y liquidaciones | Pendiente | — | — | — | — |
 | M24-F04 | Efectivo en tienda | Pendiente | — | — | — | — |
-| M24-F05 | Concurrencia y consistencia contable | Bloqueado | 2026-12-29 | [Informe](reviews/2026-12-29-M24-F05.md) | [API #297](https://github.com/savelasquezs/SenorArroz/pull/297) | Borrador: N comandos FOR UPDATE → 1 por lote de padres (análisis estático); regresión PostgreSQL añadida, CI y concurrencia pendientes. Sin SQL de migración. |
+| M24-F05 | Concurrencia y consistencia contable | Mejora aprobada | 2026-12-29 | [Informe](reviews/2026-12-29-M24-F05.md) | [API #297](https://github.com/savelasquezs/SenorArroz/pull/297) · [Docs #298](https://github.com/savelasquezs/SenorArroz/pull/298) | Un bloqueo SQL por lote. PostgreSQL verificó dos pedidos bloqueados y un solo ingreso ante liquidaciones simultáneas. Sin migración. Impacto productivo sin medir. |
 | M25-F01 | Calcular efectivo esperado | Pendiente | — | — | — | — |
 | M25-F02 | Cerrar caja | Pendiente | — | — | — | — |
 | M25-F03 | Historial y auditoría de cierre | Pendiente | — | — | — | — |
