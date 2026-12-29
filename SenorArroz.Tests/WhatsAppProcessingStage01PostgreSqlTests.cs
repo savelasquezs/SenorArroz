@@ -951,6 +951,53 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
         Assert.Equal(WhatsAppMessageStatus.Sent, statuses["four"]);
     }
 
+    [PostgreSqlIntegrationFact]
+    [Trait("Category", "PostgreSqlIntegration")]
+    public async Task Incoming_media_is_visible_before_download_and_retries_update_the_same_message()
+    {
+        using var tenant = _tenant.BeginTenantScope(1);
+        await using var db = Db();
+        await SeedManualAsync(db);
+        var cloud = new Mock<IWhatsAppCloudClient>();
+        var storage = new Mock<IFirebaseGcsStorage>();
+        var notify = new Mock<IWhatsAppNotificationService>();
+        var attention = new WhatsAppAttentionService();
+        var processor = new WhatsAppWebhookProcessor(db, _clock, cloud.Object, notify.Object, storage.Object,
+            Options.Create(new FirebaseStorageOptions()), Options.Create(new WhatsAppAiOrchestratorOptions()),
+            NullLogger<WhatsAppWebhookProcessor>.Instance, attention, new WhatsAppAiWorkQueue(),
+            Mock.Of<IWhatsAppAutomaticMessageSender>(), Mock.Of<IBranchBusinessHoursService>(), null!, null!, _tenant,
+            processing: Options.Create(new WhatsAppProcessingOptions { QueuedTextLineIds = [42] }));
+        var operations = new WhatsAppManualOperations(db, Mock.Of<ICurrentUser>(), Mock.Of<IBranchContext>(), _clock,
+            cloud.Object, notify.Object, Options.Create(new WhatsAppCloudOptions()), NullLogger<WhatsAppController>.Instance,
+            attention, null!, processor, _tenant);
+        var payload = WhatsAppProcessingTests.Payload("wamid.media").Replace("channel-1", "central")
+            .Replace("\"type\":\"text\"", "\"type\":\"image\",\"image\":{\"id\":\"media-id\"}");
+        await processor.ProcessAsync(new(), payload, default);
+        await processor.ProcessAsync(new(), payload, default);
+        var message = await db.WhatsAppMessages.AsNoTracking().SingleAsync();
+        Assert.Null(message.MediaUrl);
+        cloud.VerifyNoOtherCalls();
+        var store = Store(db);
+        var job = Assert.IsType<WhatsAppWebhookEvent>(await store.ClaimAsync(default, manualOnly: true));
+        Assert.Equal("inbound_media", job.EventType);
+        cloud.Setup(x => x.GetMediaInfoAsync("media-id", "local-token", default))
+            .ReturnsAsync(new WhatsAppCloudMediaInfoResult(true, "media-id", "download", "image/png", null, 3, null));
+        cloud.Setup(x => x.DownloadMediaAsync("download", "local-token", default))
+            .ReturnsAsync(new WhatsAppCloudDownloadedMedia(true, [1, 2, 3], "image/png", null));
+        storage.Setup(x => x.UploadPublicObjectAsync(It.IsAny<byte[]>(), It.IsAny<string>(), "image/png", default))
+            .ReturnsAsync("https://example.invalid/image.png");
+        await processor.ProcessMediaAsync(job, operations, default);
+        await processor.ProcessMediaAsync(job, operations, default);
+        Assert.True(await store.FinishAsync(job, true, default));
+        var ready = await db.WhatsAppMessages.AsNoTracking().SingleAsync();
+        Assert.Equal(message.Id, ready.Id);
+        Assert.Equal("https://example.invalid/image.png", ready.MediaUrl);
+        Assert.Null(await store.ClaimAsync(default, manualOnly: true));
+        cloud.Verify(x => x.DownloadMediaAsync("download", "local-token", default), Times.Once);
+        notify.Verify(x => x.NotifyMessageCreatedAsync(1, It.IsAny<WhatsAppConversationDto>(),
+            It.Is<WhatsAppMessageDto>(m => m.IsUpdate && m.MediaUrl != null), default), Times.AtLeastOnce);
+    }
+
     private async Task SeedManualAsync(ApplicationDbContext db)
     {
         db.Branches.AddRange(new Branch { Id = 1, Name = "Santander", Address = "-", Phone1 = "3000000000" },

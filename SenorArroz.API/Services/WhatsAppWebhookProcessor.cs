@@ -48,6 +48,7 @@ public sealed partial class WhatsAppWebhookProcessor
     private readonly int _aiMaxPersistentAttempts;
     private readonly Lazy<IAgentToolExecutor>? _toolExecutor;
     private readonly bool _externalProcessing;
+    private readonly bool _queueMedia;
     private readonly WhatsAppCloudOptions _cloudOptions;
     private readonly IAiApiKeyProvider? _aiKeys;
     private readonly IConfiguration? _disciplineSettings;
@@ -100,6 +101,7 @@ public sealed partial class WhatsAppWebhookProcessor
         _orderRepository = orderRepository;
         _toolExecutor = toolExecutor;
         _externalProcessing = processing?.Value.External == true;
+        _queueMedia = _externalProcessing || processing?.Value.QueuedText == true;
         _cloudOptions = cloudOptions?.Value ?? new();
     }
 
@@ -198,6 +200,8 @@ public sealed partial class WhatsAppWebhookProcessor
                 }
                 if (!_externalProcessing) _aiWorkQueue.TryEnqueue(message.ConversationId, message.Id);
             }
+            if (_queueMedia && createdMessages.Any(x => x.MediaId != null && x.MediaUrl == null))
+                await WhatsAppDatabaseSignal.NotifyAsync(_db.Database, _logger, cancellationToken);
             foreach (var messageId in aiProcessingChanges.Select(x => x.Id).Where(x => x > 0).Distinct())
                 await NotifyWhatsAppAiProcessingChangedAsync(messageId, cancellationToken);
     }
@@ -572,9 +576,10 @@ public sealed partial class WhatsAppWebhookProcessor
             if (conversation.Id == 0 && messageType != WhatsAppMessageType.Text && mediaPayload is not null)
                 await _db.SaveChangesAsync(cancellationToken);
 
-            var inboundMedia = messageType == WhatsAppMessageType.Text || mediaPayload is null
+            var deferred = QueueMedia(conversation.Id, messageId, mediaPayload);
+            var inboundMedia = deferred || mediaPayload is null
                 ? null
-                : await DownloadAndStoreInboundMediaAsync(setting, conversation.BranchId, conversation.Id, mediaPayload.Value, messageType, cancellationToken);
+                : await DownloadAndStoreInboundMediaAsync(setting.AccessToken, conversation.BranchId, conversation.Id, mediaPayload.Value, messageType, cancellationToken);
 
             var beforeClosure = conversation.AttentionMode == WhatsAppAttentionMode.Closed && timestamp <= conversation.ClosedAt
                 && timestamp <= (conversation.LastMessageAt ?? conversation.LastCustomerMessageAt ?? conversation.ClosedAt);
@@ -716,11 +721,7 @@ public sealed partial class WhatsAppWebhookProcessor
                 AiProcessingError = aiProcessingError,
                 Source = "cloud"
             };
-            if (WhatsAppAudioTranscriptionWorker.CanTranscribe(message) && _aiKeys?.GetApiKey("openai") is not null)
-            {
-                message.AudioTranscriptionStatus = WhatsAppAudioTranscriptionWorker.Pending;
-                message.AudioTranscriptionNextAt = _clock.UtcNow;
-            }
+            ScheduleTranscription(message);
             if (reservationReply is not null)
             {
                 message.AiProcessingStatus = WhatsAppAiProcessingStatus.NotApplicable;
@@ -1558,8 +1559,52 @@ public sealed partial class WhatsAppWebhookProcessor
             TryGetString(media, "caption"));
     }
 
+    private bool QueueMedia(int conversationId, string? messageId, InboundMediaPayload? media)
+    {
+        if (!_queueMedia || conversationId <= 0 || string.IsNullOrWhiteSpace(messageId)
+            || string.IsNullOrWhiteSpace(media?.MediaId)) return false;
+        _db.WhatsAppWebhookEvents.Add(new WhatsAppWebhookEvent
+        {
+            TenantId = TenantId, EventType = "inbound_media", ConversationId = conversationId,
+            WhatsAppMessageId = messageId, ProcessingState = "pending", NextAttemptAt = _clock.UtcNow
+        });
+        return true;
+    }
+
+    private void ScheduleTranscription(WhatsAppMessage message)
+    {
+        if (!WhatsAppAudioTranscriptionWorker.CanTranscribe(message) || _aiKeys?.GetApiKey("openai") is null) return;
+        message.AudioTranscriptionStatus = WhatsAppAudioTranscriptionWorker.Pending;
+        message.AudioTranscriptionNextAt = _clock.UtcNow;
+    }
+
+    public async Task ProcessMediaAsync(WhatsAppWebhookEvent job, WhatsAppManualOperations operations, CancellationToken ct)
+    {
+        var message = await _db.WhatsAppMessages.Include(x => x.Conversation)
+            .SingleOrDefaultAsync(x => x.TenantId == job.TenantId && x.ConversationId == job.ConversationId
+                && x.WhatsAppMessageId == job.WhatsAppMessageId && x.HiddenAt == null, ct);
+        if (message?.MediaId is not { Length: > 0 } mediaId) return;
+        if (message.MediaUrl == null)
+        {
+            var channel = await operations.ResolveConversationChannelAsync(message.Conversation, ct)
+                ?? throw new InvalidOperationException("WhatsApp media channel unavailable.");
+            var media = await DownloadAndStoreInboundMediaAsync(channel.AccessToken,
+                message.Conversation.BranchId, message.ConversationId,
+                new(mediaId, message.MediaMimeType, message.MediaSha256, message.MediaFileName, null), message.Type, ct);
+            if (media?.MediaUrl == null) throw new InvalidOperationException("WhatsApp media download pending.");
+            message.MediaUrl = media.Value.MediaUrl;
+            message.MediaMimeType = media.Value.MimeType;
+            message.MediaSha256 = media.Value.Sha256;
+            message.MediaFileName = media.Value.FileName;
+            message.MediaFileSize = media.Value.FileSize;
+            ScheduleTranscription(message);
+            await _db.SaveChangesAsync(ct);
+        }
+        if (!message.IsHistorical) await NotifyWhatsAppMessageCreatedAsync(message.Id, ct, isUpdate: true);
+    }
+
     private async Task<StoredWhatsAppMedia?> DownloadAndStoreInboundMediaAsync(
-        WhatsAppBranchSetting setting,
+        string accessToken,
         int branchId,
         int conversationId,
         InboundMediaPayload mediaPayload,
@@ -1569,14 +1614,14 @@ public sealed partial class WhatsAppWebhookProcessor
         if (string.IsNullOrWhiteSpace(mediaPayload.MediaId))
             return null;
 
-        var info = await _whatsAppCloudClient.GetMediaInfoAsync(mediaPayload.MediaId, setting.AccessToken, cancellationToken);
+        var info = await _whatsAppCloudClient.GetMediaInfoAsync(mediaPayload.MediaId, accessToken, cancellationToken);
         if (!info.Success || string.IsNullOrWhiteSpace(info.DownloadUrl))
         {
             _logger.LogWarning("Could not get WhatsApp media info for media id {MediaId}: {Error}", mediaPayload.MediaId, info.ErrorMessage);
             return new StoredWhatsAppMedia(mediaPayload.MediaId, null, mediaPayload.MimeType, mediaPayload.FileName, null, mediaPayload.Sha256);
         }
 
-        var download = await _whatsAppCloudClient.DownloadMediaAsync(info.DownloadUrl, setting.AccessToken, cancellationToken);
+        var download = await _whatsAppCloudClient.DownloadMediaAsync(info.DownloadUrl, accessToken, cancellationToken);
         if (!download.Success || download.Content is null)
         {
             _logger.LogWarning("Could not download WhatsApp media id {MediaId}: {Error}", mediaPayload.MediaId, download.ErrorMessage);
