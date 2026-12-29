@@ -136,9 +136,16 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
         await using var db = Db();
         await SeedManualAsync(db);
         var chat = await db.WhatsAppConversations.SingleAsync();
+        await db.Database.OpenConnectionAsync();
+        await db.Database.ExecuteSqlRawAsync("SET TIME ZONE 'UTC'");
+        await db.Database.ExecuteSqlRawAsync("ALTER TABLE whatsapp_conversation ALTER COLUMN last_message_at TYPE timestamp without time zone USING last_message_at AT TIME ZONE 'UTC'");
         var payload = WhatsAppProcessingTests.Payload("wamid.concurrent").Replace("channel-1", "central").Replace("Hola", "Prueba de entrega");
         await using var writer = Db();
+        await writer.Database.OpenConnectionAsync();
+        await writer.Database.ExecuteSqlRawAsync("SET TIME ZONE 'UTC'");
+        var newer = DateTimeOffset.FromUnixTimeSeconds(1793400001).UtcDateTime;
         await writer.WhatsAppConversations.ExecuteUpdateAsync(x => x.SetProperty(c => c.AttentionRevision, 3L)
+            .SetProperty(c => c.LastMessageAt, newer).SetProperty(c => c.LastMessagePreview, "Más reciente")
             .SetProperty(c => c.UnreadCount, 4).SetProperty(c => c.AssignedUserId, (int?)null)
             .SetProperty(c => c.AttentionMode, WhatsAppAttentionMode.WaitingForHuman));
         var processor = new WhatsAppWebhookProcessor(db, _clock, Mock.Of<IWhatsAppCloudClient>(), Mock.Of<IWhatsAppNotificationService>(),
@@ -168,6 +175,8 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
         Assert.Equal(3, saved.AttentionRevision);
         Assert.Null(saved.AssignedUserId);
         Assert.Equal(5, saved.UnreadCount);
+        Assert.Equal(newer, saved.LastMessageAt);
+        Assert.Equal("Más reciente", saved.LastMessagePreview);
         Assert.Single(await db.WhatsAppMessages.ToListAsync());
     }
 
@@ -914,6 +923,32 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
                 await queue.ExecuteAsync(job, payload, default);
             });
         await work;
+    }
+
+    [PostgreSqlIntegrationFact]
+    [Trait("Category", "PostgreSqlIntegration")]
+    public async Task Early_delivery_only_repairs_matching_phone_echoes_and_never_downgrades_read()
+    {
+        using var tenant = _tenant.BeginTenantScope(1);
+        await using var db = Db();
+        await SeedManualAsync(db);
+        var chat = await EnableRecoveryAsync(db);
+        const string payload = """{"entry":[{"changes":[{"value":{"metadata":{"phone_number_id":"test"},"statuses":[{"id":"one","status":"read"},{"id":"one","status":"delivered"},{"id":"two","status":"delivered"},{"id":"three","status":"delivered"}]}},{"value":{"metadata":{"phone_number_id":"other"},"statuses":[{"id":"four","status":"read"}]}}]}]}""";
+        db.WhatsAppWebhookEvents.Add(new() { EventType = "webhook", RawPayload = payload });
+        await db.SaveChangesAsync();
+        foreach (var id in new[] { "one", "two", "three", "four" })
+            db.WhatsAppMessages.Add(new() { ConversationId = chat.Id, WhatsAppMessageId = id, Source = "businessApp",
+                Direction = WhatsAppMessageDirection.Outbound, Timestamp = _clock.UtcNow,
+                Status = id == "three" ? WhatsAppMessageStatus.Read : WhatsAppMessageStatus.Sent });
+        await db.SaveChangesAsync();
+        var since = DateTime.UtcNow.AddMinutes(-10);
+        Assert.Equal(2, await WhatsAppProcessingMaintenance.ReconcileEchoesAsync(db, since, default));
+        Assert.Equal(0, await WhatsAppProcessingMaintenance.ReconcileEchoesAsync(db, since, default));
+        var statuses = await db.WhatsAppMessages.AsNoTracking().ToDictionaryAsync(x => x.WhatsAppMessageId!, x => x.Status);
+        Assert.Equal(WhatsAppMessageStatus.Read, statuses["one"]);
+        Assert.Equal(WhatsAppMessageStatus.Delivered, statuses["two"]);
+        Assert.Equal(WhatsAppMessageStatus.Read, statuses["three"]);
+        Assert.Equal(WhatsAppMessageStatus.Sent, statuses["four"]);
     }
 
     private async Task SeedManualAsync(ApplicationDbContext db)

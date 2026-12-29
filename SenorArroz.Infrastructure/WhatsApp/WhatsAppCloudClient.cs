@@ -100,7 +100,8 @@ public class WhatsAppCloudClient : IWhatsAppCloudClient
                 if (!response.IsSuccessStatusCode)
                 {
                     var error = CreateMetaHttpError($"send_{type}", body, response.StatusCode, accessToken, out var providerCode);
-                    if (attempt == 0 && type == "text" && providerCode == 131000)
+                    if (attempt == 0 && providerCode is 2 or 131000
+                        && type is "text" or "image" or "audio" or "video" or "document" or "sticker")
                         continue;
 
                     return new WhatsAppCloudSendResult(false, null, error);
@@ -437,7 +438,7 @@ public class WhatsAppCloudClient : IWhatsAppCloudClient
         }
     }
 
-    public async Task<WhatsAppCloudSendResult> SendMediaMessageAsync(
+    public Task<WhatsAppCloudSendResult> SendMediaMessageAsync(
         string phoneNumberId,
         string accessToken,
         string toPhoneNumber,
@@ -448,24 +449,8 @@ public class WhatsAppCloudClient : IWhatsAppCloudClient
         CancellationToken cancellationToken = default)
     {
         var normalizedType = NormalizeMediaType(mediaType);
-        using var request = new HttpRequestMessage(HttpMethod.Post, BuildGraphUrl($"{phoneNumberId}/messages"));
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
-        request.Content = CreateMessageContent(toPhoneNumber, normalizedType, BuildMediaReference(normalizedType, mediaId, caption, fileName));
-
-        try
-        {
-            using var response = await _httpClient.SendAsync(request, cancellationToken);
-            var body = await response.Content.ReadAsStringAsync(cancellationToken);
-            if (!response.IsSuccessStatusCode)
-                return new WhatsAppCloudSendResult(false, null, CreateMetaHttpError("send_media", body, response.StatusCode, accessToken));
-
-            using var document = JsonDocument.Parse(body);
-            return new WhatsAppCloudSendResult(true, TryGetFirstMessageId(document.RootElement), null);
-        }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
-        {
-            return new WhatsAppCloudSendResult(false, null, CreateClientError("send_media", ex, accessToken));
-        }
+        return SendContentAsync(phoneNumberId, accessToken, toPhoneNumber, normalizedType,
+            BuildMediaReference(normalizedType, mediaId, caption, fileName), null, cancellationToken);
     }
 
     public async Task<WhatsAppCloudMediaInfoResult> GetMediaInfoAsync(

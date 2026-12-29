@@ -196,8 +196,7 @@ public sealed partial class WhatsAppWebhookProcessor
                     }
                     continue;
                 }
-                if (!_externalProcessing && !_aiWorkQueue.TryEnqueue(message.ConversationId, message.Id))
-                    _logger.LogWarning("WhatsApp AI queue full; message remains pending. ConversationId={ConversationId} MessageId={MessageId}", message.ConversationId, message.Id);
+                if (!_externalProcessing) _aiWorkQueue.TryEnqueue(message.ConversationId, message.Id);
             }
             foreach (var messageId in aiProcessingChanges.Select(x => x.Id).Where(x => x > 0).Distinct())
                 await NotifyWhatsAppAiProcessingChangedAsync(messageId, cancellationToken);
@@ -712,7 +711,7 @@ public sealed partial class WhatsAppWebhookProcessor
                 RawPayload = SenorArroz.Application.Common.Helpers.WhatsAppFlowPayload.WithoutTokens(messageElement.GetRawText()),
                 IsHistorical = beforeClosure,
                 AiProcessingStatus = beforeClosure ? WhatsAppAiProcessingStatus.NotApplicable : aiProcessingStatus,
-                AiResponseAttentionVersion = webhookEvent.AttentionVersion ?? conversation.AttentionModeUpdatedAt,
+                AiResponseAttentionVersion = AsUtc(webhookEvent.AttentionVersion ?? conversation.AttentionModeUpdatedAt),
                 AiProcessedAt = aiProcessedAt,
                 AiProcessingError = aiProcessingError,
                 Source = "cloud"
@@ -1183,7 +1182,7 @@ public sealed partial class WhatsAppWebhookProcessor
             if (active.Length == 0) continue;
             var latest = active[^1];
             chat.UnreadCount = current.UnreadCount + active.Length;
-            chat.LastCustomerMessageAt = current.LastCustomerMessageAt > latest.Timestamp ? current.LastCustomerMessageAt : latest.Timestamp;
+            chat.LastCustomerMessageAt = AsUtc(current.LastCustomerMessageAt > latest.Timestamp ? current.LastCustomerMessageAt : latest.Timestamp);
             if (current.LastMessageAt is null || latest.Timestamp >= current.LastMessageAt)
             {
                 chat.LastMessageAt = latest.Timestamp;
@@ -1192,7 +1191,7 @@ public sealed partial class WhatsAppWebhookProcessor
             }
             else
             {
-                chat.LastMessageAt = current.LastMessageAt;
+                chat.LastMessageAt = AsUtc(current.LastMessageAt);
                 chat.LastMessagePreview = current.LastMessagePreview;
                 chat.NeedsHumanResponse = current.NeedsHumanResponse;
             }
