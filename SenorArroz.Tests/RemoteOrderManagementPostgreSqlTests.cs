@@ -292,45 +292,105 @@ public sealed class RemoteOrderManagementPostgreSqlTests : IAsyncLifetime
         }
     }
 
+    private async Task SeedSettlementAsync()
+    {
+        await using var seed = Db();
+        foreach (var id in new[] { 11, 12 })
+            seed.Orders.Add(new Order { Id = id, BranchId = 2, TakenById = 70,
+                Type = OrderType.Onsite, Status = OrderStatus.Taken, StatusTimes = "{}" });
+        seed.Banks.Add(new Bank { Id = 80, BranchId = 2, Name = "Test bank", Active = true });
+        seed.Apps.Add(new App { Id = 80, BankId = 80, Name = "Rappi", Active = true });
+        seed.AppPayments.AddRange(
+            new AppPayment { Id = 91, OrderId = 10, AppId = 80, Amount = 100 },
+            new AppPayment { Id = 92, OrderId = 11, AppId = 80, Amount = 200 },
+            new AppPayment { Id = 93, OrderId = 12, AppId = 80, Amount = 400 });
+        await seed.SaveChangesAsync();
+    }
+
+    private static Task<bool> SettleAsync(ApplicationDbContext db, List<int> paymentIds,
+        CancellationToken ct, Func<CancellationToken, Task>? afterLock = null)
+    {
+        var actor = new Actor(BranchId: 2);
+        var branch = new TestBranchContext(2);
+        var pipeline = new OrderMutationBehavior<SettleMultipleAppPaymentsCommand, bool>(db, actor, branch,
+            Mock.Of<IOrderNotificationService>(), NullLogger<OrderMutationBehavior<SettleMultipleAppPaymentsCommand, bool>>.Instance);
+        var handler = new SettleMultipleAppPaymentsHandler(db, actor, branch, new Clock());
+        var request = new SettleMultipleAppPaymentsCommand { PaymentIds = paymentIds };
+        return pipeline.Handle(request, async token =>
+        {
+            if (afterLock is not null) await afterLock(token);
+            return await handler.Handle(request, token);
+        }, ct);
+    }
+
     [PostgreSqlIntegrationFact]
     [Trait("Category", "PostgreSqlIntegration")]
     public async Task Consolidated_settlement_locks_all_order_parents_in_one_command()
     {
-        await using (var seed = Db())
-        {
-            seed.Orders.Add(new Order { Id = 11, BranchId = 2, TakenById = 70,
-                Type = OrderType.Onsite, Status = OrderStatus.Taken, StatusTimes = "{}" });
-            seed.Banks.Add(new Bank { Id = 80, BranchId = 2, Name = "Test bank", Active = true });
-            seed.Apps.Add(new App { Id = 80, BankId = 80, Name = "Rappi", Active = true });
-            seed.AppPayments.AddRange(
-                new AppPayment { Id = 91, OrderId = 10, AppId = 80, Amount = 100 },
-                new AppPayment { Id = 92, OrderId = 11, AppId = 80, Amount = 200 });
-            await seed.SaveChangesAsync();
-        }
-
+        await SeedSettlementAsync();
         var counter = new OrderLockCounter();
         var countedOptions = new DbContextOptionsBuilder<ApplicationDbContext>(options)
             .AddInterceptors(counter).Options;
         await using var db = new ApplicationDbContext(countedOptions, currentTenant: TestTenantContext.Default,
             tenantExecutionContext: TestTenantContext.Default);
-        var actor = new Actor(BranchId: 2);
-        var branch = new TestBranchContext(2);
-        var notifications = new Mock<IOrderNotificationService>();
-        var pipeline = new OrderMutationBehavior<SettleMultipleAppPaymentsCommand, bool>(db, actor, branch,
-            notifications.Object, NullLogger<OrderMutationBehavior<SettleMultipleAppPaymentsCommand, bool>>.Instance);
-        var handler = new SettleMultipleAppPaymentsHandler(db, actor, branch, new Clock());
-        var request = new SettleMultipleAppPaymentsCommand { PaymentIds = [92, 91, 92] };
 
-        Assert.True(await pipeline.Handle(request, ct => handler.Handle(request, ct), default));
+        Assert.True(await SettleAsync(db, [92, 91, 92], default, async ct =>
+        {
+            // Before the handler writes anything, only the unrelated order may be locked by a second session.
+            await using var probe = Db();
+            var available = await probe.Database.SqlQueryRaw<int>("""
+                SELECT id FROM "order" WHERE tenant_id = 1 AND id IN (10, 11, 12)
+                ORDER BY id FOR UPDATE SKIP LOCKED
+                """).ToListAsync(ct);
+            Assert.Equal(new[] { 12 }, available);
+        }));
         Assert.Equal(1, counter.Count);
+        await AssertSingleSettlementAsync();
+    }
+
+    [PostgreSqlIntegrationFact]
+    [Trait("Category", "PostgreSqlIntegration")]
+    public async Task Overlapping_settlements_wait_and_reject_the_entire_second_batch()
+    {
+        await SeedSettlementAsync();
+        await using var firstDb = Db();
+        await using var secondDb = Db();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await secondDb.Database.OpenConnectionAsync(timeout.Token);
+        var secondPid = ((NpgsqlConnection)secondDb.Database.GetDbConnection()).ProcessID;
+        Task<bool>? second = null;
+
+        Assert.True(await SettleAsync(firstDb, [92, 91], timeout.Token, async ct =>
+        {
+            second = SettleAsync(secondDb, [92, 93], ct);
+            // Wait for PostgreSQL to confirm actual contention on order 11 before allowing the first write.
+            while (!await firstDb.Database.SqlQuery<bool>(
+                $"SELECT pg_backend_pid() = ANY(pg_blocking_pids({secondPid})) AS \"Value\"").SingleAsync(ct))
+            {
+                Assert.False(second.IsCompleted, "The overlapping settlement did not wait for the shared order.");
+                await Task.Delay(20, ct);
+            }
+        }));
+
+        var error = await Assert.ThrowsAsync<BusinessException>(() => second!);
+        Assert.Contains("ya fueron liquidados", error.Message);
+        await AssertSingleSettlementAsync();
+    }
+
+    private async Task AssertSingleSettlementAsync()
+    {
         await using var check = Db();
         var payments = await check.AppPayments.AsNoTracking().OrderBy(p => p.Id).ToListAsync();
-        Assert.Equal(2, payments.Count);
-        Assert.All(payments, p => Assert.True(p.IsSetted));
+        Assert.Equal(new[] { 91, 92 }, payments.Where(p => p.IsSetted).Select(p => p.Id));
+        var pending = Assert.Single(payments, p => !p.IsSetted);
+        Assert.Equal(93, pending.Id);
+        Assert.Null(pending.ActualSettledAmount);
+        Assert.Null(pending.SettlementVariance);
         var receipt = Assert.Single(await check.BankPayments.AsNoTracking().ToListAsync());
         Assert.Equal(300m, receipt.Amount);
         Assert.Equal("[91,92]", receipt.AppSettlementSourcePaymentIds);
-        Assert.Equal(2, await check.EntityAuditLogs.CountAsync(x => x.EntityType == "order_management"));
+        Assert.Equal(new[] { 10, 11 }, await check.EntityAuditLogs.Where(x => x.EntityType == "order_management")
+            .OrderBy(x => x.EntityId).Select(x => x.EntityId).ToListAsync());
     }
 
     [PostgreSqlIntegrationFact]
