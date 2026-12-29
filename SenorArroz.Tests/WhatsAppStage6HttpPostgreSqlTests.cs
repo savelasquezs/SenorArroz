@@ -645,6 +645,8 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
         {
             commands.Clear();
             using var response = await client.GetAsync($"/api/whatsapp/{route}");
+            output.WriteLine($"{route} SQL={commands.Count} ms=" + string.Join(",", commands.Select(sql =>
+                System.Text.RegularExpressions.Regex.Match(sql, @"\(([\d.,]+)ms\)").Groups[1].Value)));
             response.EnsureSuccessStatusCode();
             using var payload = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
             return payload.RootElement.GetProperty("data").Clone();
