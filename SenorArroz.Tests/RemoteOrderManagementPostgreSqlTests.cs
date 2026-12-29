@@ -1,4 +1,5 @@
 using AutoMapper;
+using SenorArroz.Application.Features.AppPayments.Commands;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
@@ -272,6 +273,64 @@ public sealed class RemoteOrderManagementPostgreSqlTests : IAsyncLifetime
 
         var saved = await db.Orders.AsNoTracking().SingleAsync(o => o.Id == 10);
         Assert.Equal("Ajuste tras limpiar abonos", saved.Notes);
+    }
+
+    private sealed class OrderLockCounter : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
+    {
+        public int Count { get; private set; }
+
+        public override ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int>> NonQueryExecutingAsync(
+            System.Data.Common.DbCommand command,
+            Microsoft.EntityFrameworkCore.Diagnostics.CommandEventData eventData,
+            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.StartsWith("SELECT id FROM \"order\"", StringComparison.Ordinal)
+                && command.CommandText.EndsWith("FOR UPDATE", StringComparison.Ordinal))
+                Count++;
+            return ValueTask.FromResult(result);
+        }
+    }
+
+    [PostgreSqlIntegrationFact]
+    [Trait("Category", "PostgreSqlIntegration")]
+    public async Task Consolidated_settlement_locks_all_order_parents_in_one_command()
+    {
+        await using (var seed = Db())
+        {
+            seed.Orders.Add(new Order { Id = 11, BranchId = 2, TakenById = 70,
+                Type = OrderType.Onsite, Status = OrderStatus.Taken, StatusTimes = "{}" });
+            seed.Banks.Add(new Bank { Id = 80, BranchId = 2, Name = "Test bank", Active = true });
+            seed.Apps.Add(new App { Id = 80, BankId = 80, Name = "Rappi", Active = true });
+            seed.AppPayments.AddRange(
+                new AppPayment { Id = 91, OrderId = 10, AppId = 80, Amount = 100 },
+                new AppPayment { Id = 92, OrderId = 11, AppId = 80, Amount = 200 });
+            await seed.SaveChangesAsync();
+        }
+
+        var counter = new OrderLockCounter();
+        var countedOptions = new DbContextOptionsBuilder<ApplicationDbContext>(options)
+            .AddInterceptors(counter).Options;
+        await using var db = new ApplicationDbContext(countedOptions, currentTenant: TestTenantContext.Default,
+            tenantExecutionContext: TestTenantContext.Default);
+        var actor = new Actor(BranchId: 2);
+        var branch = new TestBranchContext(2);
+        var notifications = new Mock<IOrderNotificationService>();
+        var pipeline = new OrderMutationBehavior<SettleMultipleAppPaymentsCommand, bool>(db, actor, branch,
+            notifications.Object, NullLogger<OrderMutationBehavior<SettleMultipleAppPaymentsCommand, bool>>.Instance);
+        var handler = new SettleMultipleAppPaymentsHandler(db, actor, branch, new Clock());
+        var request = new SettleMultipleAppPaymentsCommand { PaymentIds = [92, 91, 92] };
+
+        Assert.True(await pipeline.Handle(request, ct => handler.Handle(request, ct), default));
+        Assert.Equal(1, counter.Count);
+        await using var check = Db();
+        var payments = await check.AppPayments.AsNoTracking().OrderBy(p => p.Id).ToListAsync();
+        Assert.Equal(2, payments.Count);
+        Assert.All(payments, p => Assert.True(p.IsSetted));
+        var receipt = Assert.Single(await check.BankPayments.AsNoTracking().ToListAsync());
+        Assert.Equal(300m, receipt.Amount);
+        Assert.Equal("[91,92]", receipt.AppSettlementSourcePaymentIds);
+        Assert.Equal(2, await check.EntityAuditLogs.CountAsync(x => x.EntityType == "order_management"));
     }
 
     [PostgreSqlIntegrationFact]
