@@ -48,9 +48,8 @@ public sealed class OrderMutationBehavior<TRequest, TResponse>(
         await SenorArroz.Application.Common.Helpers.DeliveryRouteScope.LockDriversAsync(db, driverIds, ct);
         // PostgreSQL RLS still applies; explicit tenant predicate provides another boundary.
         if (db.Database.ProviderName?.Contains("Npgsql", StringComparison.Ordinal) == true)
-            foreach (var id in ids)
-                await db.Database.ExecuteSqlInterpolatedAsync(
-                    $"SELECT id FROM \"order\" WHERE id = {id} AND tenant_id = {user.TenantId} FOR UPDATE", ct);
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT id FROM \"order\" WHERE id = ANY({ids.ToArray()}) AND tenant_id = {user.TenantId} ORDER BY id FOR UPDATE", ct);
         before = await LoadAndAuthorize(ids, ct, request is ChangeOrderStatusCommand { RouteCompletionSource: not null });
         if (before.Any(o => o.DeliveryManId.HasValue && !driverIds.Contains(o.DeliveryManId.Value)))
             throw new OrderConcurrencyException();
