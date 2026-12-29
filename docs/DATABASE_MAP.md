@@ -724,7 +724,11 @@ El script add_delivery_login_block.sql agrega user.delivery_login_blocked_at_utc
 
 `reservation_verification` conserva el estado y la revisión vigente por pedido, con RLS por tenant. Conserva el intento de WhatsApp mediante la referencia a `whatsapp_message`. Los cambios de datos de la reserva invalidan la revisión; la confirmación telefónica registra el actor en `entity_audit_log`.
 
-Aplicar `add_reservation_verification.sql` antes de desplegar la API. El envío con botones requiere la aprobación en Meta de `confirmacion_reserva_del_dia_v2` y habilitar `WhatsAppCloud__ReservationConfirmationButtonsEnabled`. Configurar `WhatsAppCloud__ReservationConfirmationButtonPilotOrderIds__0` con el ID de la reserva controlada para limitar el piloto.
+El envío automático usa `whatsapp_webhook_event` y su índice único por tenant y clave. El primer acceso web de caja o administración registra un lote por sucursal y fecha de Colombia. El consumidor valida la plantilla de utilidad `confirmacion_reserva_del_dia_v2` en `es_CO`, con seis parámetros y dos respuestas rápidas. Solo encola reservas activas con hora futura de ese día, tanto para recogida como para domicilio. Al enviar vuelve a validar la reserva. La plantilla anterior solo sirve para domicilios con envío manual.
+
+Cada sede envía desde su propia línea verificada, priorizando coexistencia. Durante una ayuda activa, el lote de la sede que presta apoyo cubre también las reservas de la sede asistida. La sede del pedido sigue determinando el lugar de recogida. Si cambia la ayuda antes de enviar, se vuelve a validar el alcance y se omite el envío que ya no corresponde. Cada catálogo requiere aprobación independiente.
+
+`WhatsAppCloud__ReservationConfirmationButtonsEnabled=false` desactiva el lote y los botones. `WhatsAppCloud__ReservationConfirmationButtonPilotOrderIds__0` permite limitar el uso de los botones a una reserva. Se requiere el esquema de `add_reservation_verification.sql` y la cola de WhatsApp.
 
 ## Consulta privada de recorridos
 

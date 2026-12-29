@@ -867,7 +867,7 @@ public class OrderRepository : IOrderRepository
 
 
         if (pendingReservationVerification)
-            query = query.Where(o => o.Type == OrderType.Reservation && o.AddressId.HasValue
+            query = query.Where(o => o.Type == OrderType.Reservation
                 && o.Status != OrderStatus.Delivered && o.Status != OrderStatus.Cancelled
                 && (o.ReservationVerification == null
                     || o.ReservationVerification.Status != ReservationVerification.VerifiedWhatsApp

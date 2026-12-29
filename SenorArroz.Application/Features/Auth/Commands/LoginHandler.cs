@@ -14,6 +14,8 @@ using SenorArroz.Domain.Interfaces.Services;
 
 namespace SenorArroz.Application.Features.Auth.Commands
 {
+    public sealed record PosLoginSucceeded(int TenantId, int BranchId, int UserId) : INotification;
+
     public class LoginHandler(
         IAuthRepository authRepository,
         IRefreshTokenRepository refreshTokenRepository,
@@ -22,7 +24,8 @@ namespace SenorArroz.Application.Features.Auth.Commands
         IClock clock,
         IApplicationDbContext db,
         IDeliveryAppVersionPolicy deliveryAppVersionPolicy,
-        StaffMfaService? staffMfa = null) : IRequestHandler<LoginCommand, AuthResponseDto>
+        StaffMfaService? staffMfa = null,
+        IPublisher? publisher = null) : IRequestHandler<LoginCommand, AuthResponseDto>
     {
         private readonly IAuthRepository _authRepository = authRepository;
         private readonly IRefreshTokenRepository _refreshTokenRepository = refreshTokenRepository;
@@ -156,6 +159,10 @@ namespace SenorArroz.Application.Features.Auth.Commands
 
             await _refreshTokenRepository.AddAsync(refreshTokenEntity, cancellationToken);
             if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+
+            if (request.IsWebClient && publisher is not null && trackedUser.WebAccessEnabled
+                && trackedUser.Role is UserRole.Cashier or UserRole.Admin or UserRole.Superadmin)
+                await publisher.Publish(new PosLoginSucceeded(trackedUser.TenantId, trackedUser.BranchId, trackedUser.Id), cancellationToken);
 
             // Mapear respuesta
             var userInfo = _mapper.Map<UserInfoDto>(user);
