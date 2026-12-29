@@ -4,6 +4,7 @@ using Microsoft.Extensions.Options;
 using SenorArroz.Application.Common.Interfaces;
 using SenorArroz.Application.Options;
 using SenorArroz.Infrastructure.Data;
+using SenorArroz.Domain.Enums;
 
 namespace SenorArroz.API.Services;
 
@@ -24,6 +25,7 @@ public sealed class WhatsAppProcessingMaintenance(IServiceScopeFactory scopes,
         _meter.CreateObservableGauge("whatsapp.queue.retrying", () => Volatile.Read(ref _snapshot).Retrying);
         _meter.CreateObservableGauge("whatsapp.queue.oldest_pending", () => Volatile.Read(ref _snapshot).OldestPendingSeconds, "s");
         _meter.CreateObservableGauge("whatsapp.realtime.retained", () => Volatile.Read(ref _snapshot).RealtimeEvents);
+        string? previousAlerts = null;
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(options.Value.MetricsIntervalSeconds));
         do
         {
@@ -43,6 +45,10 @@ public sealed class WhatsAppProcessingMaintenance(IServiceScopeFactory scopes,
                     var repaired = await ReconcileEchoesAsync(db, clock.UtcNow.AddMinutes(-10), ct);
                     if (repaired > 0) logger.LogInformation("WhatsApp early receipts applied Count={Count}", repaired);
                 }
+                var alerts = await DelaysAsync(db, clock.UtcNow, ct);
+                if (alerts != previousAlerts && (alerts.Length > 0 || previousAlerts != null))
+                    logger.LogInformation("WhatsApp follow-up Tenant/Category/Id={Alerts}", alerts.Length > 0 ? alerts : "clear");
+                previousAlerts = alerts;
                 await PruneAsync(db, clock.UtcNow, options.Value, ct,
                     manualOnly: !options.Value.External);
             }
@@ -66,6 +72,28 @@ public sealed class WhatsAppProcessingMaintenance(IServiceScopeFactory scopes,
         return new(counts?.Pending ?? 0, counts?.Processing ?? 0, counts?.Review ?? 0, counts?.Retrying ?? 0,
             counts?.Oldest is DateTime oldest ? Math.Max(0, (now - oldest).TotalSeconds) : 0,
             await db.WhatsAppRealtimeEvents.LongCountAsync(ct));
+    }
+
+    public static async Task<string> DelaysAsync(ApplicationDbContext db, DateTime now, CancellationToken ct)
+    {
+        var start = now.AddDays(-1);
+        var unassigned = now.AddMinutes(-1);
+        var pending = now.AddMinutes(-5);
+        var chats = db.WhatsAppConversations.Where(x => x.NeedsHumanResponse && !x.IsSupplier
+            && x.AssignedUserId == null && x.AttentionMode != WhatsAppAttentionMode.Closed
+            && x.AttentionMode != WhatsAppAttentionMode.Ai && x.Status != WhatsAppConversationStatus.Archived
+            && x.LastCustomerMessageAt >= start && x.LastCustomerMessageAt <= unassigned)
+            .Select(x => new { x.TenantId, Category = "unassigned", x.Id });
+        var messages = db.WhatsAppMessages.Where(x => x.Timestamp >= start && x.Timestamp <= pending
+            && x.Direction == WhatsAppMessageDirection.Outbound && x.Status == WhatsAppMessageStatus.Sent
+            && !x.IsHistorical && x.HiddenAt == null)
+            .Select(x => new { x.TenantId, Category = "unconfirmed", x.Id });
+        var work = db.WhatsAppWebhookEvents.Where(x => x.ProcessingState == "review"
+            || ((x.ProcessingState == "pending" || x.ProcessingState == "processing") && x.CreatedAt <= pending))
+            .Select(x => new { x.TenantId, Category = "operation", x.Id });
+        var rows = await chats.Concat(messages).Concat(work).OrderBy(x => x.TenantId).ThenBy(x => x.Category)
+            .ThenByDescending(x => x.Id).Take(50).ToListAsync(ct);
+        return string.Join(",", rows.Select(x => $"{x.TenantId}/{x.Category}/{x.Id}"));
     }
 
     public static Task<int> ReconcileEchoesAsync(ApplicationDbContext db, DateTime since, CancellationToken ct) =>

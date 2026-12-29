@@ -7,8 +7,17 @@ namespace SenorArroz.API.Hubs;
 
 [Authorize]
 [DisableRateLimiting]
-public class WhatsAppHub : Hub
+public class WhatsAppHub(ILogger<WhatsAppHub> logger) : Hub
 {
+    [Authorize(Roles = "Superadmin,Admin,Cashier")]
+    public Task MessageVisible(int messageId)
+    {
+        if (messageId > 0 && int.TryParse(Context.User?.FindFirst("tenant_id")?.Value, out var tenant) && tenant > 0)
+            logger.LogInformation("WhatsApp client visible Tenant={Tenant} MessageId={MessageId} AtUtc={AtUtc:O}",
+                tenant, messageId, DateTime.UtcNow);
+        return Task.CompletedTask;
+    }
+
     public override async Task OnConnectedAsync()
     {
         var branchId = Context.User?.FindFirst("branch_id")?.Value;

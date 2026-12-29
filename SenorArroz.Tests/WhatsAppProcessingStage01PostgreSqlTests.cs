@@ -998,6 +998,34 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
             It.Is<WhatsAppMessageDto>(m => m.IsUpdate && m.MediaUrl != null), default), Times.AtLeastOnce);
     }
 
+    [PostgreSqlIntegrationFact]
+    [Trait("Category", "PostgreSqlIntegration")]
+    public async Task Follow_up_distinguishes_unassigned_chats_pending_delivery_and_review()
+    {
+        using var tenant = _tenant.BeginTenantScope(1);
+        await using var db = Db();
+        await SeedManualAsync(db);
+        var chat = await db.WhatsAppConversations.SingleAsync();
+        chat.AssignedUserId = null;
+        chat.AttentionMode = WhatsAppAttentionMode.WaitingForHuman;
+        chat.NeedsHumanResponse = true;
+        var message = new WhatsAppMessage { ConversationId = chat.Id, Timestamp = _clock.UtcNow,
+            Direction = WhatsAppMessageDirection.Outbound, Status = WhatsAppMessageStatus.Sent };
+        var review = new WhatsAppWebhookEvent { EventType = "manual_operation", ProcessingState = "review" };
+        db.AddRange(message, review);
+        await db.SaveChangesAsync();
+        Assert.Equal($"1/operation/{review.Id}", await WhatsAppProcessingMaintenance.DelaysAsync(db, _clock.UtcNow, default));
+        var later = _clock.UtcNow.AddMinutes(6);
+        var alerts = await WhatsAppProcessingMaintenance.DelaysAsync(db, later, default);
+        Assert.Contains($"1/unassigned/{chat.Id}", alerts);
+        Assert.Contains($"1/unconfirmed/{message.Id}", alerts);
+        chat.AssignedUserId = 7;
+        message.Status = WhatsAppMessageStatus.Delivered;
+        review.ProcessingState = "completed";
+        await db.SaveChangesAsync();
+        Assert.Empty(await WhatsAppProcessingMaintenance.DelaysAsync(db, later, default));
+    }
+
     private async Task SeedManualAsync(ApplicationDbContext db)
     {
         db.Branches.AddRange(new Branch { Id = 1, Name = "Santander", Address = "-", Phone1 = "3000000000" },

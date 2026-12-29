@@ -43,8 +43,9 @@ public class GlobalExceptionMiddleware
         }
         catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
         {
-            if (context.GetEndpoint()?.DisplayName?.Contains(".GetProductSuggestions ", StringComparison.Ordinal) == true)
-                _logger.LogInformation("WhatsApp product suggestions interrupted. Reason=client_aborted TraceId={TraceId}", context.TraceIdentifier);
+            if (context.Request.Path.StartsWithSegments("/api/whatsapp"))
+                _logger.LogInformation("WhatsApp request cancelled. Reason=client_aborted Action={Action} TraceId={TraceId}",
+                    context.Request.RouteValues["action"], context.TraceIdentifier);
         }
         catch (BusinessException business) when (business.Code is not null)
         {
@@ -53,7 +54,8 @@ public class GlobalExceptionMiddleware
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Ocurri? una excepci?n no controlada: {Message}", ex.Message);
+            _logger.LogError(ex, "Excepción no controlada Controller={Controller} Action={Action} TraceId={TraceId}",
+                context.Request.RouteValues["controller"], context.Request.RouteValues["action"], context.TraceIdentifier);
             await HandleExceptionAsync(context, ex);
         }
     }

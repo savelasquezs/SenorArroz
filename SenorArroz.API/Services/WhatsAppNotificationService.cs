@@ -51,11 +51,11 @@ public class WhatsAppNotificationService : IWhatsAppNotificationService
         await PublishAsync("WhatsAppMessageCreated", conversation.Id, payload,
             WhatsAppRealtimeGroupResolver.Resolve(_tenant.TenantId, branchId, conversation), cancellationToken);
 
+        var now = DateTime.UtcNow;
         _logger.LogInformation(
-            "WhatsApp SignalR message emitted. BranchId={BranchId} ConversationId={ConversationId} MessageId={MessageId}",
-            branchId,
-            conversation.Id,
-            message.Id);
+            "WhatsApp SignalR message emitted. Tenant={Tenant} BranchId={BranchId} ConversationId={ConversationId} MessageId={MessageId} Update={Update} Direction={Direction} Type={Type} SavedMs={SavedMs} PublishMs={PublishMs} AtUtc={AtUtc:O}",
+            _tenant.TenantId, branchId, conversation.Id, message.Id, message.IsUpdate, message.Direction, message.Type,
+            (long)(message.CreatedAt - message.Timestamp).TotalMilliseconds, (long)(now - message.CreatedAt).TotalMilliseconds, now);
     }
 
     public async Task NotifyAttentionChangedAsync(int branchId, WhatsAppConversationDto conversation, CancellationToken cancellationToken = default)
