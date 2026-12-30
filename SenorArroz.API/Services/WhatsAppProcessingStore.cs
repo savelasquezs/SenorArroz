@@ -17,7 +17,7 @@ public sealed class WhatsAppProcessingStore(ApplicationDbContext db, ITenantExec
 
     public async Task RecordConflictAsync(int tenantId, string payload, CancellationToken ct)
     {
-        var key = "review:" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(payload)));
+        var key = WhatsAppWebhookEnvelope.ConflictKey(payload);
         var encrypted = protector.Protect(payload);
         await db.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO whatsapp_webhook_event (tenant_id, event_type, raw_payload, processed, processing_state,
