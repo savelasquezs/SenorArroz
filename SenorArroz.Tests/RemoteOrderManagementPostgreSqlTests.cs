@@ -123,6 +123,74 @@ public sealed class RemoteOrderManagementPostgreSqlTests : IAsyncLifetime
 
     [PostgreSqlIntegrationFact]
     [Trait("Category", "PostgreSqlIntegration")]
+    public async Task Kitchen_ready_is_atomic_and_consumes_prints_and_notifies_once()
+    {
+        await using var db = Db();
+        var product = new Product { Category = new ProductCategory { BranchId = 2, Name = "Bebidas" },
+            Name = "Agua", Price = 3000, InventoryEnabled = true, InventoryControlMode = InventoryControlMode.Strict };
+        var expense = new Expense { Category = new ExpenseCategory { Name = "Insumos" },
+            Name = "Botella", TracksInventory = true, InventoryActive = true };
+        db.AddRange(product, expense);
+        await db.SaveChangesAsync();
+        db.Add(new ProductExpenseRequirement { ProductId = product.Id, ExpenseId = expense.Id, BaseQuantity = 1 });
+        db.Add(new InventoryBalance { BranchId = 2, ExpenseId = expense.Id, QuantityOnHand = 0 });
+        db.Add(new OrderDetail { OrderId = 10, ProductId = product.Id, Quantity = 1, UnitPrice = 3000, Subtotal = 3000 });
+        var order = await db.Orders.SingleAsync();
+        order.Type = OrderType.Reservation;
+        order.AddStatusTime(OrderStatus.Taken, new Clock().UtcNow.AddMinutes(-10));
+        await db.SaveChangesAsync();
+        var version = order.ManagementVersion;
+        db.ChangeTracker.Clear();
+
+        var print = new Mock<IPrintQueueService>();
+        var notifications = new Mock<IOrderNotificationService>();
+        async Task<OrderDto> MarkReady(long expected, int branchId = 2)
+        {
+            await using var context = Db();
+            var actor = new Actor(branchId, "Kitchen");
+            var branch = new TestBranchContext(branchId);
+            var clock = new Clock();
+            var mutation = new Snapshot(expected);
+            var handler = new ChangeOrderStatusHandler(new OrderRepository(context, clock), context, Mapper(), actor,
+                new OrderBusinessRulesService(clock), notifications.Object, Mock.Of<IDeliveryRouteWorkflowService>(),
+                print.Object, Mock.Of<ILoyaltyCycleService>(), NullLogger<ChangeOrderStatusHandler>.Instance,
+                inventory: new InventoryService(context, actor, TestTenantContext.Default, clock, branch),
+                mutationContext: mutation);
+            var pipeline = new OrderMutationBehavior<ChangeOrderStatusCommand, OrderDto>(context, actor, branch,
+                notifications.Object, NullLogger<OrderMutationBehavior<ChangeOrderStatusCommand, OrderDto>>.Instance, mutation, clock);
+            var command = new ChangeOrderStatusCommand { Id = 10, KitchenReady = true, StatusChange = new() { Status = OrderStatus.Ready } };
+            return await pipeline.Handle(command, ct => handler.Handle(command, ct), default);
+        }
+
+        await Assert.ThrowsAsync<BranchScopeMismatchException>(() => MarkReady(version, 1));
+        await Assert.ThrowsAsync<BusinessException>(() => MarkReady(version));
+        var failed = await db.Orders.AsNoTracking().SingleAsync();
+        Assert.Equal(OrderStatus.Taken, failed.Status);
+        Assert.Equal(OrderType.Reservation, failed.Type);
+        Assert.Equal(version, failed.ManagementVersion);
+        Assert.Single(failed.GetStatusTimes());
+        Assert.Empty(print.Invocations);
+        Assert.Empty(notifications.Invocations);
+
+        await db.InventoryBalances.ExecuteUpdateAsync(s => s.SetProperty(b => b.QuantityOnHand, 2m));
+        var result = await MarkReady(version);
+        await Assert.ThrowsAsync<OrderConcurrencyException>(() => MarkReady(version));
+        await Assert.ThrowsAsync<OrderConcurrencyException>(() => MarkReady(result.ManagementVersion));
+        var saved = await db.Orders.AsNoTracking().SingleAsync();
+        Assert.Equal(OrderStatus.Ready, saved.Status);
+        Assert.Equal(OrderType.Onsite, saved.Type);
+        Assert.Equal(saved.ManagementVersion, result.ManagementVersion);
+        Assert.Equal(new[] { "inpreparation", "ready", "taken" }, saved.GetStatusTimes().Keys.Order().ToArray());
+        Assert.Equal(1m, (await db.InventoryBalances.SingleAsync()).QuantityOnHand);
+        Assert.Equal(1, await db.InventoryMovements.CountAsync(m => m.Type == InventoryMovementType.StrictConsumption));
+        Assert.Equal(1, await db.EntityAuditLogs.CountAsync(l => l.EntityType == "order_management" && l.EntityId == 10));
+        print.Verify(p => p.EnqueueAsync(2, PrintJobKind.Kitchen, It.Is<IReadOnlyList<int>>(ids => ids.Single() == 10),
+            It.IsAny<CancellationToken>()), Times.Once);
+        notifications.Verify(n => n.NotifyOrderManagementChanged(10, 2, 1, result.ManagementVersion), Times.Once);
+    }
+
+    [PostgreSqlIntegrationFact]
+    [Trait("Category", "PostgreSqlIntegration")]
     public async Task Existing_orders_from_the_shared_line_are_readable_only_while_assistance_is_active()
     {
         await using var db = Db();
