@@ -95,10 +95,14 @@ public class ChangeOrderStatusHandler : IRequestHandler<ChangeOrderStatusCommand
 
     public async Task<OrderDto> Handle(ChangeOrderStatusCommand request, CancellationToken cancellationToken)
     {
+        if (request.KitchenReady && (_context is null || _inventory is null))
+            throw new InvalidOperationException("Cocina requiere una transacción con inventario.");
         if (_context is null)
             return await HandleLegacyAsync(request, cancellationToken);
 
-        var existingOrder = await _orderRepository.GetByIdAsync(request.Id, cancellationToken);
+        var existingOrder = request.KitchenReady
+            ? await _context.Orders.SingleOrDefaultAsync(o => o.Id == request.Id, cancellationToken)
+            : await _orderRepository.GetByIdAsync(request.Id, cancellationToken);
         if (existingOrder == null)
             throw new BusinessException("Pedido no encontrado");
 
@@ -106,7 +110,20 @@ public class ChangeOrderStatusHandler : IRequestHandler<ChangeOrderStatusCommand
             || existingOrder.DeliveryManId != _currentUser.Id)
             OrderAccessRules.EnsureAccess(existingOrder, _currentUser);
 
-        EnsureStatusTransition(existingOrder, request.StatusChange.Status, request.RouteCompletionSource is not null);
+        if (request.KitchenReady)
+        {
+            if (!Roles.IsKitchen(_currentUser.Role) && !Roles.IsAdminOrSuperadmin(_currentUser.Role))
+                throw new BranchAccessDeniedException();
+            if (request.StatusChange.Status != OrderStatus.Ready
+                || existingOrder.Status is not (OrderStatus.Taken or OrderStatus.InPreparation)
+                || _mutationContext?.Expected is not { } expected
+                || expected.OrderId != request.Id || expected.Version != existingOrder.ManagementVersion)
+                throw new OrderConcurrencyException();
+        }
+
+        var startPreparation = request.KitchenReady && existingOrder.Status == OrderStatus.Taken;
+        EnsureStatusTransition(existingOrder, startPreparation ? OrderStatus.InPreparation : request.StatusChange.Status,
+            request.RouteCompletionSource is not null);
 
         await using var tx = _context.Database.CurrentTransaction is null
             ? await _context.Database.BeginTransactionAsync(cancellationToken)
@@ -114,6 +131,14 @@ public class ChangeOrderStatusHandler : IRequestHandler<ChangeOrderStatusCommand
 
         try
         {
+            if (startPreparation)
+            {
+                existingOrder = await _orderRepository.ChangeStatusAsync(request.Id, OrderStatus.InPreparation,
+                    cancellationToken: cancellationToken);
+                EnsureStatusTransition(existingOrder, OrderStatus.Ready);
+                await _inventory!.ConsumeOrderAsync(existingOrder, $"order:{request.Id}:consume", cancellationToken);
+            }
+
             if (existingOrder.Type == OrderType.Reservation
                 && request.StatusChange.Status == OrderStatus.Ready)
             {
@@ -136,13 +161,9 @@ public class ChangeOrderStatusHandler : IRequestHandler<ChangeOrderStatusCommand
 
                 await PromoteReservationDepositsToBankPaymentsAsync(orderForTypeUpdate.Id, cancellationToken);
 
-                await _context.Orders
-                    .Where(o => o.Id == request.Id)
-                    .ExecuteUpdateAsync(
-                        setters => setters.SetProperty(o => o.Type, targetType),
-                        cancellationToken);
-
-                existingOrder.Type = targetType;
+                var trackedOrder = await _context.Orders.FindAsync([request.Id], cancellationToken)
+                    ?? throw new BusinessException("Pedido no encontrado");
+                trackedOrder.Type = targetType;
             }
 
             var routeIdSnapshot = existingOrder.DeliveryRouteId;

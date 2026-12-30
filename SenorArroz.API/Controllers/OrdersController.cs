@@ -314,14 +314,21 @@ public class OrdersController : ControllerBase
     /// </summary>
     [HttpPut("{id}/status")]
     [Authorize(Roles = "Admin,Superadmin,Cashier,Kitchen,Deliveryman")]
-    public async Task<ActionResult<OrderDto>> ChangeOrderStatus(int id, [FromBody] ChangeOrderStatusDto statusDto)
-    {
-        var command = new ChangeOrderStatusCommand
+    public Task<ActionResult<OrderDto>> ChangeOrderStatus(int id, [FromBody] ChangeOrderStatusDto statusDto)
+        => ApplyStatusChange(new() { Id = id, StatusChange = statusDto });
+
+    [HttpPut("{id}/kitchen-ready")]
+    [Authorize(Roles = "Admin,Superadmin,Kitchen")]
+    public Task<ActionResult<OrderDto>> MarkKitchenReady(int id)
+        => ApplyStatusChange(new()
         {
             Id = id,
-            StatusChange = statusDto
-        };
-        
+            KitchenReady = true,
+            StatusChange = new() { Status = OrderStatus.Ready }
+        });
+
+    private async Task<ActionResult<OrderDto>> ApplyStatusChange(ChangeOrderStatusCommand command)
+    {
         var result = await _mediator.Send(command);
         OrderAccessRules.EnsureReturnedScope(result.BranchId, result.OriginBranchId, _currentUser, _branchContext);
         return Ok(WithStatusTransitions(result));
