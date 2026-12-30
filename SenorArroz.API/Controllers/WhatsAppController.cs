@@ -523,9 +523,8 @@ public partial class WhatsAppController : ControllerBase, Microsoft.AspNetCore.M
             try { await _webhookProcessor.ProcessAsync(webhookEvent, rawPayload, cancellationToken); }
             catch (DbUpdateConcurrencyException) when (_processingStore is not null)
             {
-
                 await _processingStore.RecordConflictAsync(tenantId.Value, rawPayload, cancellationToken);
-                throw;
+                return Conflict();
             }
             return Ok();
         }

@@ -112,6 +112,34 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests(Xunit.Abstractions
 
     [PostgreSqlIntegrationFact]
     [Trait("Category", "PostgreSqlIntegration")]
+    public async Task Inbound_conflict_stores_one_protected_review_per_payload_and_tenant()
+    {
+        using var tenant = _tenant.BeginTenantScope(1);
+        await using var first = Db();
+        await using var second = Db();
+        var payload = WhatsAppProcessingTests.Payload();
+        await Task.WhenAll(Store(first).RecordConflictAsync(1, payload, default),
+            Store(second).RecordConflictAsync(1, payload, default));
+
+        var review = await first.WhatsAppWebhookEvents.AsNoTracking().SingleAsync();
+        Assert.Equal("review", review.ProcessingState);
+        Assert.Equal("inbound_concurrency", review.ProcessingError);
+        Assert.False(review.Processed);
+        Assert.Equal("{}", review.RawPayload);
+        Assert.Equal(payload, Store(first).ReadPayload(review));
+        Assert.Equal(64, review.DeduplicationKey!.Length);
+        Assert.NotEqual(Assert.Single(WhatsAppWebhookEnvelope.Split(payload)).Key, review.DeduplicationKey);
+
+        await Store(first).RecordConflictAsync(1, WhatsAppProcessingTests.Payload("wamid.2"), default);
+        Assert.Equal(2, await first.WhatsAppWebhookEvents.CountAsync());
+        using var otherTenant = _tenant.BeginTenantScope(2);
+        await using var other = Db();
+        await Store(other).RecordConflictAsync(2, payload, default);
+        Assert.Equal(2, (await other.WhatsAppWebhookEvents.SingleAsync()).TenantId);
+    }
+
+    [PostgreSqlIntegrationFact]
+    [Trait("Category", "PostgreSqlIntegration")]
     public async Task Concurrent_consumers_preserve_partition_order_and_allow_other_conversations()
     {
         await using var seed = Db();

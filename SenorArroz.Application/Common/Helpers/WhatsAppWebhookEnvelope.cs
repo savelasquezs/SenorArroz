@@ -112,6 +112,8 @@ public sealed record WhatsAppWebhookEnvelope(string Key, string Partition, strin
         return result;
     }
 
+    public static string ConflictKey(string payload) => Hash($"review:{payload}");
+
     public static string[] AliasesFor(string phoneId, string? phone, string? userId) => new[]
         {
             string.IsNullOrWhiteSpace(phone) ? null : Hash($"{phoneId}:phone:{phone}"),
