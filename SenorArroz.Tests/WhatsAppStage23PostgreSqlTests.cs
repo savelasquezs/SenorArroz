@@ -19,6 +19,28 @@ public sealed partial class WhatsAppProcessingPostgreSqlTests
 {
     [PostgreSqlIntegrationFact]
     [Trait("Category", "PostgreSqlIntegration")]
+    public async Task Manual_reply_sends_and_stores_full_text_but_limits_the_conversation_preview()
+    {
+        using var tenant = _tenant.BeginTenantScope(1);
+        await using var db = Db();
+        await SeedManualAsync(db);
+        var preview = new string('a', 499) + "🍚";
+        var text = preview.PadRight(4096, 'b');
+        var cloud = new Mock<IWhatsAppCloudClient>();
+        cloud.Setup(x => x.SendTextMessageAsync("central", "local-token", "573000000001", text, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new WhatsAppCloudSendResult(true, "wamid.long-reply", null));
+        var controller = Stage23Controller(db, 7, cloud: cloud.Object);
+
+        var reply = await controller.SendMessage(11, new() { Text = text }, default);
+
+        Assert.IsType<OkObjectResult>(reply.Result);
+        Assert.Equal(text, (await db.WhatsAppMessages.AsNoTracking().SingleAsync()).TextBody);
+        Assert.Equal(preview, (await db.WhatsAppConversations.AsNoTracking().SingleAsync()).LastMessagePreview);
+        cloud.Verify(x => x.SendTextMessageAsync("central", "local-token", "573000000001", text, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [PostgreSqlIntegrationFact]
+    [Trait("Category", "PostgreSqlIntegration")]
     public async Task Stage23_Manual_reply_handles_legacy_timestamp_and_preserves_newer_customer_pending()
     {
         using var tenant = _tenant.BeginTenantScope(1);

@@ -19,6 +19,7 @@ using SenorArroz.Application.Features.WhatsApp.DTOs;
 using SenorArroz.Application.Options;
 using SenorArroz.Domain.Entities;
 using SenorArroz.Domain.Enums;
+using SenorArroz.Domain.Helpers;
 using SenorArroz.Domain.Services;
 using SenorArroz.Shared.Models;
 
@@ -730,7 +731,7 @@ public sealed partial class WhatsAppManualOperations : ControllerBase
             && (!c.LastMessageAt.HasValue || c.LastMessageAt <= message.Timestamp));
         if (_db.Database.IsRelational())
             await latest.ExecuteUpdateAsync(update => update.SetProperty(c => c.LastMessageAt, message.Timestamp)
-                .SetProperty(c => c.LastMessagePreview, text), ct);
+                .SetProperty(c => c.LastMessagePreview, WhatsAppMessagePreview.Limit(text)), ct);
         else if (await latest.AnyAsync(ct))
         {
             conversation.LastMessageAt = message.Timestamp;

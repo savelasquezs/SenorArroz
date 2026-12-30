@@ -362,6 +362,8 @@ Notas:
 
 ### WhatsApp
 
+`whatsapp_conversation.last_message_preview` conserva hasta 500 caracteres Unicode. El límite solo aplica a la vista previa. `whatsapp_message.text_body` conserva el texto completo del mensaje de hasta 4096 caracteres.
+
 | Entidad | Tenant-owned | Backfill sugerido |
 |---|---:|---|
 | WhatsAppBranchSetting | Sí | Desde `Branch.TenantId` |

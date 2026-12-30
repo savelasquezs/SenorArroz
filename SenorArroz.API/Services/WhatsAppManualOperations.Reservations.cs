@@ -8,6 +8,7 @@ using SenorArroz.Application.Common.Interfaces;
 using SenorArroz.Domain.Entities;
 using SenorArroz.Domain.Enums;
 using SenorArroz.Domain.Exceptions;
+using SenorArroz.Domain.Helpers;
 using SenorArroz.Domain.Services;
 using SenorArroz.Shared.Models;
 
@@ -233,7 +234,7 @@ public sealed partial class WhatsAppManualOperations
         }
         var latest = _db.WhatsAppConversations.Where(x => x.Id == message.ConversationId
             && (x.LastMessageAt == null || x.LastMessageAt <= message.Timestamp));
-        var preview = text[..Math.Min(500, text.Length)];
+        var preview = WhatsAppMessagePreview.Limit(text);
         if (_db.Database.IsRelational())
             await latest.ExecuteUpdateAsync(update => update.SetProperty(x => x.LastMessageAt, message.Timestamp)
                 .SetProperty(x => x.LastMessagePreview, preview), ct);

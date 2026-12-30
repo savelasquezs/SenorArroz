@@ -1,5 +1,6 @@
 using SenorArroz.Domain.Entities.Common;
 using SenorArroz.Domain.Enums;
+using SenorArroz.Domain.Helpers;
 
 namespace SenorArroz.Domain.Entities;
 
@@ -16,7 +17,12 @@ public class WhatsAppConversation : TenantOwnedEntity
     public string? ContactName { get; set; }
     public WhatsAppConversationStatus Status { get; set; } = WhatsAppConversationStatus.Open;
     public DateTime? LastMessageAt { get; set; }
-    public string? LastMessagePreview { get; set; }
+    private string? _lastMessagePreview;
+    public string? LastMessagePreview
+    {
+        get => _lastMessagePreview;
+        set => _lastMessagePreview = WhatsAppMessagePreview.Limit(value);
+    }
     public int UnreadCount { get; set; }
     public DateTime? LastCustomerMessageAt { get; set; }
     public bool IsPinned { get; set; }
