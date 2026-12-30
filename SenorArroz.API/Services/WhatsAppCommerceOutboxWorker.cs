@@ -129,7 +129,7 @@ public sealed class WhatsAppCommerceOutboxWorker(
             };
             db.WhatsAppMessages.Add(sentMessage);
             message.Conversation.LastMessageAt = clock.UtcNow;
-            message.Conversation.LastMessagePreview = message.Body[..Math.Min(500, message.Body.Length)];
+            message.Conversation.LastMessagePreview = message.Body;
         }
         catch (Exception)
         {

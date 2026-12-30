@@ -1938,8 +1938,7 @@ public sealed partial class WhatsAppWebhookProcessor
             _ => text
         };
         var trimmed = text.Trim();
-        var preview = type == WhatsAppMessageType.Text ? trimmed : string.IsNullOrWhiteSpace(trimmed) ? label : $"{label}: {trimmed}";
-        return preview.Length > 500 ? preview[..500] : preview;
+        return type == WhatsAppMessageType.Text ? trimmed : string.IsNullOrWhiteSpace(trimmed) ? label : $"{label}: {trimmed}";
     }
 
     private static string? TryGetMediaCaptionOrName(InboundMediaPayload? media, WhatsAppMessageType type)

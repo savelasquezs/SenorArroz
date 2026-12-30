@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 using SenorArroz.Domain.Entities;
 using SenorArroz.Domain.Enums;
+using SenorArroz.Domain.Helpers;
 
 namespace SenorArroz.Infrastructure.Data.Configurations;
 
@@ -28,7 +29,7 @@ public class WhatsAppConversationConfiguration : IEntityTypeConfiguration<WhatsA
             .HasConversion(v => StatusToDb(v), v => StatusFromDb(v));
         builder.Property(x => x.LastMessageAt).HasColumnName("last_message_at");
         builder.Property(x => x.IsPinned).HasColumnName("is_pinned").HasDefaultValue(false);
-        builder.Property(x => x.LastMessagePreview).HasColumnName("last_message_preview").HasMaxLength(500);
+        builder.Property(x => x.LastMessagePreview).HasColumnName("last_message_preview").HasMaxLength(WhatsAppMessagePreview.MaxLength);
         builder.Property(x => x.UnreadCount).HasColumnName("unread_count").HasDefaultValue(0);
         builder.Property(x => x.LastCustomerMessageAt).HasColumnName("last_customer_message_at");
         builder.Property(x => x.IsSupplier).HasColumnName("is_supplier");
