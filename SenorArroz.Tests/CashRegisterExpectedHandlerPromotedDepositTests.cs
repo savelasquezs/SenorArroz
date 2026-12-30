@@ -742,6 +742,57 @@ public class CashRegisterExpectedHandlerPromotedDepositTests
     }
 
     [Fact]
+    public async Task Expected_bank_transfers_preserve_direction_period_and_empty_banks()
+    {
+        var now = new DateTime(2026, 6, 18, 16, 0, 0, DateTimeKind.Utc);
+        var since = now.AddHours(-4);
+        using var db = CreateCtx(nameof(Expected_bank_transfers_preserve_direction_period_and_empty_banks));
+        var (branch, first, user) = SeedBase(db, now);
+        var second = new Bank { Id = 2, BranchId = branch.Id, Branch = branch, Name = "Second", Active = true };
+        var empty = new Bank { Id = 3, BranchId = branch.Id, Branch = branch, Name = "Empty", Active = true };
+        var otherBranch = new Branch { Id = 2, Name = "Other", Address = "B", Phone1 = "2" };
+        var other = new Bank { Id = 4, BranchId = 2, Branch = otherBranch, Name = "Other", Active = true };
+        db.Branches.Add(otherBranch);
+        db.Banks.AddRange(second, empty, other);
+
+        void AddTransfer(int? from, int? to, decimal amount, DateTime at)
+        {
+            db.BankTransfers.Add(new BankTransfer
+            {
+                FromBankId = from, ToBankId = to, Amount = amount,
+                CreatedById = user.Id, CreatedAt = at, UpdatedAt = at
+            });
+        }
+
+        AddTransfer(null, first.Id, 100m, since.AddMinutes(1));
+        AddTransfer(first.Id, second.Id, 40m, since.AddMinutes(2));
+        AddTransfer(second.Id, null, 10m, now);
+        AddTransfer(other.Id, first.Id, 7m, since.AddMinutes(3));
+        AddTransfer(first.Id, other.Id, 3m, since.AddMinutes(4));
+        AddTransfer(null, other.Id, 999m, since.AddMinutes(5));
+        AddTransfer(null, first.Id, 500m, since);
+        AddTransfer(second.Id, null, 500m, now.AddMinutes(1));
+        await db.SaveChangesAsync();
+
+        var closure = new CashRegisterClosure { Id = 1, BranchId = branch.Id, ClosedAt = since };
+        var closureRepo = new Mock<ICashRegisterClosureRepository>();
+        closureRepo.Setup(r => r.GetLastByBranchAsync(1, It.IsAny<CancellationToken>())).ReturnsAsync(closure);
+        var bankRepo = new Mock<IBankRepository>();
+        bankRepo.Setup(r => r.GetByBranchIdAsync(1, It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { first, second, empty }.AsEnumerable());
+        var handler = new GetCashRegisterExpectedHandler(
+            closureRepo.Object, bankRepo.Object, db, new TestCurrentUser(), new FakeClock(now));
+
+        var result = await handler.Handle(new GetCashRegisterExpectedQuery { BranchId = 1 }, CancellationToken.None);
+
+        Assert.Equal(3, result.Banks.Count);
+        Assert.Equal(64m, result.Banks.Single(b => b.BankId == first.Id).ExpectedBalance);
+        Assert.Equal(30m, result.Banks.Single(b => b.BankId == second.Id).ExpectedBalance);
+        Assert.Equal(0m, result.Banks.Single(b => b.BankId == empty.Id).ExpectedBalance);
+        Assert.Equal(0m, result.ExpectedGlobalTotal);
+    }
+
+    [Fact]
     public async Task Cashier_expected_global_excludes_cash_vault_balance_from_last_closure()
     {
         var utcNow = new DateTime(2026, 6, 13, 15, 0, 0, DateTimeKind.Utc);
