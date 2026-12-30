@@ -176,6 +176,28 @@ public class GetCashRegisterExpectedHandler : IRequestHandler<GetCashRegisterExp
                      && o.PrepareAt.Value.ToUniversalTime().AddHours(-5).Date != todayCol))
             .CountAsync(cancellationToken);
 
+        // Aggregate the same period once per transfer direction, restricted to this branch's bank IDs.
+        var bankIds = allBanks.Select(bank => bank.Id).ToArray();
+        var incomingTransfersByBank = new Dictionary<int, decimal>();
+        var outgoingTransfersByBank = new Dictionary<int, decimal>();
+        if (bankIds.Length > 0)
+        {
+            var periodTransfers = _context.BankTransfers
+                .Where(bt => bt.CreatedAt > since && bt.CreatedAt <= now);
+
+            incomingTransfersByBank = await periodTransfers
+                .Where(bt => bt.ToBankId.HasValue && bankIds.Contains(bt.ToBankId.Value))
+                .GroupBy(bt => bt.ToBankId!.Value)
+                .Select(group => new { BankId = group.Key, Amount = group.Sum(bt => bt.Amount) })
+                .ToDictionaryAsync(row => row.BankId, row => row.Amount, cancellationToken);
+
+            outgoingTransfersByBank = await periodTransfers
+                .Where(bt => bt.FromBankId.HasValue && bankIds.Contains(bt.FromBankId.Value))
+                .GroupBy(bt => bt.FromBankId!.Value)
+                .Select(group => new { BankId = group.Key, Amount = group.Sum(bt => bt.Amount) })
+                .ToDictionaryAsync(row => row.BankId, row => row.Amount, cancellationToken);
+        }
+
         var bankExpected = new List<BankExpectedBalanceDto>();
         foreach (var bank in allBanks)
         {
@@ -204,13 +226,8 @@ public class GetCashRegisterExpectedHandler : IRequestHandler<GetCashRegisterExp
                     && ebp.CreatedAt > since && ebp.CreatedAt <= now)
                 .SumAsync(ebp => ebp.Amount, cancellationToken);
 
-            var incomingTransfers = await _context.BankTransfers
-                .Where(bt => bt.ToBankId == bank.Id && bt.CreatedAt > since && bt.CreatedAt <= now)
-                .SumAsync(bt => bt.Amount, cancellationToken);
-
-            var outgoingTransfers = await _context.BankTransfers
-                .Where(bt => bt.FromBankId == bank.Id && bt.CreatedAt > since && bt.CreatedAt <= now)
-                .SumAsync(bt => bt.Amount, cancellationToken);
+            var incomingTransfers = incomingTransfersByBank.GetValueOrDefault(bank.Id);
+            var outgoingTransfers = outgoingTransfersByBank.GetValueOrDefault(bank.Id);
 
             var bankDepositPaymentsIn = await _context.ReservationDeposits
                 .Where(d => d.BankId == bank.Id
