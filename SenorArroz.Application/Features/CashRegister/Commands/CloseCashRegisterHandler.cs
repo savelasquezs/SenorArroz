@@ -21,7 +21,6 @@ public class CloseCashRegisterHandler : IRequestHandler<CloseCashRegisterCommand
     private readonly ICurrentUser _currentUser;
     private readonly IMediator _mediator;
     private readonly IClock _clock;
-    private readonly IUserRepository _userRepository;
     private readonly IEmailService _emailService;
     private readonly IDeliveryStayDetectionService _stayDetection;
     private readonly IDeliveryStayClassificationService _stayClassification;
@@ -34,7 +33,6 @@ public class CloseCashRegisterHandler : IRequestHandler<CloseCashRegisterCommand
         ICurrentUser currentUser,
         IMediator mediator,
         IClock clock,
-        IUserRepository userRepository,
         IEmailService emailService,
         IDeliveryStayDetectionService stayDetection,
         IDeliveryStayClassificationService stayClassification,
@@ -46,7 +44,6 @@ public class CloseCashRegisterHandler : IRequestHandler<CloseCashRegisterCommand
         _currentUser = currentUser;
         _mediator = mediator;
         _clock = clock;
-        _userRepository = userRepository;
         _emailService = emailService;
         _stayDetection = stayDetection;
         _stayClassification = stayClassification;
@@ -295,16 +292,7 @@ public class CloseCashRegisterHandler : IRequestHandler<CloseCashRegisterCommand
                 .ThenBy(x => x.Title)
                 .ToList();
 
-            var branchUsers = await _userRepository.GetAllAsync(branchId, cancellationToken);
-            var allUsers = await _userRepository.GetAllAsync(null, cancellationToken);
-            var recipients = branchUsers
-                .Where(x => x.Active && x.BranchId == branchId && x.Role == UserRole.Admin)
-                .Concat(allUsers.Where(x => x.Active && x.Role == UserRole.Superadmin))
-                .Select(x => x.Email?.Trim())
-                .Where(x => !string.IsNullOrWhiteSpace(x))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .Cast<string>()
-                .ToList();
+            var recipients = await CashClosureAuditRecipients.LoadAsync(_context, branchId, cancellationToken);
 
             var payload = new DailyMonetaryAuditEmailPayload
             {
