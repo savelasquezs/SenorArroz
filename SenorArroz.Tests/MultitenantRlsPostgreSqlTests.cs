@@ -4,6 +4,8 @@ using Microsoft.Extensions.Options;
 using Moq;
 using Npgsql;
 using SenorArroz.Application.Common.Interfaces;
+using SenorArroz.Application.Features.CashRegister.Helpers;
+using SenorArroz.Infrastructure.Repositories;
 using SenorArroz.Application.Common.Printing;
 using SenorArroz.Application.Options;
 using SenorArroz.Domain.Enums;
@@ -232,6 +234,62 @@ public sealed class MultitenantRlsPostgreSqlTests : IAsyncLifetime
         Assert.Single(pending);
         Assert.Equal(secondJobId, pending[0].Id);
         Assert.Empty(await service.ClaimPendingForAgentAsync(101, [PrintJobKind.Kitchen], 5));
+    }
+
+    [PostgreSqlIntegrationFact]
+    [Trait("Category", "PostgreSqlIntegration")]
+    public async Task Cash_audit_recipients_match_legacy_selection_and_respect_tenant_rls()
+    {
+        var tenant = new TestTenantContext(1);
+        var adminOptions = new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseNpgsql(_adminConnectionString).Options;
+        await using (var setup = new ApplicationDbContext(
+            adminOptions, currentTenant: tenant, tenantExecutionContext: tenant))
+        {
+            using var systemScope = tenant.BeginSystemScope();
+            setup.Branches.Add(new Branch
+            {
+                Id = 102, TenantId = 1, Name = "Second branch",
+                Address = "Test address", Phone1 = "3000000102"
+            });
+            await setup.SaveChangesAsync();
+
+            User MakeUser(int id, int tenantId, int branchId, UserRole role, string name,
+                string email, bool active = true) => new()
+            {
+                Id = id, TenantId = tenantId, BranchId = branchId, Role = role,
+                Name = name, Email = email, Phone = $"300000{id:D4}",
+                PasswordHash = "test-only", Active = active
+            };
+
+            setup.Users.AddRange(
+                MakeUser(1, 1, 101, UserRole.Admin, "Zulu", " local@example.test "),
+                MakeUser(2, 1, 102, UserRole.Admin, "Other admin", "other@example.test"),
+                MakeUser(3, 1, 102, UserRole.Superadmin, "Alpha", "super@example.test"),
+                MakeUser(4, 1, 101, UserRole.Admin, "Inactive admin", "inactive@example.test", false),
+                MakeUser(5, 1, 101, UserRole.Cashier, "Cashier", "cashier@example.test"),
+                MakeUser(6, 2, 202, UserRole.Superadmin, "Foreign superadmin", "foreign@example.test"));
+            await setup.SaveChangesAsync();
+        }
+
+        var runtimeOptions = new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseNpgsql(_runtimeConnectionString)
+            .AddInterceptors(new TenantDbConnectionInterceptor(tenant, tenant),
+                new TenantDbCommandInterceptor(tenant, tenant)).Options;
+        await using var db = new ApplicationDbContext(
+            runtimeOptions, currentTenant: tenant, tenantExecutionContext: tenant);
+        var repository = new UserRepository(db);
+        var branchUsers = await repository.GetAllAsync(101);
+        var allUsers = await repository.GetAllAsync();
+        var legacy = branchUsers.Where(x => x.Active && x.BranchId == 101 && x.Role == UserRole.Admin)
+            .Concat(allUsers.Where(x => x.Active && x.Role == UserRole.Superadmin))
+            .Select(x => x.Email?.Trim()).Where(x => !string.IsNullOrWhiteSpace(x))
+            .Distinct(StringComparer.OrdinalIgnoreCase).Cast<string>().ToList();
+
+        var actual = await CashClosureAuditRecipients.LoadAsync(db, 101, CancellationToken.None);
+
+        Assert.Equal(new[] { "local@example.test", "super@example.test" }, actual);
+        Assert.Equal(legacy, actual);
     }
 
     private static async Task SetContextAsync(NpgsqlConnection connection, string tenantId, string systemScope, NpgsqlTransaction? transaction = null)
