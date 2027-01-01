@@ -13,6 +13,27 @@ namespace SenorArroz.Tests;
 public class WhatsAppAwayMessageTests
 {
     [Fact]
+    public async Task JanuaryClosure_ResumesOnFirstScheduledDay()
+    {
+        await using var db = Db();
+        AddWeeklySchedule(db, includeWeekend: true);
+        var wed = db.BranchBusinessHours.Local.Single(x => x.DayOfWeek == DayOfWeek.Wednesday);
+        wed.IsClosed = true;
+        wed.OpenTime = wed.CloseTime = null;
+        await db.SaveChangesAsync();
+        var service = new BranchBusinessHoursService(db);
+        var opening = Utc(2027, 1, 14, 14, 0);
+        foreach (var day in new[] { 1, 7, 12, 13 })
+        {
+            var result = await service.Evaluate(1, Utc(2027, 1, day, 17, 0));
+            Assert.False(result.IsOpen);
+            Assert.Equal(opening, result.NextOpeningAtUtc);
+            Assert.Equal(Utc(2026, 12, 31, 23, 0), result.ClosedPeriodStartedAtUtc);
+        }
+        Assert.True((await service.Evaluate(1, opening)).IsOpen);
+    }
+
+    [Fact]
     public async Task BusinessHours_TreatOpeningAsOpenAndClosingAsClosed()
     {
         await using var db = Db();

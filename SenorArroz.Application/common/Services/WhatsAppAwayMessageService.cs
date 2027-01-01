@@ -61,7 +61,9 @@ public partial class WhatsAppAwayMessageService
             ? "hoy"
             : next.Date == now.Date.AddDays(1)
                 ? "mañana"
-                : $"el {DayName(next.DayOfWeek)}";
+                : next.Date >= now.Date.AddDays(7)
+                    ? $"el {DayName(next.DayOfWeek)} {next.ToString("d 'de' MMMM", System.Globalization.CultureInfo.GetCultureInfo("es-CO"))}"
+                    : $"el {DayName(next.DayOfWeek)}";
         return $"{dayText} a las {FormatTime(next)}";
     }
 
