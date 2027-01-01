@@ -118,7 +118,7 @@ Versión inicial: 2026-10-12. [Inventario y normas](README.md) · [Plantilla de 
 | M24-F05 | Concurrencia y consistencia contable | Mejora aprobada | 2026-12-29 | [Informe](reviews/2026-12-29-M24-F05.md) | [API #297](https://github.com/savelasquezs/SenorArroz/pull/297) · [Docs #298](https://github.com/savelasquezs/SenorArroz/pull/298) | Un bloqueo SQL por lote. PostgreSQL verificó dos pedidos bloqueados y un solo ingreso ante liquidaciones simultáneas. Sin migración. Impacto productivo sin medir. |
 | M25-F01 | Calcular efectivo esperado | Pendiente | — | — | — | — |
 | M25-F02 | Cerrar caja | Pendiente | — | — | — | — |
-| M25-F03 | Historial y auditoría de cierre | Pendiente | — | — | — | — |
+| M25-F03 | Historial y auditoría de cierre | Bloqueado | 2027-01-01 | [Informe](reviews/2027-01-01-M25-F03.md) | [Vue #181](https://github.com/savelasquezs/senorArrozFront/pull/181) | 3→1 GET ante tres clics en selección pendiente (estático); cinco regresiones Vitest añadidas; CI/QA pendientes. Sin SQL, merge ni despliegue. |
 | M25-F04 | Movimientos de caja fuerte | Pendiente | — | — | — | — |
 | M25-F05 | Préstamos y conciliación | Pendiente | — | — | — | — |
 | M26-F01 | Listado, filtros y resumen gastos | Pendiente | — | — | — | — |
