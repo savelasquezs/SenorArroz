@@ -119,7 +119,7 @@ Versión inicial: 2026-10-12. [Inventario y normas](README.md) · [Plantilla de 
 | M25-F01 | Calcular efectivo esperado | Pendiente | — | — | — | — |
 | M25-F02 | Cerrar caja | Pendiente | — | — | — | — |
 | M25-F03 | Historial y auditoría de cierre | Pendiente | — | — | — | — |
-| M25-F04 | Movimientos de caja fuerte | Pendiente | — | — | — | — |
+| M25-F04 | Movimientos de caja fuerte | Bloqueado | 2027-01-02 | [Informe](reviews/2027-01-02-M25-F04.md) | [Vue #182](https://github.com/savelasquezs/senorArrozFront/pull/182) | 2→1 GET en paginación con dos eventos del mismo turno (estático); contexto vigente; cinco regresiones Vitest añadidas, CI/QA pendientes. Sin migración ni deploy. |
 | M25-F05 | Préstamos y conciliación | Pendiente | — | — | — | — |
 | M26-F01 | Listado, filtros y resumen gastos | Pendiente | — | — | — | — |
 | M26-F02 | Crear/editar gasto y conceptos | Pendiente | — | — | — | — |
